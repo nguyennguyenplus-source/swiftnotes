@@ -1,0 +1,49 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/swiftnote-core",
+    "crates/swiftnote-render",
+    "crates/swiftnote-gtk",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+repository = "https://github.com/nguyennguyenplus-source/swiftnote-ink"
+
+[workspace.dependencies]
+swiftnote-core = { path = "crates/swiftnote-core" }
+swiftnote-render = { path = "crates/swiftnote-render" }
+
+thiserror = "2"
+anyhow = "1"
+serde = { version = "1", features = ["derive"] }
+rstar = "0.12"
+tiny-skia = "0.11"
+rayon = "1.10"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+# Zorin OS 18.1 Core (Ubuntu 24.04 LTS -> GTK 4.14 + Libadwaita 1.5)
+gtk4 = { version = "0.9", features = ["v4_14"] }
+libadwaita = { version = "0.7", features = ["v1_5"] }
+
+proptest = "1"
+rstest = "0.24"
+criterion = { version = "0.5", features = ["html_reports"] }
+
+[workspace.lints.rust]
+unsafe_code = "warn"
+
+[workspace.lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+dbg_macro = "deny"
+
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
