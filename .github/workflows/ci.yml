@@ -42,21 +42,33 @@ jobs:
 
       - name: Lint entire workspace including swiftnote-gtk (clippy -D warnings)
         run: |
-          set -o pipefail
-          cargo clippy --workspace --all-targets --message-format=short -- -D warnings 2>&1 | tee clippy.log || {
+          cargo clippy --workspace --all-targets --message-format=json -- -D warnings > clippy.jsonl 2>&1 || {
             python3 -c '
-          import re, pathlib
-          for line in pathlib.Path("clippy.log").read_text(errors="replace").splitlines():
-              m = re.match(r"^([^:\s][^:]*):(\d+):(\d+):\s*(error|warning)(.*)", line)
-              if m:
-                  f, ln, col, lvl, msg = m.groups()
-                  kind = "error" if lvl == "error" else "warning"
-                  print(f"::{kind} file={f},line={ln},col={col}::{msg.strip()}")
-              elif "error:" in line or "warning:" in line:
-                  print(f"::error file=.github/workflows/ci.yml,line=1::{line.strip()}")
+          import json, pathlib
+          for line in pathlib.Path("clippy.jsonl").read_text(errors="replace").splitlines():
+              try:
+                  obj = json.loads(line)
+              except Exception:
+                  if line.strip():
+                      print(f"::error file=.github/workflows/ci.yml,line=1::{line.strip()}")
+                  continue
+              if obj.get("reason") == "compiler-message":
+                  msg = obj.get("message", {})
+                  lvl = msg.get("level", "")
+                  if lvl in ("error", "warning"):
+                      spans = msg.get("spans") or [{}]
+                      sp = spans[0]
+                      f = sp.get("file_name", ".github/workflows/ci.yml")
+                      ln = sp.get("line_start", 1)
+                      text = (msg.get("message") or "").replace("\n", " ")
+                      code = (msg.get("code") or {}).get("code", "")
+                      tag = f"[{code}] " if code else ""
+                      print(f"::{lvl} file={f},line={ln}::{tag}{text}")
           '
+            rm -f clippy.jsonl
             exit 1
           }
+          rm -f clippy.jsonl
 
       - name: Run full workspace unit, property & stress tests
         run: xvfb-run -a cargo test --workspace
