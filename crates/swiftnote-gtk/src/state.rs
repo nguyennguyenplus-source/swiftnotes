@@ -51,6 +51,7 @@ pub struct DryingStroke {
     pub page_id: PageId,
     pub stroke: Stroke,
     pub target_generation: u64,
+    pub created_at: Instant,
 }
 
 /// A single fading laser-pointer sample in screen coordinates.
@@ -98,6 +99,7 @@ pub struct EditorState {
     pub shift_line_held: bool,
     pub last_widget_height: f64,
     gesture: GestureKind,
+    active_button: Option<u32>,
     pending_erase_removed: Vec<Stroke>,
     pending_erase_added: Vec<Stroke>,
     completed_scratch: Vec<CompletedTile>,
@@ -136,6 +138,7 @@ impl EditorState {
             shift_line_held: false,
             last_widget_height: 800.0,
             gesture: GestureKind::None,
+            active_button: None,
             pending_erase_removed: Vec::new(),
             pending_erase_added: Vec::new(),
             completed_scratch: Vec::with_capacity(32),
@@ -194,13 +197,46 @@ impl EditorState {
         self.gesture != GestureKind::None
     }
 
+    #[must_use]
+    pub const fn active_button(&self) -> Option<u32> {
+        self.active_button
+    }
+
+    /// Updates `Shift` straight-line preview immediately even if the pen is stationary.
+    pub fn set_shift_held(&mut self, held: bool) -> bool {
+        self.shift_line_held = held;
+        if let Some(active) = self.active_stroke.as_mut() {
+            if active.straight_line_preview != held {
+                active.straight_line_preview = held;
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Clears transient modifier states and finishes any active gesture when window focus is lost.
+    pub fn on_window_focus_lost(&mut self) -> bool {
+        self.space_pan_held = false;
+        self.shift_line_held = false;
+        self.hover_screen = None;
+        if self.is_in_gesture() {
+            self.end_pointer()
+        } else {
+            false
+        }
+    }
+
     pub fn replace_document(&mut self, doc: Document, path: Option<PathBuf>) {
         self.doc = doc;
         self.current_file = path;
         self.has_unsaved_changes = false;
         self.history = UndoStack::default();
+        self.gesture = GestureKind::None;
+        self.active_button = None;
         self.active_stroke = None;
         self.drying_strokes.clear();
+        self.pending_erase_removed.clear();
+        self.pending_erase_added.clear();
         self.tile_cache = TileCache::default();
         self.textures.clear();
         self.page_snapshots.clear();
@@ -244,6 +280,10 @@ impl EditorState {
         button: u32,
     ) -> bool {
         self.hover_screen = Some(screen_pt);
+        if self.is_in_gesture() {
+            return false;
+        }
+        self.active_button = Some(button);
 
         if self.should_pan_pointer(is_stylus, button) {
             self.gesture = GestureKind::Panning {
@@ -394,6 +434,7 @@ impl EditorState {
     }
 
     pub fn end_pointer(&mut self) -> bool {
+        self.active_button = None;
         let prev = std::mem::replace(&mut self.gesture, GestureKind::None);
         match prev {
             GestureKind::None | GestureKind::Panning { .. } | GestureKind::Laser => false,
@@ -436,6 +477,7 @@ impl EditorState {
                         page_id: wet.page_id,
                         stroke: stroke_for_dry,
                         target_generation,
+                        created_at: Instant::now(),
                     });
                     self.notify_ui_changed();
                 }
@@ -718,12 +760,17 @@ impl EditorState {
                 &bytes,
                 (item.bitmap.width as usize) * 4,
             );
-            self.tile_cache.insert(item.key, item.bitmap);
+            let _still_dirty = self.tile_cache.insert(item.key, item.bitmap);
             self.textures.insert(item.key, tex);
         }
-        if max_completed_gen > 0 {
+        if max_completed_gen > 0 || !self.drying_strokes.is_empty() {
             let bucket = zoom_bucket_for(self.viewport.zoom * self.scale_factor);
+            let now = Instant::now();
             self.drying_strokes.retain(|d| {
+                // Safety expiry prevents leaked drying overlays if user scrolled/zoomed away.
+                if now.saturating_duration_since(d.created_at) > Duration::from_secs(3) {
+                    return false;
+                }
                 if d.target_generation > max_completed_gen {
                     return true;
                 }
@@ -735,8 +782,7 @@ impl EditorState {
                 keys.iter().any(|&k| self.tile_cache.needs_render(k))
             });
         }
-        self.textures
-            .retain(|k, _| self.tile_cache.get(*k).is_some());
+        self.textures.retain(|k, _| self.tile_cache.contains(*k));
         true
     }
 

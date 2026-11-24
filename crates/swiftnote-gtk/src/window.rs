@@ -1,8 +1,9 @@
 use std::cell::RefCell;
+use std::path::PathBuf;
 use std::rc::Rc;
 
 use gtk4::prelude::*;
-use gtk4::{gdk, gio, glib, EventControllerKey, FileDialog, FileFilter};
+use gtk4::{gdk, gio, glib, AlertDialog, EventControllerKey, FileDialog, FileFilter};
 use libadwaita as adw;
 use swiftnote_core::{InkMode, ScreenPoint};
 use swiftnote_render::{load_document_png, save_document_png};
@@ -14,20 +15,37 @@ use crate::toolbar::build_chrome;
 pub fn build_main_window(app: &adw::Application) -> anyhow::Result<adw::ApplicationWindow> {
     let state = Rc::new(RefCell::new(EditorState::new()?));
     let canvas = InkCanvas::new(state.clone());
-    let chrome = build_chrome(state.clone(), &canvas);
+
+    let window = adw::ApplicationWindow::builder()
+        .application(app)
+        .title("Untitled — Swift Note")
+        .default_width(1240)
+        .default_height(840)
+        .build();
+
+    let chrome = build_chrome(state.clone(), &canvas, &window);
 
     let toolbar_view = adw::ToolbarView::new();
     toolbar_view.add_top_bar(&chrome.header);
     toolbar_view.set_content(Some(&canvas));
     toolbar_view.add_bottom_bar(&chrome.status_bar);
+    window.set_content(Some(&toolbar_view));
 
-    let window = adw::ApplicationWindow::builder()
-        .application(app)
-        .title("Swift Note")
-        .default_width(1240)
-        .default_height(840)
-        .content(&toolbar_view)
-        .build();
+    // Reset transient modifier keys (Space pan / Shift line) and finish any active gesture
+    // whenever the window loses focus (e.g. Alt-Tab, screenshot tool, or FileDialog).
+    {
+        let st = state.clone();
+        let c = canvas.clone();
+        window.connect_is_active_notify(move |win| {
+            if !win.is_active() {
+                let changed = st.borrow_mut().on_window_focus_lost();
+                c.set_cursor_from_name(Some("crosshair"));
+                if changed {
+                    c.queue_draw();
+                }
+            }
+        });
+    }
 
     // Wire Open & Save native FileDialog buttons
     {
@@ -177,7 +195,9 @@ pub fn build_main_window(app: &adw::Application) -> anyhow::Result<adw::Applicat
                         c.set_cursor_from_name(Some("grab"));
                     }
                     gdk::Key::Shift_L | gdk::Key::Shift_R => {
-                        st.borrow_mut().shift_line_held = true;
+                        if st.borrow_mut().set_shift_held(true) {
+                            c.queue_draw();
+                        }
                         handled = false;
                     }
                     gdk::Key::F11 => {
@@ -209,7 +229,9 @@ pub fn build_main_window(app: &adw::Application) -> anyhow::Result<adw::Applicat
                 c.set_cursor_from_name(Some("crosshair"));
             }
             gdk::Key::Shift_L | gdk::Key::Shift_R => {
-                st.borrow_mut().shift_line_held = false;
+                if st.borrow_mut().set_shift_held(false) {
+                    c.queue_draw();
+                }
             }
             _ => {}
         });
@@ -228,21 +250,68 @@ fn png_file_filters() -> gio::ListStore {
     store
 }
 
+fn show_error_dialog(window: &adw::ApplicationWindow, title: &str, detail: &str) {
+    let alert = AlertDialog::builder()
+        .modal(true)
+        .message(title)
+        .detail(detail)
+        .build();
+    alert.show(Some(window));
+}
+
+fn save_to_path_async(
+    window: adw::ApplicationWindow,
+    state: SharedState,
+    path: PathBuf,
+    update_title: bool,
+) {
+    let new_title = if update_title {
+        path.file_stem()
+            .and_then(|n| n.to_str())
+            .map(ToString::to_string)
+    } else {
+        None
+    };
+    let mut doc_clone = state.borrow().doc.clone();
+    if let Some(ref title) = new_title {
+        doc_clone.title.clone_from(title);
+    }
+
+    glib::MainContext::default().spawn_local(async move {
+        let save_path = path.clone();
+        let outcome =
+            gio::spawn_blocking(move || save_document_png(&doc_clone, &save_path, 2.0)).await;
+        match outcome {
+            Ok(Ok(())) => {
+                let mut s = state.borrow_mut();
+                if let Some(title) = new_title {
+                    s.doc.title = title;
+                }
+                s.current_file = Some(path.clone());
+                s.has_unsaved_changes = false;
+                s.notify_ui_changed();
+                tracing::info!(path = %path.display(), "saved Swift Note PNG");
+            }
+            Ok(Err(err)) => {
+                tracing::error!(error = %err, "failed to save Swift Note PNG");
+                show_error_dialog(&window, "Could Not Save Note", &err.to_string());
+            }
+            Err(_) => {
+                tracing::error!("background save task panicked");
+                show_error_dialog(
+                    &window,
+                    "Could Not Save Note",
+                    "An unexpected internal error occurred while writing the file.",
+                );
+            }
+        }
+    });
+}
+
 fn trigger_save_dialog(window: &adw::ApplicationWindow, state: SharedState, force_save_as: bool) {
     if !force_save_as {
         if let Some(existing_path) = state.borrow().current_file.clone() {
-            let doc_clone = state.borrow().doc.clone();
-            match save_document_png(&doc_clone, &existing_path, 2.0) {
-                Ok(()) => {
-                    let mut s = state.borrow_mut();
-                    s.has_unsaved_changes = false;
-                    s.notify_ui_changed();
-                    tracing::info!(path = %existing_path.display(), "saved Swift Note PNG");
-                }
-                Err(err) => {
-                    tracing::error!(error = %err, "failed to save Swift Note PNG");
-                }
-            }
+            save_to_path_async(window.clone(), state, existing_path, false);
             return;
         }
     }
@@ -261,25 +330,7 @@ fn trigger_save_dialog(window: &adw::ApplicationWindow, state: SharedState, forc
                 if path.extension().is_none() {
                     path.set_extension("png");
                 }
-                let doc_clone = {
-                    let mut s = state.borrow_mut();
-                    if let Some(stem) = path.file_stem().and_then(|n| n.to_str()) {
-                        s.doc.title = stem.to_string();
-                    }
-                    s.doc.clone()
-                };
-                match save_document_png(&doc_clone, &path, 2.0) {
-                    Ok(()) => {
-                        let mut s = state.borrow_mut();
-                        s.current_file = Some(path.clone());
-                        s.has_unsaved_changes = false;
-                        s.notify_ui_changed();
-                        tracing::info!(path = %path.display(), "saved Swift Note PNG");
-                    }
-                    Err(err) => {
-                        tracing::error!(error = %err, "failed to save Swift Note PNG");
-                    }
-                }
+                save_to_path_async(win, state, path, true);
             }
         }
     });
@@ -295,14 +346,31 @@ fn trigger_open_dialog(window: &adw::ApplicationWindow, state: SharedState, canv
     glib::MainContext::default().spawn_local(async move {
         if let Ok(file) = dialog.open_future(Some(&win)).await {
             if let Some(path) = file.path() {
-                match load_document_png(&path) {
-                    Ok(doc) => {
+                let load_path = path.clone();
+                let outcome = gio::spawn_blocking(move || load_document_png(&load_path)).await;
+                match outcome {
+                    Ok(Ok(doc)) => {
                         state.borrow_mut().replace_document(doc, Some(path.clone()));
                         canvas.queue_draw();
                         tracing::info!(path = %path.display(), "opened Swift Note PNG");
                     }
-                    Err(err) => {
+                    Ok(Err(err)) => {
                         tracing::error!(error = %err, path = %path.display(), "failed to open Swift Note PNG");
+                        show_error_dialog(
+                            &win,
+                            "Could Not Open Note",
+                            &format!(
+                                "Make sure this PNG was saved by Swift Note.\n\nDetails: {err}"
+                            ),
+                        );
+                    }
+                    Err(_) => {
+                        tracing::error!("background open task panicked");
+                        show_error_dialog(
+                            &win,
+                            "Could Not Open Note",
+                            "An unexpected internal error occurred while reading the file.",
+                        );
                     }
                 }
             }

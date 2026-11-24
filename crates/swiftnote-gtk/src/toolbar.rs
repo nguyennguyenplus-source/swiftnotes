@@ -75,7 +75,11 @@ fn brush_glyph(kind: BrushKind) -> &'static str {
 }
 
 /// Builds the Scrble Ink-inspired HeaderBar + subtle bottom StatusBar and binds all live syncing.
-pub fn build_chrome(state: SharedState, canvas: &InkCanvas) -> ChromeWidgets {
+pub fn build_chrome(
+    state: SharedState,
+    canvas: &InkCanvas,
+    window: &adw::ApplicationWindow,
+) -> ChromeWidgets {
     let header = adw::HeaderBar::new();
     let syncing = Rc::new(Cell::new(false));
 
@@ -316,6 +320,7 @@ pub fn build_chrome(state: SharedState, canvas: &InkCanvas) -> ChromeWidgets {
         let zoom_btn = zoom_reset.clone();
         let width_sc = width_scale.clone();
         let guard = syncing.clone();
+        let win_weak = window.downgrade();
 
         Rc::new(move |snap: UiSnapshot| {
             guard.set(true);
@@ -375,6 +380,9 @@ pub fn build_chrome(state: SharedState, canvas: &InkCanvas) -> ChromeWidgets {
                 StabilizerPreset::Strong => "Strong",
             };
             let dirty_mark = if snap.has_unsaved_changes { " •" } else { "" };
+            if let Some(win) = win_weak.upgrade() {
+                win.set_title(Some(&format!("{}{} — Swift Note", snap.title, dirty_mark)));
+            }
             info_lbl.set_text(&format!(
                 "{}{}  |  {} · Stabilizer: {} · Hold Shift = Line · Right/Space = Pan",
                 snap.title, dirty_mark, mode_text, stab_text
@@ -390,7 +398,12 @@ pub fn build_chrome(state: SharedState, canvas: &InkCanvas) -> ChromeWidgets {
         let c = canvas.clone();
         let guard = syncing.clone();
         btn.connect_toggled(move |b| {
-            if guard.get() || !b.is_active() {
+            if guard.get() {
+                return;
+            }
+            if !b.is_active() {
+                // Prevent GTK from leaving ALL tools unhighlighted when clicking the active pen.
+                st.borrow().notify_ui_changed();
                 return;
             }
             {
@@ -558,6 +571,11 @@ fn build_brush_popover(
                 let mut style = s.tool.current_pen_style();
                 style.width = sc.value() as f32;
                 let _ = s.tool.update_pen_slot(slot, style);
+                if !matches!(s.tool.active(), ActiveTool::Pen { slot_index } if slot_index == slot)
+                {
+                    let _ = s.tool.select_pen_slot(slot);
+                    s.notify_ui_changed();
+                }
             }
             c.queue_draw();
         });

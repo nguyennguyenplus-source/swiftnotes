@@ -134,17 +134,19 @@ mod imp {
                 snapshot.push_clip(&page_bounds);
                 let origin = CanvasPoint::new(page_canvas_rect.min_x, page_canvas_rect.min_y);
 
-                // 1. Cached Dry Ink tiles (integer-snapped rects => zero 1px tile boundary seams!)
-                if let Some(page) = st.doc.page(page_id) {
+                // 1. Cached Dry Ink tiles (pixel-snapped rects => zero 1px seams & exact 2x SSAA!)
+                let keys = st.doc.page(page_id).map(|page| {
                     let vis_page = Rect {
                         min_x: vis_canvas.min_x - page_canvas_rect.min_x,
                         min_y: vis_canvas.min_y - page_canvas_rect.min_y,
                         max_x: vis_canvas.max_x - page_canvas_rect.min_x,
                         max_y: vis_canvas.max_y - page_canvas_rect.min_y,
                     };
-                    let keys = visible_tile_keys(page, vis_page, bucket);
-
+                    visible_tile_keys(page, vis_page, bucket)
+                });
+                if let Some(keys) = keys {
                     for key in keys {
+                        st.tile_cache.touch(key);
                         if let Some(tex) = st.textures.get(&key) {
                             let (x, y, w, h) = st.tile_screen_rect(origin, key);
                             snapshot.append_texture(tex, &graphene::Rect::new(x, y, w, h));
@@ -398,6 +400,8 @@ impl InkCanvas {
                         let cur_ts = u64::from(event.time());
 
                         let history = event.history();
+                        let offset_x = cur_pt.x - sx;
+                        let offset_y = cur_pt.y - sy;
                         let mut batch = Vec::with_capacity(history.len() + 1);
                         for tc in history {
                             let flags = tc.flags();
@@ -412,7 +416,7 @@ impl InkCanvas {
                             if !hx.is_finite() || !hy.is_finite() {
                                 continue;
                             }
-                            let hpt = surface_to_widget(widget, hx, hy);
+                            let hpt = ScreenPoint::new(hx + offset_x, hy + offset_y);
                             // Defense-in-depth: discard bogus jumps from virtualized mouse drivers.
                             let dx = hpt.x - cur_pt.x;
                             let dy = hpt.y - cur_pt.y;
@@ -444,7 +448,11 @@ impl InkCanvas {
                         glib::Propagation::Stop
                     }
                     gdk::EventType::ButtonRelease => {
-                        if !st.borrow().is_in_gesture() {
+                        let Some(btn_ev) = event.downcast_ref::<gdk::ButtonEvent>() else {
+                            return glib::Propagation::Proceed;
+                        };
+                        let active_btn = st.borrow().active_button();
+                        if active_btn != Some(btn_ev.button()) {
                             return glib::Propagation::Proceed;
                         }
                         if let Some((sx, sy)) = event.position() {
@@ -459,6 +467,12 @@ impl InkCanvas {
                             canvas.queue_draw();
                         }
                         glib::Propagation::Stop
+                    }
+                    gdk::EventType::GrabBroken => {
+                        if st.borrow_mut().end_pointer() {
+                            canvas.queue_draw();
+                        }
+                        glib::Propagation::Proceed
                     }
                     gdk::EventType::LeaveNotify => {
                         st.borrow_mut().hover_screen = None;
@@ -590,7 +604,7 @@ fn append_gsk_vector_stroke(
 
     let alpha = match style.kind {
         BrushKind::HighlighterRound | BrushKind::HighlighterSquare => {
-            f32::from(style.color.a.min(130)) / 255.0
+            f32::from(style.color.a.min(128)) / 255.0
         }
         BrushKind::Pencil => {
             let avg_p =
@@ -660,6 +674,10 @@ fn append_gsk_vector_stroke(
         let (lx, ly) = page_to_screen_f32(last_l, page_origin, viewport);
         pb.line_to(lx, ly);
     }
+    for &cap_pt in &scratch.end_arc {
+        let (cx, cy) = page_to_screen_f32(cap_pt, page_origin, viewport);
+        pb.line_to(cx, cy);
+    }
     if let Some(&last_r) = right.last() {
         let (rx, ry) = page_to_screen_f32(last_r, page_origin, viewport);
         pb.line_to(rx, ry);
@@ -671,28 +689,12 @@ fn append_gsk_vector_stroke(
     }
     let (rx0, ry0) = page_to_screen_f32(right[0], page_origin, viewport);
     pb.line_to(rx0, ry0);
+    for &cap_pt in &scratch.start_arc {
+        let (cx, cy) = page_to_screen_f32(cap_pt, page_origin, viewport);
+        pb.line_to(cx, cy);
+    }
     pb.close();
 
     let ribbon_path = pb.to_path();
     snapshot.append_fill(&ribbon_path, gsk::FillRule::Winding, &color);
-
-    if matches!(style.kind, BrushKind::Pen | BrushKind::Pencil) {
-        let caps = gsk::PathBuilder::new();
-        if let Some((center, r)) = scratch.start_cap {
-            let (cx, cy) = page_to_screen_f32(center, page_origin, viewport);
-            caps.add_circle(
-                &graphene::Point::new(cx, cy),
-                (r * viewport.zoom).max(0.5) as f32,
-            );
-        }
-        if let Some((center, r)) = scratch.end_cap {
-            let (cx, cy) = page_to_screen_f32(center, page_origin, viewport);
-            caps.add_circle(
-                &graphene::Point::new(cx, cy),
-                (r * viewport.zoom).max(0.5) as f32,
-            );
-        }
-        let caps_path = caps.to_path();
-        snapshot.append_fill(&caps_path, gsk::FillRule::Winding, &color);
-    }
 }
