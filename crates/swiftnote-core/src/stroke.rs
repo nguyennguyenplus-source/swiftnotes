@@ -163,15 +163,16 @@ pub fn effective_radius(style: BrushStyle, point: StrokePoint, dir_x: f64, dir_y
     }
 }
 
-/// Stabilization presets modeled after Xournal++'s Deadzone + Velocity-Gaussian pipeline.
+/// Stabilization presets modeled after Xournal++'s Cusp-Detecting Deadzone + Velocity-Integral
+/// Gaussian pipeline (`StrokeStabilizer.cpp`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum StabilizerPreset {
-    /// Raw minimal dedupe only (lowest latency).
+    /// Minimal dedupe only (raw hardware input, lowest possible latency).
     Off,
-    /// Light deadzone + fast Gaussian averaging (crisp fast handwriting).
-    Light,
-    /// Xournal++ balanced feel: Deadzone + Velocity-adaptive Gaussian averaging (default).
+    /// Xournal++-inspired crisp handwriting default: tight deadzone + fast velocity-Gaussian.
     #[default]
+    Light,
+    /// Balanced smoothing for steady note-taking.
     Medium,
     /// Strong smoothing for slow diagrams and calligraphy.
     Strong,
@@ -180,29 +181,41 @@ pub enum StabilizerPreset {
 impl StabilizerPreset {
     #[must_use]
     pub const fn params(self) -> (f64, usize, f64) {
-        // (deadzone_radius_px, gaussian_window_len, base_sigma)
+        // (deadzone_radius_px, max_window_len, velocity_sigma_px_per_ms)
         match self {
-            Self::Off => (0.25, 1, 0.2),
-            Self::Light => (0.45, 3, 0.85),
-            Self::Medium => (0.65, 5, 1.35),
-            Self::Strong => (1.1, 7, 2.0),
+            Self::Off => (0.15, 1, 0.05),
+            Self::Light => (0.35, 5, 0.35),
+            Self::Medium => (0.65, 7, 0.65),
+            Self::Strong => (1.10, 9, 1.15),
         }
     }
 }
 
-/// Xournal++-inspired dual-stage stroke stabilizer:
-/// 1. **Deadzone Preprocessor** — suppresses hand micro-tremors when stationary while shifting
-///    smoothly on exit (never drops the initial `down` sample).
-/// 2. **Velocity-Adaptive Gaussian Averaging** — averages recent points with Gaussian weights
-///    whose spread narrows automatically during fast strokes so lag stays near zero.
+#[derive(Debug, Clone, Copy)]
+struct VelocitySample {
+    point: StrokePoint,
+    /// Instantaneous speed in page pixels per millisecond (`dist / max(dt_ms, 1)`).
+    velocity: f64,
+}
+
+/// Xournal++'s exact dual-stage stroke stabilizer (`StrokeStabilizer.cpp`):
+/// 1. **Deadzone Preprocessor with Cusp Detection** — suppresses micro-tremors while keeping sharp
+///    corners (`> 90°`, e.g., bottom of `"2"` or `"x"`) razor-sharp by flushing the cusp tip and
+///    resetting the averaging buffer.
+/// 2. **Velocity-Integral Gaussian Averaging** — weights historical samples by
+///    `exp(-(sum_of_velocities)^2 / (2 * sigma^2))`, so fast handwriting (`"x + 2π"`) automatically
+///    drops old weights to `< 0.01` for **zero lag**, while slow strokes stay silky smooth.
 #[derive(Debug, Clone)]
 pub struct StrokeSmoother {
     preset: StabilizerPreset,
     deadzone_radius: f64,
     window_len: usize,
-    base_sigma: f64,
+    velocity_sigma: f64,
     deadzone_anchor: Option<PagePoint>,
-    window: VecDeque<StrokePoint>,
+    last_live_event: Option<StrokePoint>,
+    last_live_dir: Option<(f64, f64)>,
+    last_timestamp_ms: u64,
+    window: VecDeque<VelocitySample>,
     last_emitted: Option<StrokePoint>,
     last_raw: Option<StrokePoint>,
 }
@@ -217,13 +230,16 @@ impl StrokeSmoother {
     /// Creates a smoother from a [`StabilizerPreset`].
     #[must_use]
     pub fn from_preset(preset: StabilizerPreset) -> Self {
-        let (deadzone_radius, window_len, base_sigma) = preset.params();
+        let (deadzone_radius, window_len, velocity_sigma) = preset.params();
         Self {
             preset,
             deadzone_radius,
             window_len,
-            base_sigma,
+            velocity_sigma,
             deadzone_anchor: None,
+            last_live_event: None,
+            last_live_dir: None,
+            last_timestamp_ms: 0,
             window: VecDeque::with_capacity(window_len + 1),
             last_emitted: None,
             last_raw: None,
@@ -236,9 +252,9 @@ impl StrokeSmoother {
         let d = if min_distance.is_finite() && min_distance >= 0.0 {
             min_distance
         } else {
-            0.65
+            0.35
         };
-        let mut s = Self::from_preset(StabilizerPreset::Medium);
+        let mut s = Self::from_preset(StabilizerPreset::Light);
         s.deadzone_radius = d;
         s
     }
@@ -249,16 +265,19 @@ impl StrokeSmoother {
     }
 
     pub fn set_preset(&mut self, preset: StabilizerPreset) {
-        let (deadzone_radius, window_len, base_sigma) = preset.params();
+        let (deadzone_radius, window_len, velocity_sigma) = preset.params();
         self.preset = preset;
         self.deadzone_radius = deadzone_radius;
         self.window_len = window_len;
-        self.base_sigma = base_sigma;
+        self.velocity_sigma = velocity_sigma;
         self.reset();
     }
 
     pub fn reset(&mut self) {
         self.deadzone_anchor = None;
+        self.last_live_event = None;
+        self.last_live_dir = None;
+        self.last_timestamp_ms = 0;
         self.window.clear();
         self.last_emitted = None;
         self.last_raw = None;
@@ -272,19 +291,49 @@ impl StrokeSmoother {
 
         let Some(anchor) = self.deadzone_anchor else {
             self.deadzone_anchor = Some(raw.pos);
-            self.window.push_back(raw);
+            self.last_live_event = Some(raw);
+            self.last_live_dir = None;
+            self.last_timestamp_ms = raw.timestamp_ms;
+            self.window.push_front(VelocitySample {
+                point: raw,
+                velocity: 0.0,
+            });
             self.last_emitted = Some(raw);
             return Some(raw);
         };
 
-        // Stage 1: Xournal++ Deadzone Preprocessor
-        let dist = anchor.distance(raw.pos);
+        // Stage 1: Xournal++ Deadzone Preprocessor with Cusp Detection
+        let dx = raw.pos.x - anchor.x;
+        let dy = raw.pos.y - anchor.y;
+        let dist = (dx * dx + dy * dy).sqrt();
         if dist < self.deadzone_radius {
             return None;
         }
 
-        // Pull the deadzone center forward to the trailing edge of the circle around `raw.pos`
-        // (exact Xournal++ Deadzone mechanics: preserves exact direction without sudden jumps).
+        // Cusp detection: angle > 90° between new movement and previous live direction ->
+        // flush sharp corner tip and reset Gaussian buffer (exact Xournal++ StrokeStabilizer.cpp).
+        if self.preset != StabilizerPreset::Off {
+            if let (Some((ldx, ldy)), Some(cusp_tip)) = (self.last_live_dir, self.last_live_event) {
+                if dx * ldx + dy * ldy < 0.0 {
+                    self.window.clear();
+                    self.window.push_front(VelocitySample {
+                        point: cusp_tip,
+                        velocity: 0.0,
+                    });
+                    self.deadzone_anchor = Some(cusp_tip.pos);
+                    self.last_live_dir =
+                        Some((raw.pos.x - cusp_tip.pos.x, raw.pos.y - cusp_tip.pos.y));
+                    self.last_live_event = Some(raw);
+                    self.last_timestamp_ms = raw.timestamp_ms;
+                    self.last_emitted = Some(cusp_tip);
+                    return Some(cusp_tip);
+                }
+            }
+        }
+
+        self.last_live_event = Some(raw);
+        self.last_live_dir = Some((dx, dy));
+
         let pull = ((dist - self.deadzone_radius) / dist).clamp(0.0, 1.0);
         let preprocessed_pos = if self.preset == StabilizerPreset::Off {
             raw.pos
@@ -301,38 +350,54 @@ impl StrokeSmoother {
             raw.timestamp_ms,
         );
 
-        self.window.push_back(preprocessed);
+        let velocity = if let Some(prev) = self.window.front() {
+            let dt = raw
+                .timestamp_ms
+                .saturating_sub(self.last_timestamp_ms)
+                .max(1) as f64;
+            preprocessed.pos.distance(prev.point.pos) / dt
+        } else {
+            0.0
+        };
+        self.last_timestamp_ms = raw.timestamp_ms;
+
+        self.window.push_front(VelocitySample {
+            point: preprocessed,
+            velocity,
+        });
         while self.window.len() > self.window_len {
-            self.window.pop_front();
+            self.window.pop_back();
         }
 
-        // Stage 2: Velocity-Adaptive Gaussian Weighted Averaging
+        // Stage 2: Xournal++ Velocity-Integral Gaussian Averaging
         let stabilized = if self.window.len() <= 1 || self.preset == StabilizerPreset::Off {
             preprocessed
         } else {
-            // Fast motion shrinks sigma so the stroke stays tightly glued to the pen tip.
-            let velocity_factor = (dist / 14.0).clamp(0.0, 1.0);
-            let sigma = (self.base_sigma * (1.0 - 0.65 * velocity_factor)).max(0.35);
-            let two_sigma_sq = 2.0 * sigma * sigma;
-
+            let two_sigma_sq = (2.0 * self.velocity_sigma * self.velocity_sigma).max(1e-6);
             let mut sum_w = 0.0_f64;
+            let mut sum_v = 0.0_f64;
             let mut sum_x = 0.0_f64;
             let mut sum_y = 0.0_f64;
             let mut sum_p = 0.0_f64;
             let mut sum_tx = 0.0_f64;
             let mut sum_ty = 0.0_f64;
 
-            let n = self.window.len();
-            for (idx, pt) in self.window.iter().enumerate() {
-                let age = (n - 1 - idx) as f64;
-                let w = (-(age * age) / two_sigma_sq).exp();
+            let mut keep_len = 0_usize;
+            for sample in &self.window {
+                let w = (-(sum_v * sum_v) / two_sigma_sq).exp();
+                if w < 0.01 {
+                    break;
+                }
+                sum_v += sample.velocity;
                 sum_w += w;
-                sum_x += pt.pos.x * w;
-                sum_y += pt.pos.y * w;
-                sum_p += f64::from(pt.pressure) * w;
-                sum_tx += f64::from(pt.tilt_x) * w;
-                sum_ty += f64::from(pt.tilt_y) * w;
+                sum_x += sample.point.pos.x * w;
+                sum_y += sample.point.pos.y * w;
+                sum_p += f64::from(sample.point.pressure) * w;
+                sum_tx += f64::from(sample.point.tilt_x) * w;
+                sum_ty += f64::from(sample.point.tilt_y) * w;
+                keep_len += 1;
             }
+            self.window.truncate(keep_len.max(1));
 
             if sum_w > 1e-9 {
                 StrokePoint::new(
@@ -347,9 +412,9 @@ impl StrokeSmoother {
             }
         };
 
-        // Guard against near-duplicate output coordinates
+        // Tiny dedupe threshold (0.1px) so small characters ("x + 2π") never drop detail.
         if let Some(prev) = self.last_emitted {
-            if prev.pos.distance_sq(stabilized.pos) < 0.04 {
+            if prev.pos.distance_sq(stabilized.pos) < 0.01 {
                 return None;
             }
         }
@@ -363,7 +428,7 @@ impl StrokeSmoother {
     pub fn finish(&mut self) -> Option<StrokePoint> {
         let raw = self.last_raw?;
         let emit = match self.last_emitted {
-            Some(prev) if prev.pos.distance_sq(raw.pos) >= 0.25 => Some(raw),
+            Some(prev) if prev.pos.distance_sq(raw.pos) >= 0.04 => Some(raw),
             None => Some(raw),
             _ => None,
         };
@@ -707,5 +772,62 @@ mod tests {
                 kind
             );
         }
+    }
+
+    #[test]
+    fn smoother_cusp_detection_preserves_sharp_corner_of_digit_two() {
+        let mut smoother = StrokeSmoother::from_preset(StabilizerPreset::Medium);
+        let mut emitted = Vec::new();
+        // Horizontal stroke bottom of '2' reversed sharply or sharp vertex at (25, 25)
+        let samples = [
+            (10.0, 10.0, 100),
+            (16.0, 18.0, 108),
+            (25.0, 28.0, 116), // sharp cusp corner
+            (14.0, 30.0, 124), // sharp >90 deg reversal leftwards
+            (28.0, 31.0, 132), // sharp >90 deg reversal rightwards
+        ];
+        for (x, y, ts) in samples {
+            if let Some(p) =
+                smoother.push(StrokePoint::new(PagePoint::new(x, y), 0.6, 0.0, 0.0, ts))
+            {
+                emitted.push(p);
+            }
+        }
+        if let Some(tail) = smoother.finish() {
+            emitted.push(tail);
+        }
+        // Cusp tip near (25, 28) and reversal near (14, 30) must not be averaged away.
+        assert!(
+            emitted.iter().any(|p| p.pos.x >= 23.0 && p.pos.y >= 26.0),
+            "sharp corner tip was rounded away: {emitted:?}"
+        );
+        assert!(
+            emitted.iter().any(|p| p.pos.x <= 16.5 && p.pos.y >= 29.0),
+            "cusp turnaround vertex was lost: {emitted:?}"
+        );
+    }
+
+    #[test]
+    fn smoother_fast_small_strokes_never_drop_start_or_end() {
+        let mut smoother = StrokeSmoother::from_preset(StabilizerPreset::Light);
+        // Rapid 12px '+' crossbar at 120Hz (8ms intervals)
+        let start = StrokePoint::new(PagePoint::new(100.0, 200.0), 0.5, 0.0, 0.0, 0);
+        let mid1 = StrokePoint::new(PagePoint::new(104.0, 200.0), 0.6, 0.0, 0.0, 8);
+        let mid2 = StrokePoint::new(PagePoint::new(108.0, 200.0), 0.7, 0.0, 0.0, 16);
+        let end = StrokePoint::new(PagePoint::new(112.0, 200.0), 0.6, 0.0, 0.0, 24);
+
+        let mut pts = Vec::new();
+        for s in [start, mid1, mid2, end] {
+            if let Some(p) = smoother.push(s) {
+                pts.push(p);
+            }
+        }
+        if let Some(tail) = smoother.finish() {
+            pts.push(tail);
+        }
+
+        assert!(pts.len() >= 2, "fast small stroke collapsed: {pts:?}");
+        assert!(pts.first().unwrap().pos.distance(start.pos) < 0.01);
+        assert!(pts.last().unwrap().pos.distance(end.pos) < 0.5);
     }
 }
