@@ -1,0 +1,16 @@
+use thiserror::Error;
+
+use crate::{PageId, StrokeId};
+
+/// Typed errors produced by the core document and ink engine.
+#[derive(Debug, Error, Clone, PartialEq, Eq)]
+pub enum CoreError {
+    #[error("page {0:?} not found")]
+    PageNotFound(PageId),
+
+    #[error("stroke {0:?} not found")]
+    StrokeNotFound(StrokeId),
+
+    #[error("pen slot index {index} out of bounds (len {len})")]
+    InvalidPenSlot { index: usize, len: usize },
+}

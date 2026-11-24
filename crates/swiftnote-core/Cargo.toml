@@ -1,0 +1,24 @@
+[package]
+name = "swiftnote-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "OS-independent document, ink geometry, spatial indexing, eraser, and undo/redo engine for Swift Note"
+
+[lints]
+workspace = true
+
+[dependencies]
+rstar.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+criterion.workspace = true
+proptest.workspace = true
+rstest.workspace = true
+
+[[bench]]
+name = "ink_benchmarks"
+harness = false
