@@ -95,6 +95,10 @@ pub fn build_main_window(app: &adw::Application) -> anyhow::Result<adw::Applicat
 
             if ctrl {
                 match key {
+                    gdk::Key::n | gdk::Key::N => {
+                        st.borrow_mut().new_document();
+                        c.queue_draw();
+                    }
                     gdk::Key::z | gdk::Key::Z => {
                         if st.borrow_mut().undo() {
                             c.queue_draw();
@@ -200,6 +204,14 @@ pub fn build_main_window(app: &adw::Application) -> anyhow::Result<adw::Applicat
                             c.queue_draw();
                         }
                         handled = false;
+                    }
+                    gdk::Key::Page_Up => {
+                        st.borrow_mut().scroll_page_step(1.0);
+                        c.queue_draw();
+                    }
+                    gdk::Key::Page_Down => {
+                        st.borrow_mut().scroll_page_step(-1.0);
+                        c.queue_draw();
                     }
                     gdk::Key::F11 => {
                         if let Some(w) = win_weak.upgrade() {

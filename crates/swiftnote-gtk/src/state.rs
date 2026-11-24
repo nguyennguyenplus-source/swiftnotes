@@ -124,7 +124,7 @@ impl EditorState {
             history: UndoStack::default(),
             tool: ToolState::new(),
             viewport: ViewportTransform::new(500.0, 28.0, 1.0),
-            smoother: StrokeSmoother::from_preset(StabilizerPreset::Medium),
+            smoother: StrokeSmoother::from_preset(StabilizerPreset::Light),
             tile_cache: TileCache::default(),
             textures: HashMap::new(),
             worker_pool,
@@ -246,6 +246,20 @@ impl EditorState {
         self.notify_ui_changed();
     }
 
+    pub fn new_document(&mut self) {
+        self.replace_document(Document::new("Untitled"), None);
+    }
+
+    /// Scrolls vertically by one page step (`direction`: negative = down / next, positive = up / prev).
+    pub fn scroll_page_step(&mut self, direction: f64) {
+        let step = 900.0 * self.viewport.zoom * direction.signum();
+        let max_pan_y = 28.0;
+        let min_pan_y =
+            -(self.doc.total_canvas_bounds().height() * self.viewport.zoom - 160.0).max(0.0);
+        self.viewport.pan_y = (self.viewport.pan_y + step).clamp(min_pan_y, max_pan_y);
+        self.notify_ui_changed();
+    }
+
     pub fn center_horizontally(&mut self, widget_w: f64) {
         if widget_w.is_finite() && widget_w > 0.0 {
             self.viewport.pan_x = (widget_w * 0.5).round();
@@ -281,7 +295,12 @@ impl EditorState {
     ) -> bool {
         self.hover_screen = Some(screen_pt);
         if self.is_in_gesture() {
-            return false;
+            if button == 1 {
+                // Recover cleanly from any stale unclosed gesture instead of dropping the new stroke!
+                let _ = self.end_pointer();
+            } else {
+                return false;
+            }
         }
         self.active_button = Some(button);
 
@@ -312,9 +331,15 @@ impl EditorState {
             return false;
         };
 
-        let eff_pressure = match self.tool.input_mode {
+        let raw_pressure = match self.tool.input_mode {
             InputMode::DigitizerNoPressure => 0.5,
             InputMode::DigitizerPen | InputMode::TouchOrMouse => pressure,
+        };
+        // Xournal++ pattern: ensure initial stylus tip contact never starts invisible at pressure ~0.
+        let eff_pressure = if is_stylus && raw_pressure <= 0.01 {
+            0.08
+        } else {
+            raw_pressure
         };
 
         match self.tool.effective_tool(is_hardware_eraser_tip) {
@@ -351,7 +376,11 @@ impl EditorState {
         }
     }
 
-    pub fn move_pointer_batch(&mut self, samples: &[(ScreenPoint, f32, f32, f32, u64)]) -> bool {
+    pub fn move_pointer_batch(
+        &mut self,
+        samples: &[(ScreenPoint, f32, f32, f32, u64)],
+        is_stylus: bool,
+    ) -> bool {
         let Some(&(last_screen, _, _, _, _)) = samples.last() else {
             return false;
         };
@@ -390,10 +419,24 @@ impl EditorState {
                     let Some(page_pt) = self.doc.canvas_to_specific_page(page_id, canvas_pt) else {
                         continue;
                     };
+                    // Xournal++ StrokeHandler.cpp: ignore spurious zero-pressure motion packets
+                    // emitted by some digitizers right before lift-off.
+                    if is_stylus
+                        && self.tool.input_mode == InputMode::DigitizerPen
+                        && p <= 0.001
+                        && active.points.len() >= 2
+                    {
+                        continue;
+                    }
                     let eff_p = match self.tool.input_mode {
                         InputMode::DigitizerNoPressure => 0.5,
                         InputMode::DigitizerPen | InputMode::TouchOrMouse => p,
                     };
+                    // Xournal++ StrokeHandler.cpp: thicken first point when tablet pressure ramps up.
+                    if active.points.len() == 1 && eff_p > active.points[0].pressure {
+                        active.points[0].pressure = eff_p;
+                        added = true;
+                    }
                     let raw = StrokePoint::new(page_pt, eff_p, tx, ty, ts);
                     if let Some(pt) = self.smoother.push(raw) {
                         active.points.push(pt);

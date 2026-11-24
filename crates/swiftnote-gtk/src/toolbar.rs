@@ -83,7 +83,18 @@ pub fn build_chrome(
     let header = adw::HeaderBar::new();
     let syncing = Rc::new(Cell::new(false));
 
-    // === Left: Open / Save / Undo / Redo ===
+    // === Left: New / Open / Save / Undo / Redo ===
+    let new_btn = Button::from_icon_name("document-new-symbolic");
+    new_btn.set_tooltip_text(Some("New Note (Ctrl+N)"));
+    {
+        let st = state.clone();
+        let c = canvas.clone();
+        new_btn.connect_clicked(move |_| {
+            st.borrow_mut().new_document();
+            c.queue_draw();
+        });
+    }
+
     let open_btn = Button::from_icon_name("document-open-symbolic");
     open_btn.set_tooltip_text(Some("Open Swift Note PNG (Ctrl+O)"));
 
@@ -116,6 +127,7 @@ pub fn build_chrome(
         });
     }
 
+    header.pack_start(&new_btn);
     header.pack_start(&open_btn);
     header.pack_start(&save_btn);
     header.pack_start(&Separator::new(Orientation::Vertical));
@@ -236,7 +248,7 @@ pub fn build_chrome(
     }
 
     let info_label = Label::new(Some(
-        "Freehand · Stabilizer: Medium · Right/Middle/Space to Pan",
+        "Freehand · Stabilizer: Light · Right/Middle/Space to Pan",
     ));
     info_label.set_hexpand(true);
     info_label.set_halign(Align::Center);
@@ -796,7 +808,7 @@ fn build_paper_and_input_popover(state: SharedState, canvas: &InkCanvas) -> Popo
         } else {
             stab_head = Some(radio.clone());
         }
-        if preset == StabilizerPreset::Medium {
+        if preset == StabilizerPreset::Light {
             radio.set_active(true);
         }
         let st = state.clone();

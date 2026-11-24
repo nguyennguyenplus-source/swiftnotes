@@ -1,4 +1,5 @@
-use std::cell::OnceCell;
+use std::cell::{Cell, OnceCell};
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gtk4::glib;
@@ -8,10 +9,11 @@ use gtk4::prelude::*;
 use gtk4::subclass::prelude::*;
 use gtk4::{
     gdk, EventControllerLegacy, EventControllerScroll, EventControllerScrollFlags, GestureZoom,
+    PropagationPhase,
 };
 use swiftnote_core::{
     effective_radius, snap_straight_line, ActiveTool, BrushKind, BrushStyle, CanvasPoint,
-    PagePoint, Rect, ScreenPoint, StrokeOutlineBuilder, StrokePoint, ViewportTransform,
+    InputMode, PagePoint, Rect, ScreenPoint, StrokeOutlineBuilder, StrokePoint, ViewportTransform,
 };
 use swiftnote_render::{visible_tile_keys, zoom_bucket_for};
 
@@ -334,20 +336,70 @@ impl InkCanvas {
     }
 
     fn setup_controllers(&self, state: SharedState) {
-        // 1. Zero-Latency Raw Event Controller (Xournal++ / Rnote pattern):
-        //    0px drag threshold + exact GDK4 AxisUse indexing (1=X, 2=Y, 5=Pressure, 6=Xtilt, 7=Ytilt)
-        //    + jump-guard sanity filter against malformed VMware history points.
+        // 1. Capture-Phase Zero-Latency Raw Event Controller (Xournal++ & Rnote pattern):
+        //    - Capture phase delivers ButtonPress/Motion/Proximity/Touch BEFORE GestureZoom or parents.
+        //    - Recovers missed stroke starts when GTK4/Wayland sends MotionNotify(BUTTON1_MASK) before ButtonPress.
+        //    - Isolates stylus from stray core-mouse events (`stylus_active`) & throttles hover redraws.
         let legacy = EventControllerLegacy::new();
+        legacy.set_propagation_phase(PropagationPhase::Capture);
+        let stylus_active = Rc::new(Cell::new(false));
+        let last_hover_draw = Rc::new(Cell::new(Instant::now()));
+        let last_hover_pt = Rc::new(Cell::new(ScreenPoint::new(-1000.0, -1000.0)));
+        let debug_input = std::env::var_os("SWIFTNOTE_DEBUG_INPUT").is_some();
         {
             let st = state.clone();
             let weak = self.downgrade();
+            let stylus_flag = stylus_active.clone();
+            let hover_draw_at = last_hover_draw.clone();
+            let hover_draw_pt = last_hover_pt.clone();
             legacy.connect_event(move |_, event| {
                 let Some(canvas) = weak.upgrade() else {
                     return glib::Propagation::Proceed;
                 };
                 let widget: &gtk4::Widget = canvas.upcast_ref();
+                let ev_type = event.event_type();
+                let is_stylus = event_is_stylus(event);
 
-                match event.event_type() {
+                let input_mode = st.borrow().tool.input_mode;
+                let touch_drawing = input_mode == InputMode::TouchOrMouse;
+                if !touch_drawing
+                    && (event.is_pointer_emulated()
+                        || matches!(
+                            ev_type,
+                            gdk::EventType::TouchBegin
+                                | gdk::EventType::TouchUpdate
+                                | gdk::EventType::TouchEnd
+                                | gdk::EventType::TouchCancel
+                        ))
+                {
+                    return glib::Propagation::Proceed;
+                }
+
+                // Rnote pattern: prevent stray core-mouse MotionNotify events from jumping or
+                // interfering while the stylus is hovering or drawing.
+                if is_stylus {
+                    stylus_flag.set(ev_type != gdk::EventType::ProximityOut);
+                } else if stylus_flag.get() {
+                    match ev_type {
+                        gdk::EventType::ButtonPress | gdk::EventType::ButtonRelease => {
+                            stylus_flag.set(false);
+                        }
+                        gdk::EventType::MotionNotify => return glib::Propagation::Proceed,
+                        _ => {}
+                    }
+                }
+
+                if debug_input && ev_type != gdk::EventType::MotionNotify {
+                    tracing::info!(
+                        ?ev_type,
+                        is_stylus,
+                        modifiers = ?event.modifier_state(),
+                        device = ?event.device().map(|d| (d.name().to_string(), d.source())),
+                        "input event"
+                    );
+                }
+
+                match ev_type {
                     gdk::EventType::ButtonPress => {
                         let Some(btn_ev) = event.downcast_ref::<gdk::ButtonEvent>() else {
                             return glib::Propagation::Proceed;
@@ -360,14 +412,13 @@ impl InkCanvas {
                             return glib::Propagation::Proceed;
                         };
                         let screen_pt = surface_to_widget(widget, sx, sy);
-                        let is_stylus = event_is_stylus(event);
                         let is_eraser = event_is_eraser_tip(event);
-                        let pressure = event.axis(gdk::AxisUse::Pressure).unwrap_or(0.5) as f32;
-                        let tx = event.axis(gdk::AxisUse::Xtilt).unwrap_or(0.0) as f32;
-                        let ty = event.axis(gdk::AxisUse::Ytilt).unwrap_or(0.0) as f32;
+                        let (pressure, tx, ty) = read_stylus_axes(event, is_stylus);
                         let ts = u64::from(event.time());
 
-                        canvas.grab_focus();
+                        if !canvas.has_focus() {
+                            canvas.grab_focus();
+                        }
 
                         if st.borrow_mut().begin_pointer(
                             screen_pt, pressure, tx, ty, ts, is_stylus, is_eraser, button,
@@ -381,68 +432,82 @@ impl InkCanvas {
                             return glib::Propagation::Proceed;
                         };
                         let cur_pt = surface_to_widget(widget, sx, sy);
+                        let button1_down = event
+                            .modifier_state()
+                            .contains(gdk::ModifierType::BUTTON1_MASK);
 
-                        let in_gesture = {
+                        let (in_gesture, active_button) = {
                             let mut s = st.borrow_mut();
                             s.hover_screen = Some(cur_pt);
-                            s.is_in_gesture()
+                            (s.is_in_gesture(), s.active_button())
                         };
 
-                        if !in_gesture {
-                            // Redraw hover precision cursor smoothly
-                            canvas.queue_draw();
+                        // CRITICAL RECOVERY (GTK4 gtkgesturestylus.c / Rnote pattern):
+                        // On Wayland/XInput2/VMware tablets, rapid consecutive strokes often deliver
+                        // MotionNotify with BUTTON1_MASK already set BEFORE or WITHOUT ButtonPress!
+                        // Start the stroke immediately from the earliest coalesced backlog point.
+                        if !in_gesture && button1_down {
+                            let inside_canvas = cur_pt.x >= 0.0
+                                && cur_pt.y >= 0.0
+                                && cur_pt.x <= f64::from(canvas.width())
+                                && cur_pt.y <= f64::from(canvas.height());
+                            if is_stylus || inside_canvas {
+                                let (cur_p, cur_tx, cur_ty) = read_stylus_axes(event, is_stylus);
+                                let cur_ts = u64::from(event.time());
+                                let batch = extract_motion_batch(
+                                    event, sx, sy, cur_pt, cur_p, cur_tx, cur_ty, cur_ts, is_stylus,
+                                );
+                                let is_eraser = event_is_eraser_tip(event);
+                                if !canvas.has_focus() {
+                                    canvas.grab_focus();
+                                }
+                                let (first_pt, first_p, first_tx, first_ty, first_ts) = batch[0];
+                                let mut s = st.borrow_mut();
+                                let mut dirty = s.begin_pointer(
+                                    first_pt, first_p, first_tx, first_ty, first_ts, is_stylus,
+                                    is_eraser, 1,
+                                );
+                                if batch.len() > 1 && s.move_pointer_batch(&batch[1..], is_stylus) {
+                                    dirty = true;
+                                }
+                                drop(s);
+                                if dirty {
+                                    canvas.queue_draw();
+                                }
+                                return glib::Propagation::Stop;
+                            }
+                        }
+
+                        // CRITICAL RECOVERY: if stylus lifted while ButtonRelease was dropped,
+                        // commit cleanly on first non-pressed MotionNotify so strokes never stick.
+                        if in_gesture && active_button == Some(1) && !button1_down && is_stylus {
+                            if st.borrow_mut().end_pointer() {
+                                canvas.queue_draw();
+                            }
                             return glib::Propagation::Proceed;
                         }
 
-                        let cur_p = event.axis(gdk::AxisUse::Pressure).unwrap_or(0.5) as f32;
-                        let cur_tx = event.axis(gdk::AxisUse::Xtilt).unwrap_or(0.0) as f32;
-                        let cur_ty = event.axis(gdk::AxisUse::Ytilt).unwrap_or(0.0) as f32;
-                        let cur_ts = u64::from(event.time());
-
-                        let history = event.history();
-                        let offset_x = cur_pt.x - sx;
-                        let offset_y = cur_pt.y - sy;
-                        let mut batch = Vec::with_capacity(history.len() + 1);
-                        for tc in history {
-                            let flags = tc.flags();
-                            if !flags.contains(gdk::AxisFlags::X | gdk::AxisFlags::Y) {
-                                continue;
+                        if !in_gesture {
+                            // Throttle hover cursor redraws (~33Hz, >=1.5px motion) so 200Hz tablets
+                            // never saturate 2-core VMs between fast letters ("x + 2π").
+                            let moved_sq = hover_draw_pt.get().distance_sq(cur_pt);
+                            if moved_sq >= 2.25
+                                && hover_draw_at.get().elapsed() >= Duration::from_millis(30)
+                            {
+                                hover_draw_at.set(Instant::now());
+                                hover_draw_pt.set(cur_pt);
+                                canvas.queue_draw();
                             }
-                            let axes = tc.axes();
-                            let (Some(&hx), Some(&hy)) = (axes.get(AXIS_X), axes.get(AXIS_Y))
-                            else {
-                                continue;
-                            };
-                            if !hx.is_finite() || !hy.is_finite() {
-                                continue;
-                            }
-                            let hpt = ScreenPoint::new(hx + offset_x, hy + offset_y);
-                            // Defense-in-depth: discard bogus jumps from virtualized mouse drivers.
-                            let dx = hpt.x - cur_pt.x;
-                            let dy = hpt.y - cur_pt.y;
-                            if dx * dx + dy * dy > MAX_HISTORY_JUMP_SQ {
-                                continue;
-                            }
-                            let hp = if flags.contains(gdk::AxisFlags::PRESSURE) {
-                                axes.get(AXIS_PRESSURE).copied().unwrap_or(f64::from(cur_p)) as f32
-                            } else {
-                                cur_p
-                            };
-                            let htx = if flags.contains(gdk::AxisFlags::XTILT) {
-                                axes.get(AXIS_XTILT).copied().unwrap_or(f64::from(cur_tx)) as f32
-                            } else {
-                                cur_tx
-                            };
-                            let hty = if flags.contains(gdk::AxisFlags::YTILT) {
-                                axes.get(AXIS_YTILT).copied().unwrap_or(f64::from(cur_ty)) as f32
-                            } else {
-                                cur_ty
-                            };
-                            batch.push((hpt, hp, htx, hty, u64::from(tc.time())));
+                            return glib::Propagation::Proceed;
                         }
-                        batch.push((cur_pt, cur_p, cur_tx, cur_ty, cur_ts));
 
-                        if st.borrow_mut().move_pointer_batch(&batch) {
+                        let (cur_p, cur_tx, cur_ty) = read_stylus_axes(event, is_stylus);
+                        let cur_ts = u64::from(event.time());
+                        let batch = extract_motion_batch(
+                            event, sx, sy, cur_pt, cur_p, cur_tx, cur_ty, cur_ts, is_stylus,
+                        );
+
+                        if st.borrow_mut().move_pointer_batch(&batch, is_stylus) {
                             canvas.queue_draw();
                         }
                         glib::Propagation::Stop
@@ -457,16 +522,78 @@ impl InkCanvas {
                         }
                         if let Some((sx, sy)) = event.position() {
                             let pt = surface_to_widget(widget, sx, sy);
-                            let p = event.axis(gdk::AxisUse::Pressure).unwrap_or(0.5) as f32;
-                            let tx = event.axis(gdk::AxisUse::Xtilt).unwrap_or(0.0) as f32;
-                            let ty = event.axis(gdk::AxisUse::Ytilt).unwrap_or(0.0) as f32;
+                            let (p, tx, ty) = read_stylus_axes(event, is_stylus);
                             let ts = u64::from(event.time());
-                            st.borrow_mut().move_pointer_batch(&[(pt, p, tx, ty, ts)]);
+                            st.borrow_mut()
+                                .move_pointer_batch(&[(pt, p, tx, ty, ts)], is_stylus);
                         }
                         if st.borrow_mut().end_pointer() {
                             canvas.queue_draw();
                         }
                         glib::Propagation::Stop
+                    }
+                    gdk::EventType::ProximityIn => {
+                        if let Some((sx, sy)) = event.position() {
+                            st.borrow_mut().hover_screen = Some(surface_to_widget(widget, sx, sy));
+                            canvas.queue_draw();
+                        }
+                        glib::Propagation::Proceed
+                    }
+                    gdk::EventType::ProximityOut => {
+                        stylus_flag.set(false);
+                        let mut s = st.borrow_mut();
+                        s.hover_screen = None;
+                        if s.is_in_gesture() {
+                            let _ = s.end_pointer();
+                        }
+                        drop(s);
+                        canvas.queue_draw();
+                        glib::Propagation::Proceed
+                    }
+                    gdk::EventType::TouchBegin
+                    | gdk::EventType::TouchUpdate
+                    | gdk::EventType::TouchEnd
+                    | gdk::EventType::TouchCancel => {
+                        if !touch_drawing || event.device().is_some_and(|d| d.num_touches() > 1) {
+                            return glib::Propagation::Proceed;
+                        }
+                        let Some((sx, sy)) = event.position() else {
+                            return glib::Propagation::Proceed;
+                        };
+                        let pt = surface_to_widget(widget, sx, sy);
+                        let ts = u64::from(event.time());
+                        match ev_type {
+                            gdk::EventType::TouchBegin => {
+                                if !canvas.has_focus() {
+                                    canvas.grab_focus();
+                                }
+                                if st
+                                    .borrow_mut()
+                                    .begin_pointer(pt, 0.5, 0.0, 0.0, ts, false, false, 1)
+                                {
+                                    canvas.queue_draw();
+                                }
+                                glib::Propagation::Stop
+                            }
+                            gdk::EventType::TouchUpdate => {
+                                if st
+                                    .borrow_mut()
+                                    .move_pointer_batch(&[(pt, 0.5, 0.0, 0.0, ts)], false)
+                                {
+                                    canvas.queue_draw();
+                                }
+                                glib::Propagation::Stop
+                            }
+                            gdk::EventType::TouchEnd | gdk::EventType::TouchCancel => {
+                                st.borrow_mut()
+                                    .move_pointer_batch(&[(pt, 0.5, 0.0, 0.0, ts)], false);
+                                if st.borrow_mut().end_pointer() {
+                                    canvas.queue_draw();
+                                }
+                                glib::Propagation::Stop
+                            }
+                            _ => glib::Propagation::Proceed,
+                        }
                     }
                     gdk::EventType::GrabBroken => {
                         if st.borrow_mut().end_pointer() {
@@ -553,6 +680,71 @@ impl InkCanvas {
         }
         self.add_controller(scroll);
     }
+}
+
+fn read_stylus_axes(event: &gdk::Event, is_stylus: bool) -> (f32, f32, f32) {
+    if !is_stylus {
+        return (0.5, 0.0, 0.0);
+    }
+    let pressure = event.axis(gdk::AxisUse::Pressure).unwrap_or(0.5) as f32;
+    let tx = event.axis(gdk::AxisUse::Xtilt).unwrap_or(0.0) as f32;
+    let ty = event.axis(gdk::AxisUse::Ytilt).unwrap_or(0.0) as f32;
+    (pressure, tx, ty)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn extract_motion_batch(
+    event: &gdk::Event,
+    sx: f64,
+    sy: f64,
+    cur_pt: ScreenPoint,
+    cur_p: f32,
+    cur_tx: f32,
+    cur_ty: f32,
+    cur_ts: u64,
+    is_stylus: bool,
+) -> Vec<(ScreenPoint, f32, f32, f32, u64)> {
+    let history = event.history();
+    let offset_x = cur_pt.x - sx;
+    let offset_y = cur_pt.y - sy;
+    let mut batch = Vec::with_capacity(history.len() + 1);
+    for tc in history {
+        let flags = tc.flags();
+        if !flags.contains(gdk::AxisFlags::X | gdk::AxisFlags::Y) {
+            continue;
+        }
+        let axes = tc.axes();
+        let (Some(&hx), Some(&hy)) = (axes.get(AXIS_X), axes.get(AXIS_Y)) else {
+            continue;
+        };
+        if !hx.is_finite() || !hy.is_finite() {
+            continue;
+        }
+        let hpt = ScreenPoint::new(hx + offset_x, hy + offset_y);
+        let dx = hpt.x - cur_pt.x;
+        let dy = hpt.y - cur_pt.y;
+        if dx * dx + dy * dy > MAX_HISTORY_JUMP_SQ {
+            continue;
+        }
+        let hp = if is_stylus && flags.contains(gdk::AxisFlags::PRESSURE) {
+            axes.get(AXIS_PRESSURE).copied().unwrap_or(f64::from(cur_p)) as f32
+        } else {
+            cur_p
+        };
+        let htx = if is_stylus && flags.contains(gdk::AxisFlags::XTILT) {
+            axes.get(AXIS_XTILT).copied().unwrap_or(f64::from(cur_tx)) as f32
+        } else {
+            cur_tx
+        };
+        let hty = if is_stylus && flags.contains(gdk::AxisFlags::YTILT) {
+            axes.get(AXIS_YTILT).copied().unwrap_or(f64::from(cur_ty)) as f32
+        } else {
+            cur_ty
+        };
+        batch.push((hpt, hp, htx, hty, u64::from(tc.time())));
+    }
+    batch.push((cur_pt, cur_p, cur_tx, cur_ty, cur_ts));
+    batch
 }
 
 fn surface_to_widget(widget: &gtk4::Widget, sx: f64, sy: f64) -> ScreenPoint {
