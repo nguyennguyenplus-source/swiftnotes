@@ -8,4 +8,7 @@ pub enum RenderError {
 
     #[error("failed to initialize tile worker pool: {0}")]
     ThreadPoolInit(String),
+
+    #[error("export/import error: {0}")]
+    Export(String),
 }

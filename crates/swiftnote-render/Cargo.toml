@@ -10,7 +10,10 @@ description = "OS-independent tiled tiny-skia and wet-ink 2D renderer for Swift 
 workspace = true
 
 [dependencies]
+flate2.workspace = true
+png.workspace = true
 rayon.workspace = true
+serde_json.workspace = true
 swiftnote-core.workspace = true
 thiserror.workspace = true
 tiny-skia.workspace = true
