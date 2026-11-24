@@ -174,8 +174,7 @@ impl EditorState {
                 let is_dark = self
                     .doc
                     .page(page_id)
-                    .map(|p| p.background.is_dark())
-                    .unwrap_or(false);
+                    .is_some_and(|p| p.background.is_dark());
                 if self
                     .wet_overlay
                     .ensure_size(widget_w_px, widget_h_px)

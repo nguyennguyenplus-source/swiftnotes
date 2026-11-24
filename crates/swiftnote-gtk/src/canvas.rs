@@ -208,8 +208,7 @@ impl InkCanvas {
                 let ty = g.axis(gdk::AxisUse::Ytilt).unwrap_or(0.0) as f32;
                 let is_eraser = g
                     .device_tool()
-                    .map(|t| t.tool_type() == gdk::DeviceToolType::Eraser)
-                    .unwrap_or(false);
+                    .is_some_and(|t| t.tool_type() == gdk::DeviceToolType::Eraser);
                 let sf = canvas.scale_factor().max(1) as u32;
                 let w_px = (canvas.width().max(1) as u32) * sf;
                 let h_px = (canvas.height().max(1) as u32) * sf;
@@ -261,10 +260,11 @@ impl InkCanvas {
             let st = state.clone();
             let weak = self.downgrade();
             stylus.connect_up(move |_, _, _| {
-                if let Some(canvas) = weak.upgrade() {
-                    if st.borrow_mut().end_pointer() {
-                        canvas.queue_draw();
-                    }
+                let Some(canvas) = weak.upgrade() else {
+                    return;
+                };
+                if st.borrow_mut().end_pointer() {
+                    canvas.queue_draw();
                 }
             });
         }
@@ -283,13 +283,8 @@ impl InkCanvas {
                     return;
                 };
                 // Skip if a stylus tool owns this event (handled by GestureStylus above).
-                if let Some(dev) = g.device() {
-                    if matches!(
-                        dev.source(),
-                        gdk::InputSource::Pen | gdk::InputSource::Eraser
-                    ) {
-                        return;
-                    }
+                if is_stylus_device(g) {
+                    return;
                 }
                 start_ref.set(ScreenPoint::new(sx, sy));
                 let sf = canvas.scale_factor().max(1) as u32;
@@ -320,13 +315,8 @@ impl InkCanvas {
                 let Some(canvas) = weak.upgrade() else {
                     return;
                 };
-                if let Some(dev) = g.device() {
-                    if matches!(
-                        dev.source(),
-                        gdk::InputSource::Pen | gdk::InputSource::Eraser
-                    ) {
-                        return;
-                    }
+                if is_stylus_device(g) {
+                    return;
                 }
                 let s = start_ref.get();
                 let pt = ScreenPoint::new(s.x + ox, s.y + oy);
@@ -342,18 +332,14 @@ impl InkCanvas {
             let st = state.clone();
             let weak = self.downgrade();
             drag.connect_drag_end(move |g, _, _| {
-                if let Some(dev) = g.device() {
-                    if matches!(
-                        dev.source(),
-                        gdk::InputSource::Pen | gdk::InputSource::Eraser
-                    ) {
-                        return;
-                    }
+                if is_stylus_device(g) {
+                    return;
                 }
-                if let Some(canvas) = weak.upgrade() {
-                    if st.borrow_mut().end_pointer() {
-                        canvas.queue_draw();
-                    }
+                let Some(canvas) = weak.upgrade() else {
+                    return;
+                };
+                if st.borrow_mut().end_pointer() {
+                    canvas.queue_draw();
                 }
             });
         }
@@ -439,8 +425,7 @@ impl InkCanvas {
                     .current_event_state()
                     .contains(gdk::ModifierType::CONTROL_MASK)
                     || g.device()
-                        .map(|d| d.source() == gdk::InputSource::Touchscreen)
-                        .unwrap_or(false);
+                        .is_some_and(|d| d.source() == gdk::InputSource::Touchscreen);
                 if !is_touch_or_ctrl {
                     return;
                 }
@@ -463,13 +448,20 @@ impl InkCanvas {
                 s.hover_screen = Some(ScreenPoint::new(x, y));
                 let show_ring = matches!(s.tool.active(), ActiveTool::Eraser { .. });
                 drop(s);
-                if show_ring {
-                    if let Some(canvas) = weak.upgrade() {
-                        canvas.queue_draw();
-                    }
+                if !show_ring {
+                    return;
+                }
+                if let Some(canvas) = weak.upgrade() {
+                    canvas.queue_draw();
                 }
             });
         }
         self.add_controller(motion);
     }
+}
+
+fn is_stylus_device(gesture: &GestureDrag) -> bool {
+    gesture
+        .device()
+        .is_some_and(|dev| dev.source() == gdk::InputSource::Pen)
 }
