@@ -83,7 +83,8 @@ Every commit, version bump, and push to `https://github.com/nguyennguyenplus-sou
    - Before every push to `origin`:
      1. Run fresh verification (`cargo fmt --all --check`, `cargo clippy`, `cargo test`).
      2. Confirm `git status` contains zero temporary/build/secret files (`target/`, `*.log`, scratch artifacts).
-     3. Push branch AND tags cleanly (`git push origin main --follow-tags`).
+     3. Whenever `swiftnote-gtk` is modified from a non-Linux host, push to `main` FIRST and verify the GitHub Actions Ubuntu 24.04 CI workflow reaches `conclusion == "success"` before tagging (`vX.Y.Z`) or asking the user to pull & run.
+     4. Push branch AND tags cleanly (`git push origin main --follow-tags`).
    - **Never force-push (`--force`) to `main`** and never rewrite published tags.
 
 ---
