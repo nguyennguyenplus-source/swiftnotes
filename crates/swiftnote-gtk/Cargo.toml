@@ -1,0 +1,24 @@
+[package]
+name = "swiftnote-gtk"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Linux-native GTK4 + Libadwaita desktop application for Swift Note"
+
+[[bin]]
+name = "swiftnote"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow.workspace = true
+gtk4.workspace = true
+libadwaita.workspace = true
+swiftnote-core.workspace = true
+swiftnote-render.workspace = true
+tiny-skia.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
