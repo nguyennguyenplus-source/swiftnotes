@@ -1,0 +1,49 @@
+# Changelog
+
+All notable changes to **Swift Note (`swiftnote-ink`)** are documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+### Planned (Phase 2)
+- Close-up Writing Area with Palm Guard and auto-scroll (LTR & RTL).
+- Interactive Ruler and Protractor with stroke snapping.
+- Vertical Spacer (single-page and cross-page content shifting).
+- Lasso & Rectangular Selection with move, scale, rotate, and crop adorners.
+
+## [0.1.0] - 2026-11-24
+
+### Added
+- **Workspace & Engineering Standards:**
+  - Initialized 3-crate Rust workspace (`swiftnote-core`, `swiftnote-render`, `swiftnote-gtk`) under `GPL-3.0-or-later`.
+  - Added project engineering, Rust, TDD, debugging, and release/versioning guidelines in `AGENTS.md` and `.agents/skills/`.
+  - Added one-command Zorin OS 18.1 Core setup and verification script (`scripts/setup-zorin.sh`).
+- **`swiftnote-core` (OS-Independent Ink & Document Engine):**
+  - Distinct coordinate space newtypes (`ScreenPoint`, `CanvasPoint`, `PagePoint`, `Rect`) and `ViewportTransform` with anchor-preserving zoom (`proptest`-verified).
+  - Brush system supporting `Pen`, `Pencil`, `Calligraphy` (nib angle), `HighlighterRound`, and `HighlighterSquare`, plus 5 default quick-access slots.
+  - Velocity-adaptive `StrokeSmoother` and reusable scratch-buffer `StrokeOutlineBuilder` for zero hot-path allocations.
+  - `rstar` R-Tree `StrokeIndex` (`proptest`-verified against brute-force oracle).
+  - `StrokeEraser` and exact polyline-splitting `SegmentEraser` (Small / Medium / Large).
+  - `ToolState` state machine with **Back to Pen after each erase** and hardware stylus tail-end eraser override.
+  - Multi-page `Document` / `Page` model and bounded `UndoStack` with `DirtyRegion` reporting.
+- **`swiftnote-render` (OS-Independent Tiled & Wet-Ink Renderer):**
+  - Procedural crisp paper templates (`Blank`, `Ruled`, `MathGrid`, `Dotted`) with automatic contrast adaptation for **Black Paper**.
+  - `tiny-skia` brush rasterization (including `Multiply` highlighter blending on light paper and procedural graphite grain for `Pencil`).
+  - LRU-bounded `512×512` `TileCache` (128 MiB default ceiling) with `DirtyRect` invalidation and non-blocking `TileWorkerPool`.
+  - $O(1)$ incremental `WetInkOverlay` for low-latency active-stroke rendering.
+- **`swiftnote-gtk` (Linux Native GTK4 + Libadwaita UI):**
+  - Custom GPU-composited `SwiftNoteInkCanvas` widget (`GtkSnapshot` + `gdk4::MemoryTexture` premultiplied RGBA8).
+  - Full Wayland `zwp_tablet_v2` & X11 `XInput2` input via `GestureStylus` (pressure, tilt X/Y, high-frequency `backlog()`, hardware eraser tip), `GestureDrag` with Palm Rejection, `GestureZoom`, `Ctrl+Scroll` zoom, and double-tap zoom toggle.
+  - Libadwaita `ToolbarView` + `HeaderBar` with 5 pen slots, brush/color/width popover, eraser & Back-to-Pen popover, paper/input settings popover, undo/redo, page management, and keyboard shortcuts (`I`, `E`, `Ctrl+Z`, `Ctrl+Y`, `Ctrl+0/+/-`, `F11`).
+
+### Performance
+- Measured with Criterion (release profile):
+  - `ribbon_tessellate_500_pts`: ~21.7 µs
+  - `rtree_stroke_eraser_10k_strokes`: ~6.9 µs
+  - `rtree_segment_eraser_10k_strokes`: ~32.9 µs
+  - `render_512x512_tile_200_strokes`: ~6.07 ms (background worker thread)
+
+[Unreleased]: https://github.com/nguyennguyenplus-source/swiftnote-ink/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/nguyennguyenplus-source/swiftnote-ink/releases/tag/v0.1.0
