@@ -26,8 +26,7 @@ pub fn paint_stroke(
     );
 }
 
-/// Rasterizes a slice of [`StrokePoint`]s with `style`. Used for both Dry Ink tiles and
-/// incremental Wet Ink overlay segments.
+/// Rasterizes a slice of [`StrokePoint`]s with `style`.
 pub fn paint_points(
     pixmap: &mut PixmapMut<'_>,
     points: &[StrokePoint],
@@ -70,18 +69,18 @@ fn paint_variable_ribbon(
     if points.len() == 1 || !scratch.build_ribbon(points, style) {
         let r = effective_radius(style, *first, 1.0, 0.0) as f32;
         let mut pb = PathBuilder::new();
-        pb.push_circle(first.pos.x as f32, first.pos.y as f32, r.max(0.4));
+        pb.push_circle(first.pos.x as f32, first.pos.y as f32, r.max(0.45));
         if let Some(path) = pb.finish() {
             pixmap.fill_path(&path, &paint, FillRule::Winding, transform, None);
         }
         return;
     }
 
+    // 1. Fill smooth variable-width ribbon body FIRST in its own path.
     let mut pb = PathBuilder::new();
     let left = &scratch.left;
     let right = &scratch.right;
 
-    // Forward along left edge (smooth quadratic midpoints)
     pb.move_to(left[0].x as f32, left[0].y as f32);
     for i in 1..left.len() {
         let prev = left[i - 1];
@@ -94,7 +93,6 @@ fn paint_variable_ribbon(
         pb.line_to(last_l.x as f32, last_l.y as f32);
     }
 
-    // Backward along right edge
     if let Some(last_r) = right.last() {
         pb.line_to(last_r.x as f32, last_r.y as f32);
     }
@@ -108,18 +106,23 @@ fn paint_variable_ribbon(
     pb.line_to(right[0].x as f32, right[0].y as f32);
     pb.close();
 
-    // Round end-caps for Pen so starts/ends look crisp
-    if matches!(style.kind, BrushKind::Pen) {
-        let r0 = effective_radius(style, points[0], 1.0, 0.0) as f32;
-        pb.push_circle(points[0].pos.x as f32, points[0].pos.y as f32, r0.max(0.35));
-        if let Some(last_pt) = points.last() {
-            let r1 = effective_radius(style, *last_pt, 1.0, 0.0) as f32;
-            pb.push_circle(last_pt.pos.x as f32, last_pt.pos.y as f32, r1.max(0.35));
-        }
-    }
-
     if let Some(path) = pb.finish() {
         pixmap.fill_path(&path, &paint, FillRule::Winding, transform, None);
+    }
+
+    // 2. Fill rounded start & end caps in a SEPARATE fill_path call so opposite contour winding
+    //    can NEVER cancel out and punch white holes in the stroke endpoints!
+    if matches!(style.kind, BrushKind::Pen | BrushKind::Pencil) {
+        let mut caps = PathBuilder::new();
+        if let Some((center, r)) = scratch.start_cap {
+            caps.push_circle(center.x as f32, center.y as f32, (r as f32).max(0.45));
+        }
+        if let Some((center, r)) = scratch.end_cap {
+            caps.push_circle(center.x as f32, center.y as f32, (r as f32).max(0.45));
+        }
+        if let Some(cap_path) = caps.finish() {
+            pixmap.fill_path(&cap_path, &paint, FillRule::Winding, transform, None);
+        }
     }
 }
 
@@ -164,8 +167,15 @@ fn paint_highlighter(
     if points.len() == 1 {
         pb.line_to(points[0].pos.x as f32 + 0.01, points[0].pos.y as f32);
     } else {
-        for pt in &points[1..] {
-            pb.line_to(pt.pos.x as f32, pt.pos.y as f32);
+        for i in 1..points.len() {
+            let prev = points[i - 1].pos;
+            let curr = points[i].pos;
+            let mx = ((prev.x + curr.x) * 0.5) as f32;
+            let my = ((prev.y + curr.y) * 0.5) as f32;
+            pb.quad_to(prev.x as f32, prev.y as f32, mx, my);
+        }
+        if let Some(last) = points.last() {
+            pb.line_to(last.pos.x as f32, last.pos.y as f32);
         }
     }
 
@@ -193,8 +203,7 @@ fn paint_pencil(
     };
     paint_variable_ribbon(pixmap, points, &points[0], base_style, transform, scratch);
 
-    // Deterministic graphite grain specks along the path (fast procedural texture without
-    // allocating noise textures or RNG state).
+    // Deterministic graphite grain specks along the path.
     let mut grain_paint = Paint {
         anti_alias: true,
         ..Paint::default()
@@ -223,5 +232,51 @@ fn paint_pencil(
     }
     if let Some(path) = pb.finish() {
         pixmap.fill_path(&path, &grain_paint, FillRule::Winding, transform, None);
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+    use swiftnote_core::{Color, StrokeId};
+    use tiny_skia::Pixmap;
+
+    #[test]
+    fn pen_stroke_start_and_end_caps_have_no_white_winding_holes() {
+        let mut pm = Pixmap::new(200, 200).unwrap();
+        pm.fill(SkiaColor::WHITE);
+
+        let style = BrushStyle::new(BrushKind::Pen, Color::BLACK, 12.0, 0.5);
+        let stroke = Stroke::new(
+            StrokeId(1),
+            style,
+            vec![
+                StrokePoint::simple(40.0, 100.0, 0.8),
+                StrokePoint::simple(100.0, 100.0, 0.8),
+                StrokePoint::simple(160.0, 100.0, 0.8),
+            ],
+        )
+        .unwrap();
+
+        let mut scratch = StrokeOutlineBuilder::with_capacity(64);
+        paint_stroke(
+            &mut pm.as_mut(),
+            &stroke,
+            Transform::identity(),
+            false,
+            &mut scratch,
+        );
+
+        // Regression test: start (40,100), middle (100,100), and end (160,100) MUST all be solid
+        // dark ink — previously opposite winding punched a white hole at start and end caps!
+        for (x, y) in [(40_u32, 100_u32), (100, 100), (160, 100)] {
+            let idx = ((y * 200 + x) * 4) as usize;
+            let r = pm.data()[idx];
+            assert!(
+                r < 60,
+                "expected solid dark ink at ({x}, {y}), got r={r} (winding hole regression!)"
+            );
+        }
     }
 }

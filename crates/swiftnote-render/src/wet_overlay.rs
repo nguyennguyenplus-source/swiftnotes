@@ -155,31 +155,17 @@ impl WetInkOverlay {
             return;
         }
 
-        // For highlighters (alpha blending), re-draw cleanly onto the wet buffer so overlapping
-        // incremental segments never double-darken! For opaque pens/calligraphy/pencil, paint
-        // strictly the newly added tail with 2-point overlap for seamless tangent continuity.
-        if style.kind.is_highlighter() {
-            pm.fill(SkiaColor::TRANSPARENT);
-            paint_points(
-                &mut pm.as_mut(),
-                &self.points,
-                style,
-                self.transform,
-                self.active_dark_paper,
-                &mut self.scratch,
-            );
-        } else {
-            let start = self.drawn_count.saturating_sub(2);
-            let slice = &self.points[start..];
-            paint_points(
-                &mut pm.as_mut(),
-                slice,
-                style,
-                self.transform,
-                self.active_dark_paper,
-                &mut self.scratch,
-            );
-        }
+        // Render full active stroke cleanly into the wet buffer so wet ink matches dry ink
+        // smoothness (no intermediate cap seams or angular chunk boundaries).
+        pm.fill(SkiaColor::TRANSPARENT);
+        paint_points(
+            &mut pm.as_mut(),
+            &self.points,
+            style,
+            self.transform,
+            self.active_dark_paper,
+            &mut self.scratch,
+        );
         self.drawn_count = self.points.len();
         self.dirty = true;
     }
