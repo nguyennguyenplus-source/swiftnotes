@@ -13,6 +13,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Vertical Spacer (single-page and cross-page content shifting).
 - Lasso & Rectangular Selection with move, scale, rotate, and crop adorners.
 
+## [0.2.1] - 2026-11-24
+
+### Added
+- **Automated Self-Testing & CI:**
+  - Added end-to-end headless workflow stress tests (`crates/swiftnote-core/tests/workflow_stress.rs`) covering Ink-to-Shape + brush editing + stabilizer + Segment/Stroke Eraser + Back-to-Pen + Undo/Redo + NaN fuzzing.
+  - Added GitHub Actions CI (`.github/workflows/ci.yml`) on `ubuntu-24.04` (matching Zorin OS 18.1 Core) compiling and linting the entire workspace including `swiftnote-gtk` with `libgtk-4-dev`, `libadwaita-1-dev`, and `xvfb`.
+
+### Fixed
+- **CRITICAL (`swiftnote-gtk`):** Eliminated the crash when clicking Shape, adjusting pen width, and drawing (caused by `sync_ui` calling `width_scale.set_value(...)` synchronously while `RefCell<EditorState>` was still mutably borrowed). All UI synchronization is now deferred cleanly to the next GLib idle tick via `glib::idle_add_local_once`, making re-entrant `RefCell` borrow panics structurally impossible across the entire app.
+- **`swiftnote-render` & `swiftnote-gtk`:** Fixed dry ink appearing slightly softer/blurrier after pen release by upgrading tile quantization to exact `2.0x` integer supersampling (`2^(1/4)` bucket step with `ceil`) and removing the `floor`/`ceil` 1px stretch on tile destination rectangles; `drying_strokes` now also wait until every overlapping tile finishes rendering.
+
 ## [0.2.0] - 2026-11-24
 
 ### Added
@@ -88,7 +99,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `rtree_segment_eraser_10k_strokes`: ~32.9 µs
   - `render_512x512_tile_200_strokes`: ~6.07 ms (background worker thread)
 
-[Unreleased]: https://github.com/nguyennguyenplus-source/swiftnote-ink/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/nguyennguyenplus-source/swiftnote-ink/compare/v0.2.1...HEAD
+[0.2.1]: https://github.com/nguyennguyenplus-source/swiftnote-ink/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/nguyennguyenplus-source/swiftnote-ink/compare/v0.1.3...v0.2.0
 [0.1.3]: https://github.com/nguyennguyenplus-source/swiftnote-ink/compare/v0.1.2...v0.1.3
 [0.1.2]: https://github.com/nguyennguyenplus-source/swiftnote-ink/compare/v0.1.1...v0.1.2
