@@ -9,6 +9,7 @@ use gtk4::{
 use libadwaita as adw;
 use swiftnote_core::{
     ActiveTool, BrushKind, Color, EraserMode, EraserSize, InputMode, PaperTemplate, ScreenPoint,
+    StabilizerPreset,
 };
 
 use crate::canvas::InkCanvas;
@@ -484,6 +485,40 @@ fn build_paper_and_input_popover(state: SharedState, canvas: &InkCanvas) -> Popo
         });
         root.append(&radio);
     }
+
+    root.append(&Separator::new(Orientation::Horizontal));
+
+    let stab_lbl = Label::new(Some("Stroke Stabilizer (Xournal++ Style)"));
+    stab_lbl.set_halign(Align::Start);
+    root.append(&stab_lbl);
+
+    let stab_box = GtkBox::new(Orientation::Horizontal, 4);
+    let presets: &[(&str, StabilizerPreset)] = &[
+        ("Off", StabilizerPreset::Off),
+        ("Light", StabilizerPreset::Light),
+        ("Medium", StabilizerPreset::Medium),
+        ("Strong", StabilizerPreset::Strong),
+    ];
+    let mut stab_head: Option<CheckButton> = None;
+    for &(label, preset) in presets {
+        let radio = CheckButton::with_label(label);
+        if let Some(ref h) = stab_head {
+            radio.set_group(Some(h));
+        } else {
+            stab_head = Some(radio.clone());
+        }
+        if preset == StabilizerPreset::Medium {
+            radio.set_active(true);
+        }
+        let st = state.clone();
+        radio.connect_toggled(move |r| {
+            if r.is_active() {
+                st.borrow_mut().smoother.set_preset(preset);
+            }
+        });
+        stab_box.append(&radio);
+    }
+    root.append(&stab_box);
 
     pop.set_child(Some(&root));
     pop

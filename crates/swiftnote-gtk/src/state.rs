@@ -5,15 +5,15 @@ use std::sync::Arc;
 
 use gtk4::{gdk, glib};
 use swiftnote_core::{
-    compute_segment_erase, find_strokes_to_erase, ActiveTool, CanvasPoint, Color, Command,
-    Document, EraserMode, InputMode, Page, PageId, PagePoint, PaperTemplate, Rect, ScreenPoint,
-    Stroke, StrokeId, StrokePoint, StrokeSmoother, ToolState, UndoStack, ViewportTransform,
+    compute_segment_erase, find_strokes_to_erase, ActiveTool, BrushStyle, CanvasPoint, Color,
+    Command, Document, EraserMode, InputMode, Page, PageId, PagePoint, PaperTemplate, Rect,
+    ScreenPoint, StabilizerPreset, Stroke, StrokeId, StrokeOutlineBuilder, StrokePoint,
+    StrokeSmoother, ToolState, UndoStack, ViewportTransform,
 };
 use swiftnote_render::{
     scale_for_bucket, visible_tile_keys, zoom_bucket_for, CompletedTile, TileCache, TileKey,
-    TileWorkerPool, WetInkOverlay, TILE_SIZE,
+    TileWorkerPool, TILE_SIZE,
 };
-use tiny_skia::Transform;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum GestureKind {
@@ -33,6 +33,24 @@ enum GestureKind {
     },
 }
 
+/// Live stroke currently being drawn, rendered directly on GPU via GTK 4.14 `gsk::PathBuilder`
+/// (zero full-screen pixmap allocation and zero per-frame texture copies).
+#[derive(Debug, Clone)]
+pub struct ActiveWetStroke {
+    pub page_id: PageId,
+    pub style: BrushStyle,
+    pub points: Vec<StrokePoint>,
+}
+
+/// Recently committed stroke kept as a lightweight GPU vector overlay for the ~3-6ms until its
+/// background tile finishes rasterizing (prevents any single-frame blink on pen lift).
+#[derive(Debug, Clone)]
+pub struct DryingStroke {
+    pub page_id: PageId,
+    pub stroke: Stroke,
+    pub target_generation: u64,
+}
+
 /// Central mutable editor state owned on the GTK main thread.
 pub struct EditorState {
     pub doc: Document,
@@ -43,10 +61,10 @@ pub struct EditorState {
     pub tile_cache: TileCache,
     pub textures: HashMap<TileKey, gdk::MemoryTexture>,
     pub worker_pool: TileWorkerPool,
-    pub wet_overlay: WetInkOverlay,
-    pub wet_texture: Option<gdk::MemoryTexture>,
+    pub active_stroke: Option<ActiveWetStroke>,
+    pub drying_strokes: Vec<DryingStroke>,
+    pub wet_scratch: StrokeOutlineBuilder,
     pub hover_screen: Option<ScreenPoint>,
-    pub is_zoomed_in_toggle: bool,
     pub scale_factor: f64,
     gesture: GestureKind,
     pending_erase_removed: Vec<Stroke>,
@@ -67,14 +85,14 @@ impl EditorState {
             history: UndoStack::default(),
             tool: ToolState::new(),
             viewport: ViewportTransform::new(500.0, 28.0, 1.0),
-            smoother: StrokeSmoother::new(0.65),
+            smoother: StrokeSmoother::from_preset(StabilizerPreset::Medium),
             tile_cache: TileCache::default(),
             textures: HashMap::new(),
             worker_pool,
-            wet_overlay: WetInkOverlay::new(),
-            wet_texture: None,
+            active_stroke: None,
+            drying_strokes: Vec::new(),
+            wet_scratch: StrokeOutlineBuilder::with_capacity(256),
             hover_screen: None,
-            is_zoomed_in_toggle: false,
             scale_factor: 1.0,
             gesture: GestureKind::None,
             pending_erase_removed: Vec::new(),
@@ -98,23 +116,16 @@ impl EditorState {
         }
     }
 
+    #[must_use]
+    pub fn is_in_gesture(&self) -> bool {
+        self.gesture != GestureKind::None
+    }
+
     /// Centers the document horizontally inside a widget of logical width `widget_w`.
     pub fn center_horizontally(&mut self, widget_w: f64) {
         if widget_w.is_finite() && widget_w > 0.0 {
             self.viewport.pan_x = widget_w * 0.5;
         }
-    }
-
-    /// Computes page-local coordinates -> physical screen-pixel transform for `WetInkOverlay`.
-    #[must_use]
-    pub fn page_to_device_transform(&self, page_id: PageId) -> Option<Transform> {
-        let page_rect = self.doc.page_rect_in_canvas(page_id)?;
-        let s = (self.viewport.zoom * self.scale_factor) as f32;
-        let tx = ((page_rect.min_x * self.viewport.zoom + self.viewport.pan_x) * self.scale_factor)
-            as f32;
-        let ty = ((page_rect.min_y * self.viewport.zoom + self.viewport.pan_y) * self.scale_factor)
-            as f32;
-        Some(Transform::from_scale(s, s).post_translate(tx, ty))
     }
 
     /// Returns whether a touch/mouse event should pan rather than draw under current `InputMode`.
@@ -132,7 +143,7 @@ impl EditorState {
         )
     }
 
-    /// Begins a stroke, erase, or pan gesture. Returns `true` if redraw is needed.
+    /// Begins a stroke, erase, or pan gesture with zero drag threshold.
     #[allow(clippy::too_many_arguments)]
     pub fn begin_pointer(
         &mut self,
@@ -144,8 +155,6 @@ impl EditorState {
         is_stylus: bool,
         is_hardware_eraser_tip: bool,
         button: u32,
-        widget_w_px: u32,
-        widget_h_px: u32,
     ) -> bool {
         self.hover_screen = Some(screen_pt);
 
@@ -172,25 +181,16 @@ impl EditorState {
         match self.tool.effective_tool(is_hardware_eraser_tip) {
             ActiveTool::Pen { .. } => {
                 let style = self.tool.current_pen_style();
-                let is_dark = self
-                    .doc
-                    .page(page_id)
-                    .is_some_and(|p| p.background.is_dark());
-                if self
-                    .wet_overlay
-                    .ensure_size(widget_w_px, widget_h_px)
-                    .is_err()
-                {
-                    return false;
-                }
-                let Some(xf) = self.page_to_device_transform(page_id) else {
-                    return false;
-                };
                 self.smoother.reset();
                 let raw = StrokePoint::new(page_pt, eff_pressure, tilt_x, tilt_y, timestamp_ms);
                 let first = self.smoother.push(raw).unwrap_or(raw);
-                self.wet_overlay
-                    .begin_stroke(page_id, style, is_dark, xf, first);
+                let mut points = Vec::with_capacity(128);
+                points.push(first);
+                self.active_stroke = Some(ActiveWetStroke {
+                    page_id,
+                    style,
+                    points,
+                });
                 self.gesture = GestureKind::Drawing { page_id };
                 true
             }
@@ -210,7 +210,7 @@ impl EditorState {
         }
     }
 
-    /// Processes a batch of raw screen samples (supports 120-240Hz stylus `backlog()`).
+    /// Processes a batch of raw screen samples (supports 120-240Hz `event.history()`).
     pub fn move_pointer_batch(&mut self, samples: &[(ScreenPoint, f32, f32, f32, u64)]) -> bool {
         let Some(&(last_screen, _, _, _, _)) = samples.last() else {
             return false;
@@ -225,8 +225,11 @@ impl EditorState {
                 self.gesture = GestureKind::Panning { last_screen };
                 true
             }
-            GestureKind::Drawing { page_id, .. } => {
-                let mut smoothed_batch = Vec::with_capacity(samples.len());
+            GestureKind::Drawing { page_id } => {
+                let Some(active) = self.active_stroke.as_mut() else {
+                    return false;
+                };
+                let mut added = false;
                 for &(sp, p, tx, ty, ts) in samples {
                     let canvas_pt = self.viewport.screen_to_canvas(sp);
                     let Some(page_pt) = self.doc.canvas_to_specific_page(page_id, canvas_pt) else {
@@ -238,14 +241,11 @@ impl EditorState {
                     };
                     let raw = StrokePoint::new(page_pt, eff_p, tx, ty, ts);
                     if let Some(pt) = self.smoother.push(raw) {
-                        smoothed_batch.push(pt);
+                        active.points.push(pt);
+                        added = true;
                     }
                 }
-                if smoothed_batch.is_empty() {
-                    return false;
-                }
-                self.wet_overlay.push_points(&smoothed_batch);
-                true
+                added
             }
             GestureKind::Erasing {
                 page_id,
@@ -278,28 +278,41 @@ impl EditorState {
         }
     }
 
-    /// Finishes the current gesture: commits Dry Ink or Undoable Erase batch and runs BackToPen.
+    /// Finishes the current gesture: flushes exact tail point, commits Dry Ink with flicker-free
+    /// `drying_strokes` handoff, or commits Undoable Erase batch + runs BackToPen.
     pub fn end_pointer(&mut self) -> bool {
         let prev = std::mem::replace(&mut self.gesture, GestureKind::None);
         match prev {
             GestureKind::None | GestureKind::Panning { .. } => false,
             GestureKind::Drawing { .. } => {
-                let Some((page_id, style, points)) = self.wet_overlay.finish_stroke() else {
+                let Some(mut wet) = self.active_stroke.take() else {
                     return false;
                 };
-                self.wet_texture = None;
-                let Ok(page) = self.doc.page_mut(page_id) else {
+                if let Some(tail) = self.smoother.finish() {
+                    wet.points.push(tail);
+                }
+                let Ok(page) = self.doc.page_mut(wet.page_id) else {
                     return false;
                 };
                 let stroke_id = page.alloc_stroke_id();
-                let Some(stroke) = Stroke::new(stroke_id, style, points) else {
+                let Some(stroke) = Stroke::new(stroke_id, wet.style, wet.points) else {
                     return false;
                 };
-                if let Ok(Some(dirty)) = self
-                    .history
-                    .apply(&mut self.doc, Command::AddStroke { page_id, stroke })
-                {
+                let stroke_for_dry = stroke.clone();
+                if let Ok(Some(dirty)) = self.history.apply(
+                    &mut self.doc,
+                    Command::AddStroke {
+                        page_id: wet.page_id,
+                        stroke,
+                    },
+                ) {
                     self.invalidate_and_snapshot(dirty.page_id, Some(dirty.rect));
+                    let target_generation = self.tile_cache.generation();
+                    self.drying_strokes.push(DryingStroke {
+                        page_id: wet.page_id,
+                        stroke: stroke_for_dry,
+                        target_generation,
+                    });
                 }
                 true
             }
@@ -309,11 +322,9 @@ impl EditorState {
                 was_hardware_tip,
                 ..
             } => {
-                // Commit accumulated live erase delta as ONE single atomic Undo step!
                 if !self.pending_erase_removed.is_empty() || !self.pending_erase_added.is_empty() {
                     let removed = std::mem::take(&mut self.pending_erase_removed);
                     let added = std::mem::take(&mut self.pending_erase_added);
-                    // Undo live mutations temporarily then apply through UndoStack so history is exact.
                     if let Ok(page) = self.doc.page_mut(page_id) {
                         for s in &added {
                             let _ = page.remove_stroke(s.id);
@@ -412,8 +423,8 @@ impl EditorState {
                 Some(r) => r.union(s.bounds),
                 None => s.bounds,
             });
-            // If this removed stroke was created earlier during the SAME drag gesture, cancel
-            // it out from pending_erase_added instead of pushing a transient stroke to removed.
+            // Remove from drying_strokes if user immediately erases a just-drawn stroke.
+            self.drying_strokes.retain(|d| d.stroke.id != s.id);
             if let Some(pos) = self.pending_erase_added.iter().position(|a| a.id == s.id) {
                 self.pending_erase_added.remove(pos);
             } else {
@@ -437,6 +448,7 @@ impl EditorState {
     }
 
     pub fn undo(&mut self) -> bool {
+        self.drying_strokes.clear();
         if let Ok(Some(dirty)) = self.history.undo(&mut self.doc) {
             self.invalidate_and_snapshot(dirty.page_id, Some(dirty.rect));
             true
@@ -446,6 +458,7 @@ impl EditorState {
     }
 
     pub fn redo(&mut self) -> bool {
+        self.drying_strokes.clear();
         if let Ok(Some(dirty)) = self.history.redo(&mut self.doc) {
             self.invalidate_and_snapshot(dirty.page_id, Some(dirty.rect));
             true
@@ -478,17 +491,6 @@ impl EditorState {
             }
             self.invalidate_and_snapshot(id, None);
         }
-    }
-
-    pub fn toggle_double_tap_zoom(&mut self, anchor: ScreenPoint) {
-        let target = if self.is_zoomed_in_toggle || self.viewport.zoom > 1.35 {
-            self.is_zoomed_in_toggle = false;
-            1.0
-        } else {
-            self.is_zoomed_in_toggle = true;
-            2.0
-        };
-        self.viewport.set_zoom_at(anchor, target);
     }
 
     fn invalidate_and_snapshot(&mut self, page_id: PageId, dirty_rect: Option<Rect>) {
@@ -548,7 +550,7 @@ impl EditorState {
         }
     }
 
-    /// Drains finished tiles from background workers and uploads them as `gdk::MemoryTexture`s.
+    /// Drains finished tiles from background workers and retires dried strokes seamlessly.
     pub fn drain_completed_tiles(&mut self) -> bool {
         self.completed_scratch.clear();
         self.worker_pool
@@ -557,7 +559,9 @@ impl EditorState {
             return false;
         }
         let completed = std::mem::take(&mut self.completed_scratch);
+        let mut max_completed_gen: u64 = 0;
         for item in completed {
+            max_completed_gen = max_completed_gen.max(item.bitmap.generation);
             let bytes = glib::Bytes::from(&item.bitmap.rgba_premul);
             let tex = gdk::MemoryTexture::new(
                 item.bitmap.width as i32,
@@ -569,33 +573,14 @@ impl EditorState {
             self.tile_cache.insert(item.key, item.bitmap);
             self.textures.insert(item.key, tex);
         }
-        // Keep texture map pruned to tiles still live in TileCache.
+        // Retire drying strokes once tiles at or past their commit generation have landed.
+        if max_completed_gen > 0 {
+            self.drying_strokes
+                .retain(|d| d.target_generation > max_completed_gen);
+        }
         self.textures
             .retain(|k, _| self.tile_cache.get(*k).is_some());
         true
-    }
-
-    /// Refreshes the cached GPU texture for the active wet-ink overlay if dirty.
-    pub fn sync_wet_texture(&mut self) {
-        if !self.wet_overlay.is_active() {
-            self.wet_texture = None;
-            return;
-        }
-        if !self.wet_overlay.is_dirty() {
-            return;
-        }
-        if let Some(pm) = self.wet_overlay.pixmap() {
-            let bytes = glib::Bytes::from(pm.data());
-            let tex = gdk::MemoryTexture::new(
-                pm.width() as i32,
-                pm.height() as i32,
-                gdk::MemoryFormat::R8g8b8a8Premultiplied,
-                &bytes,
-                (pm.width() as usize) * 4,
-            );
-            self.wet_texture = Some(tex);
-            self.wet_overlay.mark_uploaded();
-        }
     }
 
     /// Helper computing tile screen rectangle in logical pixels.

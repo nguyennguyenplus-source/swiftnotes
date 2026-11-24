@@ -7,10 +7,12 @@ use gtk4::gsk;
 use gtk4::prelude::*;
 use gtk4::subclass::prelude::*;
 use gtk4::{
-    gdk, EventControllerMotion, EventControllerScroll, EventControllerScrollFlags, GestureClick,
-    GestureDrag, GestureStylus, GestureZoom,
+    gdk, EventControllerLegacy, EventControllerScroll, EventControllerScrollFlags, GestureZoom,
 };
-use swiftnote_core::{ActiveTool, CanvasPoint, Rect, ScreenPoint};
+use swiftnote_core::{
+    effective_radius, ActiveTool, BrushKind, BrushStyle, CanvasPoint, PagePoint, Rect, ScreenPoint,
+    StrokeOutlineBuilder, StrokePoint, ViewportTransform,
+};
 use swiftnote_render::{visible_tile_keys, zoom_bucket_for};
 
 use crate::state::SharedState;
@@ -51,7 +53,7 @@ mod imp {
                 return;
             }
 
-            // Canvas outer backdrop (dark neutral matching Scrble Ink / GNOME dark chrome)
+            // Canvas outer backdrop
             let backdrop = gdk::RGBA::new(0.15, 0.16, 0.18, 1.0);
             snapshot.append_color(
                 &backdrop,
@@ -70,7 +72,6 @@ mod imp {
             }
 
             st.schedule_visible_tiles(width, height);
-            st.sync_wet_texture();
 
             let top_left = st.viewport.screen_to_canvas(ScreenPoint::new(0.0, 0.0));
             let bot_right = st
@@ -84,14 +85,15 @@ mod imp {
             };
             let bucket = zoom_bucket_for(st.viewport.zoom * st.scale_factor);
             let visible_pages = st.doc.visible_pages(vis_canvas);
+            let viewport = st.viewport;
 
             for (page_id, page_canvas_rect) in visible_pages {
-                let page_tl = st.viewport.canvas_to_screen(CanvasPoint::new(
+                let page_tl = viewport.canvas_to_screen(CanvasPoint::new(
                     page_canvas_rect.min_x,
                     page_canvas_rect.min_y,
                 ));
-                let page_w_scr = (page_canvas_rect.width() * st.viewport.zoom) as f32;
-                let page_h_scr = (page_canvas_rect.height() * st.viewport.zoom) as f32;
+                let page_w_scr = (page_canvas_rect.width() * viewport.zoom) as f32;
+                let page_h_scr = (page_canvas_rect.height() * viewport.zoom) as f32;
                 let page_bounds =
                     graphene::Rect::new(page_tl.x as f32, page_tl.y as f32, page_w_scr, page_h_scr);
 
@@ -104,7 +106,7 @@ mod imp {
                 );
                 snapshot.append_color(&gdk::RGBA::new(0.0, 0.0, 0.0, 0.28), &shadow_rect);
 
-                // Solid page fallback color (ensures zero flicker even before first tile arrives)
+                // Solid page fallback color (zero flicker before first tile arrives)
                 if let Some(page) = st.doc.page(page_id) {
                     let bg = gdk::RGBA::new(
                         f32::from(page.background.r) / 255.0,
@@ -115,8 +117,10 @@ mod imp {
                     snapshot.append_color(&bg, &page_bounds);
                 }
 
-                // Clip tile drawing strictly to page bounds
                 snapshot.push_clip(&page_bounds);
+                let origin = CanvasPoint::new(page_canvas_rect.min_x, page_canvas_rect.min_y);
+
+                // 1. Cached Dry Ink tiles
                 if let Some(page) = st.doc.page(page_id) {
                     let vis_page = Rect {
                         min_x: vis_canvas.min_x - page_canvas_rect.min_x,
@@ -125,7 +129,6 @@ mod imp {
                         max_y: vis_canvas.max_y - page_canvas_rect.min_y,
                     };
                     let keys = visible_tile_keys(page, vis_page, bucket);
-                    let origin = CanvasPoint::new(page_canvas_rect.min_x, page_canvas_rect.min_y);
 
                     for key in keys {
                         if let Some(tex) = st.textures.get(&key) {
@@ -134,21 +137,43 @@ mod imp {
                         }
                     }
                 }
-                snapshot.pop();
-            }
 
-            // Wet Ink overlay drawn directly on top at native resolution
-            if let Some(wet_tex) = &st.wet_texture {
-                snapshot.append_texture(
-                    wet_tex,
-                    &graphene::Rect::new(0.0, 0.0, width as f32, height as f32),
-                );
+                // 2. Recently committed drying strokes + live active wet stroke rendered directly
+                //    as crisp GPU vector paths via GTK 4.14 GSK (zero 4MB texture copies!).
+                let mut scratch = std::mem::take(&mut st.wet_scratch);
+                for drying in &st.drying_strokes {
+                    if drying.page_id == page_id {
+                        append_gsk_vector_stroke(
+                            snapshot,
+                            &drying.stroke.points,
+                            drying.stroke.style,
+                            origin,
+                            viewport,
+                            &mut scratch,
+                        );
+                    }
+                }
+                if let Some(active) = &st.active_stroke {
+                    if active.page_id == page_id {
+                        append_gsk_vector_stroke(
+                            snapshot,
+                            &active.points,
+                            active.style,
+                            origin,
+                            viewport,
+                            &mut scratch,
+                        );
+                    }
+                }
+                st.wet_scratch = scratch;
+
+                snapshot.pop();
             }
 
             // Live eraser cursor ring when Eraser tool is active
             if let (ActiveTool::Eraser { mode }, Some(hover)) = (st.tool.active(), st.hover_screen)
             {
-                let r = (mode.radius_px() * st.viewport.zoom) as f32;
+                let r = (mode.radius_px() * viewport.zoom) as f32;
                 let ring_rect =
                     graphene::Rect::new(hover.x as f32 - r, hover.y as f32 - r, r * 2.0, r * 2.0);
                 let rounded = gsk::RoundedRect::from_rect(ring_rect, r);
@@ -174,7 +199,7 @@ impl InkCanvas {
     pub fn new(state: SharedState) -> Self {
         let canvas: Self = glib::Object::new();
         let _ = canvas.imp().state.set(state.clone());
-        canvas.setup_gestures(state.clone());
+        canvas.setup_controllers(state.clone());
         canvas.setup_tile_poller(state);
         canvas
     }
@@ -192,160 +217,140 @@ impl InkCanvas {
         });
     }
 
-    fn setup_gestures(&self, state: SharedState) {
-        // 1. Hardware Stylus Controller (Wayland zwp_tablet_v2 & X11 XInput2)
-        let stylus = GestureStylus::new();
-        stylus.set_stylus_only(true);
+    fn setup_controllers(&self, state: SharedState) {
+        // 1. Zero-Latency Raw Event Controller (Xournal++ / Rnote pattern):
+        //    Bypasses GestureDrag's 8px drag threshold & GestureClick arbitration so fast short
+        //    strokes ("xin chào", dots, accents) and both native stylus & VMware-bridged tablets
+        //    register on the exact first millisecond and capture full `event.history()` samples.
+        let legacy = EventControllerLegacy::new();
         {
             let st = state.clone();
             let weak = self.downgrade();
-            stylus.connect_down(move |g, x, y| {
+            legacy.connect_event(move |_, event| {
                 let Some(canvas) = weak.upgrade() else {
-                    return;
+                    return glib::Propagation::Proceed;
                 };
-                let pressure = g.axis(gdk::AxisUse::Pressure).unwrap_or(0.5) as f32;
-                let tx = g.axis(gdk::AxisUse::Xtilt).unwrap_or(0.0) as f32;
-                let ty = g.axis(gdk::AxisUse::Ytilt).unwrap_or(0.0) as f32;
-                let is_eraser = g
-                    .device_tool()
-                    .is_some_and(|t| t.tool_type() == gdk::DeviceToolType::Eraser);
-                let sf = canvas.scale_factor().max(1) as u32;
-                let w_px = (canvas.width().max(1) as u32) * sf;
-                let h_px = (canvas.height().max(1) as u32) * sf;
-                if st.borrow_mut().begin_pointer(
-                    ScreenPoint::new(x, y),
-                    pressure,
-                    tx,
-                    ty,
-                    0,
-                    true,
-                    is_eraser,
-                    1,
-                    w_px,
-                    h_px,
-                ) {
-                    canvas.queue_draw();
-                }
-            });
-        }
-        {
-            let st = state.clone();
-            let weak = self.downgrade();
-            stylus.connect_motion(move |g, x, y| {
-                let Some(canvas) = weak.upgrade() else {
-                    return;
-                };
-                let pressure = g.axis(gdk::AxisUse::Pressure).unwrap_or(0.5) as f32;
-                let tx = g.axis(gdk::AxisUse::Xtilt).unwrap_or(0.0) as f32;
-                let ty = g.axis(gdk::AxisUse::Ytilt).unwrap_or(0.0) as f32;
-                let mut batch = Vec::with_capacity(8);
-                if let Some(backlog) = g.backlog() {
-                    for tc in backlog {
-                        let axes = tc.axes();
-                        let bx = axes.first().copied().unwrap_or(x);
-                        let by = axes.get(1).copied().unwrap_or(y);
-                        let bp = axes.get(4).copied().unwrap_or(f64::from(pressure)) as f32;
-                        let btx = axes.get(5).copied().unwrap_or(f64::from(tx)) as f32;
-                        let bty = axes.get(6).copied().unwrap_or(f64::from(ty)) as f32;
-                        batch.push((ScreenPoint::new(bx, by), bp, btx, bty, u64::from(tc.time())));
+                let widget: &gtk4::Widget = canvas.upcast_ref();
+
+                match event.event_type() {
+                    gdk::EventType::ButtonPress => {
+                        let Some(btn_ev) = event.downcast_ref::<gdk::ButtonEvent>() else {
+                            return glib::Propagation::Proceed;
+                        };
+                        let button = btn_ev.button();
+                        if button != 1 && button != 2 {
+                            return glib::Propagation::Proceed;
+                        }
+                        let Some((sx, sy)) = event.position() else {
+                            return glib::Propagation::Proceed;
+                        };
+                        let screen_pt = surface_to_widget(widget, sx, sy);
+                        let is_stylus = event_is_stylus(event);
+                        let is_eraser = event_is_eraser_tip(event);
+                        let pressure = event.axis(gdk::AxisUse::Pressure).unwrap_or(0.5) as f32;
+                        let tx = event.axis(gdk::AxisUse::Xtilt).unwrap_or(0.0) as f32;
+                        let ty = event.axis(gdk::AxisUse::Ytilt).unwrap_or(0.0) as f32;
+                        let ts = u64::from(event.time());
+
+                        // Ensure canvas grabs keyboard focus for I / E / Ctrl+Z shortcuts
+                        canvas.grab_focus();
+
+                        if st.borrow_mut().begin_pointer(
+                            screen_pt, pressure, tx, ty, ts, is_stylus, is_eraser, button,
+                        ) {
+                            canvas.queue_draw();
+                        }
+                        glib::Propagation::Stop
                     }
-                }
-                batch.push((ScreenPoint::new(x, y), pressure, tx, ty, 0));
-                if st.borrow_mut().move_pointer_batch(&batch) {
-                    canvas.queue_draw();
-                }
-            });
-        }
-        {
-            let st = state.clone();
-            let weak = self.downgrade();
-            stylus.connect_up(move |_, _, _| {
-                let Some(canvas) = weak.upgrade() else {
-                    return;
-                };
-                if st.borrow_mut().end_pointer() {
-                    canvas.queue_draw();
-                }
-            });
-        }
-        self.add_controller(stylus);
+                    gdk::EventType::MotionNotify => {
+                        let Some((sx, sy)) = event.position() else {
+                            return glib::Propagation::Proceed;
+                        };
+                        let cur_pt = surface_to_widget(widget, sx, sy);
 
-        // 2. Mouse & Touch Drag Controller (draws in TouchOrMouse mode, pans when Palm Rejection active)
-        let drag = GestureDrag::new();
-        drag.set_button(0); // Accept left (draw/pan) and middle (always pan)
-        let drag_start = std::rc::Rc::new(std::cell::Cell::new(ScreenPoint::default()));
-        {
-            let st = state.clone();
-            let weak = self.downgrade();
-            let start_ref = drag_start.clone();
-            drag.connect_drag_begin(move |g, sx, sy| {
-                let Some(canvas) = weak.upgrade() else {
-                    return;
-                };
-                // Skip if a stylus tool owns this event (handled by GestureStylus above).
-                if is_stylus_device(g) {
-                    return;
-                }
-                start_ref.set(ScreenPoint::new(sx, sy));
-                let sf = canvas.scale_factor().max(1) as u32;
-                let w_px = (canvas.width().max(1) as u32) * sf;
-                let h_px = (canvas.height().max(1) as u32) * sf;
-                let btn = g.current_button();
-                if st.borrow_mut().begin_pointer(
-                    ScreenPoint::new(sx, sy),
-                    0.5,
-                    0.0,
-                    0.0,
-                    0,
-                    false,
-                    false,
-                    btn,
-                    w_px,
-                    h_px,
-                ) {
-                    canvas.queue_draw();
-                }
-            });
-        }
-        {
-            let st = state.clone();
-            let weak = self.downgrade();
-            let start_ref = drag_start.clone();
-            drag.connect_drag_update(move |g, ox, oy| {
-                let Some(canvas) = weak.upgrade() else {
-                    return;
-                };
-                if is_stylus_device(g) {
-                    return;
-                }
-                let s = start_ref.get();
-                let pt = ScreenPoint::new(s.x + ox, s.y + oy);
-                if st
-                    .borrow_mut()
-                    .move_pointer_batch(&[(pt, 0.5, 0.0, 0.0, 0)])
-                {
-                    canvas.queue_draw();
-                }
-            });
-        }
-        {
-            let st = state.clone();
-            let weak = self.downgrade();
-            drag.connect_drag_end(move |g, _, _| {
-                if is_stylus_device(g) {
-                    return;
-                }
-                let Some(canvas) = weak.upgrade() else {
-                    return;
-                };
-                if st.borrow_mut().end_pointer() {
-                    canvas.queue_draw();
-                }
-            });
-        }
-        self.add_controller(drag);
+                        let (in_gesture, show_eraser_ring) = {
+                            let mut s = st.borrow_mut();
+                            s.hover_screen = Some(cur_pt);
+                            (
+                                s.is_in_gesture(),
+                                matches!(s.tool.active(), ActiveTool::Eraser { .. }),
+                            )
+                        };
 
-        // 3. 2-Finger Pinch-to-Zoom
+                        if !in_gesture {
+                            if show_eraser_ring {
+                                canvas.queue_draw();
+                            }
+                            return glib::Propagation::Proceed;
+                        }
+
+                        let cur_p = event.axis(gdk::AxisUse::Pressure).unwrap_or(0.5) as f32;
+                        let cur_tx = event.axis(gdk::AxisUse::Xtilt).unwrap_or(0.0) as f32;
+                        let cur_ty = event.axis(gdk::AxisUse::Ytilt).unwrap_or(0.0) as f32;
+                        let cur_ts = u64::from(event.time());
+
+                        let history = event.history();
+                        let mut batch = Vec::with_capacity(history.len() + 1);
+                        for tc in history {
+                            let flags = tc.flags();
+                            if !flags.contains(gdk::AxisFlags::X | gdk::AxisFlags::Y) {
+                                continue;
+                            }
+                            let axes = tc.axes();
+                            let hx = axes[0];
+                            let hy = axes[1];
+                            if !hx.is_finite() || !hy.is_finite() {
+                                continue;
+                            }
+                            let hpt = surface_to_widget(widget, hx, hy);
+                            let hp = if flags.contains(gdk::AxisFlags::PRESSURE) {
+                                axes[4] as f32
+                            } else {
+                                cur_p
+                            };
+                            let htx = if flags.contains(gdk::AxisFlags::XTILT) {
+                                axes[5] as f32
+                            } else {
+                                cur_tx
+                            };
+                            let hty = if flags.contains(gdk::AxisFlags::YTILT) {
+                                axes[6] as f32
+                            } else {
+                                cur_ty
+                            };
+                            batch.push((hpt, hp, htx, hty, u64::from(tc.time())));
+                        }
+                        batch.push((cur_pt, cur_p, cur_tx, cur_ty, cur_ts));
+
+                        if st.borrow_mut().move_pointer_batch(&batch) {
+                            canvas.queue_draw();
+                        }
+                        glib::Propagation::Stop
+                    }
+                    gdk::EventType::ButtonRelease => {
+                        if !st.borrow().is_in_gesture() {
+                            return glib::Propagation::Proceed;
+                        }
+                        if let Some((sx, sy)) = event.position() {
+                            let pt = surface_to_widget(widget, sx, sy);
+                            let p = event.axis(gdk::AxisUse::Pressure).unwrap_or(0.5) as f32;
+                            let tx = event.axis(gdk::AxisUse::Xtilt).unwrap_or(0.0) as f32;
+                            let ty = event.axis(gdk::AxisUse::Ytilt).unwrap_or(0.0) as f32;
+                            let ts = u64::from(event.time());
+                            st.borrow_mut().move_pointer_batch(&[(pt, p, tx, ty, ts)]);
+                        }
+                        if st.borrow_mut().end_pointer() {
+                            canvas.queue_draw();
+                        }
+                        glib::Propagation::Stop
+                    }
+                    _ => glib::Propagation::Proceed,
+                }
+            });
+        }
+        self.add_controller(legacy);
+
+        // 2. 2-Finger Pinch-to-Zoom
         let zoom_gesture = GestureZoom::new();
         let zoom_base = std::rc::Rc::new(std::cell::Cell::new(1.0_f64));
         {
@@ -379,10 +384,10 @@ impl InkCanvas {
         }
         self.add_controller(zoom_gesture);
 
-        // 4. Scroll wheel (Pan) + Ctrl+Scroll (Zoom at cursor)
+        // 3. Scroll wheel (Pan) + Ctrl+Scroll (Zoom at cursor)
         let scroll = EventControllerScroll::new(EventControllerScrollFlags::BOTH_AXES);
         {
-            let st = state.clone();
+            let st = state;
             let weak = self.downgrade();
             scroll.connect_scroll(move |ctrl, dx, dy| {
                 let Some(canvas) = weak.upgrade() else {
@@ -408,60 +413,166 @@ impl InkCanvas {
             });
         }
         self.add_controller(scroll);
-
-        // 5. Double-Tap Zoom Toggle (Scrble Ink signature gesture)
-        let click = GestureClick::new();
-        click.set_button(1);
-        {
-            let st = state.clone();
-            let weak = self.downgrade();
-            click.connect_pressed(move |g, n_press, x, y| {
-                if n_press != 2 {
-                    return;
-                }
-                // Only trigger double-tap zoom with finger/non-pen or when Ctrl held, so fast
-                // handwriting dots/punctuation with pen never accidentally zoom!
-                let is_touch_or_ctrl = g
-                    .current_event_state()
-                    .contains(gdk::ModifierType::CONTROL_MASK)
-                    || g.device()
-                        .is_some_and(|d| d.source() == gdk::InputSource::Touchscreen);
-                if !is_touch_or_ctrl {
-                    return;
-                }
-                if let Some(canvas) = weak.upgrade() {
-                    st.borrow_mut()
-                        .toggle_double_tap_zoom(ScreenPoint::new(x, y));
-                    canvas.queue_draw();
-                }
-            });
-        }
-        self.add_controller(click);
-
-        // 6. Hover motion tracking (cursor anchor + live eraser ring)
-        let motion = EventControllerMotion::new();
-        {
-            let st = state;
-            let weak = self.downgrade();
-            motion.connect_motion(move |_, x, y| {
-                let mut s = st.borrow_mut();
-                s.hover_screen = Some(ScreenPoint::new(x, y));
-                let show_ring = matches!(s.tool.active(), ActiveTool::Eraser { .. });
-                drop(s);
-                if !show_ring {
-                    return;
-                }
-                if let Some(canvas) = weak.upgrade() {
-                    canvas.queue_draw();
-                }
-            });
-        }
-        self.add_controller(motion);
     }
 }
 
-fn is_stylus_device(gesture: &GestureDrag) -> bool {
-    gesture
-        .device()
-        .is_some_and(|dev| dev.source() == gdk::InputSource::Pen)
+fn surface_to_widget(widget: &gtk4::Widget, sx: f64, sy: f64) -> ScreenPoint {
+    if let (Some(native), Some(root)) = (widget.native(), widget.root()) {
+        let (tx, ty) = native.surface_transform();
+        let root_pt = graphene::Point::new((sx - tx) as f32, (sy - ty) as f32);
+        if let Some(local) = root.compute_point(widget, &root_pt) {
+            return ScreenPoint::new(f64::from(local.x()), f64::from(local.y()));
+        }
+    }
+    ScreenPoint::new(sx, sy)
+}
+
+fn event_is_stylus(event: &gdk::Event) -> bool {
+    event.device_tool().is_some()
+        || event
+            .device()
+            .is_some_and(|d| d.source() == gdk::InputSource::Pen)
+}
+
+fn event_is_eraser_tip(event: &gdk::Event) -> bool {
+    event
+        .device_tool()
+        .is_some_and(|t| t.tool_type() == gdk::DeviceToolType::Eraser)
+}
+
+#[inline]
+fn page_to_screen_f32(
+    pt: PagePoint,
+    page_origin: CanvasPoint,
+    viewport: ViewportTransform,
+) -> (f32, f32) {
+    let sp =
+        viewport.canvas_to_screen(CanvasPoint::new(page_origin.x + pt.x, page_origin.y + pt.y));
+    (sp.x as f32, sp.y as f32)
+}
+
+/// Renders an active wet stroke or drying stroke directly on the GPU via GTK 4.14 `gsk::PathBuilder`
+/// with smooth quadratic Bézier edges and SEPARATE cap fills (zero winding holes, zero 4MB copies).
+fn append_gsk_vector_stroke(
+    snapshot: &gtk4::Snapshot,
+    points: &[StrokePoint],
+    style: BrushStyle,
+    page_origin: CanvasPoint,
+    viewport: ViewportTransform,
+    scratch: &mut StrokeOutlineBuilder,
+) {
+    let Some(first) = points.first() else {
+        return;
+    };
+
+    let alpha = match style.kind {
+        BrushKind::HighlighterRound | BrushKind::HighlighterSquare => {
+            f32::from(style.color.a.min(130)) / 255.0
+        }
+        BrushKind::Pencil => {
+            let avg_p =
+                points.iter().map(|p| p.pressure).sum::<f32>() / (points.len().max(1) as f32);
+            (f32::from(style.color.a) * (0.35 + 0.55 * avg_p)).clamp(32.0, 220.0) / 255.0
+        }
+        _ => f32::from(style.color.a) / 255.0,
+    };
+
+    let color = gdk::RGBA::new(
+        f32::from(style.color.r) / 255.0,
+        f32::from(style.color.g) / 255.0,
+        f32::from(style.color.b) / 255.0,
+        alpha,
+    );
+
+    if style.kind.is_highlighter() {
+        let pb = gsk::PathBuilder::new();
+        let (x0, y0) = page_to_screen_f32(first.pos, page_origin, viewport);
+        pb.move_to(x0, y0);
+        if points.len() == 1 {
+            pb.line_to(x0 + 0.1, y0);
+        } else {
+            for i in 1..points.len() {
+                let (px, py) = page_to_screen_f32(points[i - 1].pos, page_origin, viewport);
+                let (cx, cy) = page_to_screen_f32(points[i].pos, page_origin, viewport);
+                pb.quad_to(px, py, (px + cx) * 0.5, (py + cy) * 0.5);
+            }
+            if let Some(last) = points.last() {
+                let (lx, ly) = page_to_screen_f32(last.pos, page_origin, viewport);
+                pb.line_to(lx, ly);
+            }
+        }
+        let path = pb.to_path();
+        let gsk_stroke = gsk::Stroke::new((f64::from(style.width) * viewport.zoom).max(2.0) as f32);
+        gsk_stroke.set_line_cap(match style.kind {
+            BrushKind::HighlighterSquare => gsk::LineCap::Square,
+            _ => gsk::LineCap::Round,
+        });
+        gsk_stroke.set_line_join(gsk::LineJoin::Round);
+        snapshot.append_stroke(&path, &gsk_stroke, &color);
+        return;
+    }
+
+    if points.len() == 1 || !scratch.build_ribbon(points, style) {
+        let (cx, cy) = page_to_screen_f32(first.pos, page_origin, viewport);
+        let r = (effective_radius(style, *first, 1.0, 0.0) * viewport.zoom).max(0.5) as f32;
+        let pb = gsk::PathBuilder::new();
+        pb.add_circle(&graphene::Point::new(cx, cy), r);
+        let path = pb.to_path();
+        snapshot.append_fill(&path, gsk::FillRule::Winding, &color);
+        return;
+    }
+
+    // 1. Fill smooth quadratic Bézier ribbon body
+    let pb = gsk::PathBuilder::new();
+    let left = &scratch.left;
+    let right = &scratch.right;
+
+    let (lx0, ly0) = page_to_screen_f32(left[0], page_origin, viewport);
+    pb.move_to(lx0, ly0);
+    for i in 1..left.len() {
+        let (px, py) = page_to_screen_f32(left[i - 1], page_origin, viewport);
+        let (cx, cy) = page_to_screen_f32(left[i], page_origin, viewport);
+        pb.quad_to(px, py, (px + cx) * 0.5, (py + cy) * 0.5);
+    }
+    if let Some(&last_l) = left.last() {
+        let (lx, ly) = page_to_screen_f32(last_l, page_origin, viewport);
+        pb.line_to(lx, ly);
+    }
+    if let Some(&last_r) = right.last() {
+        let (rx, ry) = page_to_screen_f32(last_r, page_origin, viewport);
+        pb.line_to(rx, ry);
+    }
+    for i in (0..right.len().saturating_sub(1)).rev() {
+        let (nx, ny) = page_to_screen_f32(right[i + 1], page_origin, viewport);
+        let (cx, cy) = page_to_screen_f32(right[i], page_origin, viewport);
+        pb.quad_to(nx, ny, (nx + cx) * 0.5, (ny + cy) * 0.5);
+    }
+    let (rx0, ry0) = page_to_screen_f32(right[0], page_origin, viewport);
+    pb.line_to(rx0, ry0);
+    pb.close();
+
+    let ribbon_path = pb.to_path();
+    snapshot.append_fill(&ribbon_path, gsk::FillRule::Winding, &color);
+
+    // 2. Fill rounded start & end caps in a SEPARATE fill call so opposite contour winding can
+    //    NEVER cancel out and punch white holes!
+    if matches!(style.kind, BrushKind::Pen | BrushKind::Pencil) {
+        let caps = gsk::PathBuilder::new();
+        if let Some((center, r)) = scratch.start_cap {
+            let (cx, cy) = page_to_screen_f32(center, page_origin, viewport);
+            caps.add_circle(
+                &graphene::Point::new(cx, cy),
+                (r * viewport.zoom).max(0.5) as f32,
+            );
+        }
+        if let Some((center, r)) = scratch.end_cap {
+            let (cx, cy) = page_to_screen_f32(center, page_origin, viewport);
+            caps.add_circle(
+                &graphene::Point::new(cx, cy),
+                (r * viewport.zoom).max(0.5) as f32,
+            );
+        }
+        let caps_path = caps.to_path();
+        snapshot.append_fill(&caps_path, gsk::FillRule::Winding, &color);
+    }
 }
