@@ -102,11 +102,7 @@ pub fn build_header_bar(state: SharedState, canvas: &InkCanvas) -> adw::HeaderBa
     let eraser_menu_btn = MenuButton::new();
     eraser_menu_btn.set_icon_name("pan-down-symbolic");
     eraser_menu_btn.set_tooltip_text(Some("Eraser Options & Back to Pen"));
-    eraser_menu_btn.set_popover(Some(&build_eraser_popover(
-        state.clone(),
-        canvas,
-        eraser_btn.clone(),
-    )));
+    eraser_menu_btn.set_popover(Some(&build_eraser_popover(state.clone(), canvas)));
 
     let tools_bar = GtkBox::new(Orientation::Horizontal, 6);
     tools_bar.append(&center_box);
@@ -116,15 +112,14 @@ pub fn build_header_bar(state: SharedState, canvas: &InkCanvas) -> adw::HeaderBa
     tools_bar.append(&eraser_menu_btn);
     header.set_title_widget(Some(&tools_bar));
 
-    // Shared UI synchronization closure (also invoked when Back-to-Pen auto-switches tool!)
-    let sync_ui: Rc<dyn Fn()> = {
-        let st = state.clone();
+    // Shared UI synchronization closure receiving `ActiveTool` by value so it NEVER re-borrows
+    // `RefCell<EditorState>` while a mutable borrow is held.
+    let sync_ui: Rc<dyn Fn(ActiveTool)> = {
         let pens = pen_buttons.clone();
         let eraser = eraser_btn.clone();
         let guard = syncing.clone();
-        Rc::new(move || {
+        Rc::new(move |active: ActiveTool| {
             guard.set(true);
-            let active = st.borrow().tool.active();
             match active {
                 ActiveTool::Pen { slot_index } => {
                     for (i, b) in pens.iter().enumerate() {
@@ -152,8 +147,12 @@ pub fn build_header_bar(state: SharedState, canvas: &InkCanvas) -> adw::HeaderBa
             if guard.get() || !b.is_active() {
                 return;
             }
-            let _ = st.borrow_mut().tool.select_pen_slot(idx);
-            sync();
+            let active = {
+                let mut s = st.borrow_mut();
+                let _ = s.tool.select_pen_slot(idx);
+                s.tool.active()
+            };
+            sync(active);
             c.queue_draw();
         });
     }
@@ -167,20 +166,24 @@ pub fn build_header_bar(state: SharedState, canvas: &InkCanvas) -> adw::HeaderBa
             if guard.get() {
                 return;
             }
-            if b.is_active() {
-                st.borrow_mut().tool.select_last_eraser();
-            } else {
-                st.borrow_mut().tool.select_last_pen();
-            }
-            sync();
+            let active = {
+                let mut s = st.borrow_mut();
+                if b.is_active() {
+                    s.tool.select_last_eraser();
+                } else {
+                    s.tool.select_last_pen();
+                }
+                s.tool.active()
+            };
+            sync(active);
             c.queue_draw();
         });
     }
 
     {
         let sync = sync_ui.clone();
-        state.borrow_mut().set_on_tool_changed(move || {
-            sync();
+        state.borrow_mut().set_on_tool_changed(move |active| {
+            sync(active);
         });
     }
 
@@ -325,11 +328,7 @@ fn build_brush_popover(state: SharedState, canvas: &InkCanvas) -> Popover {
     pop
 }
 
-fn build_eraser_popover(
-    state: SharedState,
-    canvas: &InkCanvas,
-    eraser_btn: ToggleButton,
-) -> Popover {
+fn build_eraser_popover(state: SharedState, canvas: &InkCanvas) -> Popover {
     let pop = Popover::new();
     let root = GtkBox::new(Orientation::Vertical, 6);
     root.set_margin_top(10);
@@ -366,7 +365,6 @@ fn build_eraser_popover(
         }
         let st = state.clone();
         let c = canvas.clone();
-        let eb = eraser_btn.clone();
         radio.connect_toggled(move |r| {
             if !r.is_active() {
                 return;
@@ -376,7 +374,6 @@ fn build_eraser_popover(
                 s.tool.select_eraser(mode);
                 s.notify_tool_changed();
             }
-            eb.set_active(true);
             c.queue_draw();
         });
         root.append(&radio);

@@ -53,7 +53,7 @@ pub struct EditorState {
     pending_erase_added: Vec<Stroke>,
     completed_scratch: Vec<CompletedTile>,
     page_snapshots: HashMap<PageId, Arc<Page>>,
-    on_tool_changed: Option<Box<dyn Fn()>>,
+    on_tool_changed: Option<Box<dyn Fn(ActiveTool)>>,
 }
 
 pub type SharedState = Rc<RefCell<EditorState>>;
@@ -87,13 +87,14 @@ impl EditorState {
         Ok(state)
     }
 
-    pub fn set_on_tool_changed(&mut self, cb: impl Fn() + 'static) {
+    pub fn set_on_tool_changed(&mut self, cb: impl Fn(ActiveTool) + 'static) {
         self.on_tool_changed = Some(Box::new(cb));
     }
 
     pub fn notify_tool_changed(&self) {
+        let active = self.tool.active();
         if let Some(cb) = &self.on_tool_changed {
-            cb();
+            cb(active);
         }
     }
 
