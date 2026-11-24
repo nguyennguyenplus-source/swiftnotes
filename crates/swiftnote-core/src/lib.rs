@@ -21,7 +21,7 @@ pub use error::CoreError;
 pub use history::{Command, DirtyRegion, UndoStack};
 pub use spatial::StrokeIndex;
 pub use stroke::{
-    compute_bounds, effective_radius, Stroke, StrokeId, StrokeOutlineBuilder, StrokePoint,
-    StrokeSmoother,
+    compute_bounds, effective_radius, StabilizerPreset, Stroke, StrokeId, StrokeOutlineBuilder,
+    StrokePoint, StrokeSmoother,
 };
 pub use tool::{ActiveTool, ToolState};
