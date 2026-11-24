@@ -13,6 +13,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Vertical Spacer (single-page and cross-page content shifting).
 - Lasso & Rectangular Selection with move, scale, rotate, and crop adorners.
 
+## [0.1.3] - 2026-11-24
+
+### Added
+- **`swiftnote-core`:** Integrated a **Xournal++-inspired dual-stage Stroke Stabilizer** (`Deadzone Preprocessor` + `Velocity-Adaptive Gaussian Weighted Averaging`) with `StabilizerPreset` (`Off`, `Light`, `Medium`, `Strong`) and exact tail-point flushing on pen lift (`StrokeSmoother::finish`).
+- **`swiftnote-core`:** Added Catmull-Rom curve subdivision inside `StrokeOutlineBuilder` so sparse fast strokes (60Hz mouse or VMware tablets) render as smooth organic curves.
+- **`swiftnote-gtk`:** Added a live **Stroke Stabilizer** selector (`Off / Light / Medium / Strong`) in the Paper & Input popover.
+
+### Fixed
+- **`swiftnote-render` & `swiftnote-gtk`:** Fixed white holes punched into the start and end caps of every stroke (caused by opposite contour winding when pushing cap circles into the same `FillRule::Winding` ribbon path); caps are now filled in a separate pass with a regression unit test (`pen_stroke_start_and_end_caps_have_no_white_winding_holes`).
+- **`swiftnote-gtk`:** Replaced `GestureDrag` + `GestureClick` arbitration with zero-threshold **`EventControllerLegacy`** reading raw `ButtonPress`/`MotionNotify`/`ButtonRelease` + `event.history()` (eliminates the ~8px touch delay that dropped short fast strokes such as Vietnamese accents and `"xin chào"` on VMware-bridged XPPen Deco 640).
+
+### Performance
+- **`swiftnote-gtk`:** Replaced the per-motion 4 MB full-window `Pixmap`/`MemoryTexture` upload for Wet Ink with zero-copy GPU vector rendering via GTK 4.14 **`gsk::PathBuilder`** (`append_fill`/`append_stroke`) plus flicker-free `drying_strokes` handoff — wet ink now matches dry ink smoothness at a fraction of the CPU/VMware cost.
+
 ## [0.1.2] - 2026-11-24
 
 ### Fixed
@@ -56,7 +70,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `rtree_segment_eraser_10k_strokes`: ~32.9 µs
   - `render_512x512_tile_200_strokes`: ~6.07 ms (background worker thread)
 
-[Unreleased]: https://github.com/nguyennguyenplus-source/swiftnote-ink/compare/v0.1.2...HEAD
+[Unreleased]: https://github.com/nguyennguyenplus-source/swiftnote-ink/compare/v0.1.3...HEAD
+[0.1.3]: https://github.com/nguyennguyenplus-source/swiftnote-ink/compare/v0.1.2...v0.1.3
 [0.1.2]: https://github.com/nguyennguyenplus-source/swiftnote-ink/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/nguyennguyenplus-source/swiftnote-ink/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/nguyennguyenplus-source/swiftnote-ink/releases/tag/v0.1.0
