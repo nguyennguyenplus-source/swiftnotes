@@ -13,7 +13,7 @@ const APP_CSS: &str = include_str!("style.css");
 
 fn install_app_css() {
     let provider = CssProvider::new();
-    provider.load_from_data(APP_CSS);
+    provider.load_from_string(APP_CSS);
     if let Some(display) = gdk::Display::default() {
         gtk4::style_context_add_provider_for_display(
             &display,

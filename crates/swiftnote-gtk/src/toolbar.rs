@@ -62,7 +62,7 @@ fn update_dynamic_swatch_css(provider: &CssProvider, pen_slots: &[BrushStyle]) {
             color.r, color.g, color.b
         ));
     }
-    provider.load_from_data(&css);
+    provider.load_from_string(&css);
 }
 
 fn brush_glyph(kind: BrushKind) -> &'static str {

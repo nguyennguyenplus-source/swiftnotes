@@ -5,6 +5,7 @@ use std::rc::Rc;
 use gtk4::prelude::*;
 use gtk4::{gdk, gio, glib, AlertDialog, EventControllerKey, FileDialog, FileFilter};
 use libadwaita as adw;
+use libadwaita::prelude::AdwApplicationWindowExt;
 use swiftnote_core::{InkMode, ScreenPoint};
 use swiftnote_render::{load_document_png, save_document_png};
 
@@ -310,7 +311,8 @@ fn save_to_path_async(
 
 fn trigger_save_dialog(window: &adw::ApplicationWindow, state: SharedState, force_save_as: bool) {
     if !force_save_as {
-        if let Some(existing_path) = state.borrow().current_file.clone() {
+        let existing_path = state.borrow().current_file.clone();
+        if let Some(existing_path) = existing_path {
             save_to_path_async(window.clone(), state, existing_path, false);
             return;
         }
