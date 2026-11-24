@@ -13,6 +13,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Vertical Spacer (single-page and cross-page content shifting).
 - Lasso & Rectangular Selection with move, scale, rotate, and crop adorners.
 
+## [0.1.1] - 2026-11-24
+
+### Fixed
+- **`swiftnote-gtk`:** Replaced invalid `gdk::InputSource::Eraser` enum variant in `canvas.rs` with `gdk::InputSource::Pen` check (GTK4 reports hardware eraser tips via `gdk::DeviceToolType::Eraser` on a `Pen` input source).
+- **`swiftnote-gtk`:** Cleaned up `map(...).unwrap_or(false)` and nested `if` patterns to satisfy strict Rust 1.100 Clippy `-D warnings` checks.
+
 ## [0.1.0] - 2026-11-24
 
 ### Added
@@ -45,5 +51,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `rtree_segment_eraser_10k_strokes`: ~32.9 µs
   - `render_512x512_tile_200_strokes`: ~6.07 ms (background worker thread)
 
-[Unreleased]: https://github.com/nguyennguyenplus-source/swiftnote-ink/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/nguyennguyenplus-source/swiftnote-ink/compare/v0.1.1...HEAD
+[0.1.1]: https://github.com/nguyennguyenplus-source/swiftnote-ink/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/nguyennguyenplus-source/swiftnote-ink/releases/tag/v0.1.0
