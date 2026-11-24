@@ -13,6 +13,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Vertical Spacer (single-page and cross-page content shifting).
 - Lasso & Rectangular Selection with move, scale, rotate, and crop adorners.
 
+## [0.2.3] - 2026-11-24
+
+### Fixed
+- **`swiftnote-gtk`:** Fixed Linux build errors (`AdwApplicationWindowExt` import for `window.set_content`, and dropping temporary `Ref` borrow before moving `state` in `trigger_save_dialog`) and replaced deprecated `CssProvider::load_from_data` with GTK 4.12+ `load_from_string` for zero-warning compilation.
+
 ## [0.2.2] - 2026-11-24
 
 ### Fixed
