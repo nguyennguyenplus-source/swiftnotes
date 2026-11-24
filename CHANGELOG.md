@@ -13,6 +13,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Vertical Spacer (single-page and cross-page content shifting).
 - Lasso & Rectangular Selection with move, scale, rotate, and crop adorners.
 
+## [0.2.4] - 2026-11-24
+
+### Added
+- **`swiftnote-core` & `swiftnote-gtk`:** Implemented Xournal++'s exact `StrokeStabilizer.cpp` algorithm — Deadzone Preprocessor with **Cusp Detection** (preserves crisp `>90°` corners such as `'2'` and `'x'`) + **Velocity-Integral Gaussian** (`exp(-(sum_v)^2 / (2 * sigma^2))`, default `Light` preset), plus Xournal++ `StrokeHandler.cpp` pressure-0 lift filtering and first-point pressure thickening.
+- **`swiftnote-gtk`:** Added New Note button & shortcut (`Ctrl+N`), `PageUp` / `PageDown` page navigation, and optional `SWIFTNOTE_DEBUG_INPUT=1` live hardware event tracing.
+
+### Fixed
+- **CRITICAL (`swiftnote-gtk`):** Fixed dropped stroke starts on short rapid strokes (`"x + 2π"` missing top of `2`, bar of `+`, top of `π`) caused by GTK4/Wayland/XInput2 delivering `MotionNotify(BUTTON1_MASK)` before or without `ButtonPress` (identical to Rnote's `gtkgesturestylus.c:120` workaround) — switched `EventControllerLegacy` to `PropagationPhase::Capture`, immediately recovers missed stroke starts from the earliest coalesced backlog point, cleanly supersedes stale button-1 gestures instead of dropping new strokes, and isolates stylus input from stray core-mouse `MotionNotify` interference (`stylus_active` + `ProximityIn`/`ProximityOut` + single-finger touch handling).
+- **Performance (`swiftnote-gtk`):** Throttled hover cursor redraws (~33 Hz / `>= 1.5px`) and guarded `grab_focus()` with `!canvas.has_focus()` so 200Hz digitizer hover traffic never saturates 2-core VMs between consecutive letters.
+
 ## [0.2.3] - 2026-11-24
 
 ### Fixed
