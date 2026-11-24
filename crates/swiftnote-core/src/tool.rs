@@ -1,13 +1,19 @@
-use crate::{BrushStyle, CoreError, EraserMode, EraserSize, InputMode};
+use crate::{BrushStyle, CoreError, EraserMode, EraserSize, InkMode, InputMode};
 
 /// Active editor tool state (illegal combinations are unrepresentable).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ActiveTool {
-    Pen { slot_index: usize },
-    Eraser { mode: EraserMode },
+    Pen {
+        slot_index: usize,
+    },
+    Eraser {
+        mode: EraserMode,
+    },
+    /// View & Laser Pointer mode matching Scrble Ink (`V`): fading laser trail without modifying ink.
+    LaserPointer,
 }
 
-/// Manages active brush slots, eraser mode, input mode, and Scrble Ink's signature
+/// Manages active brush slots, eraser mode, ink mode, input mode, and Scrble Ink's signature
 /// "Back to Pen after each erase" state machine.
 #[derive(Debug, Clone)]
 pub struct ToolState {
@@ -15,6 +21,7 @@ pub struct ToolState {
     last_pen_slot: usize,
     last_eraser_mode: EraserMode,
     pen_slots: Vec<BrushStyle>,
+    pub ink_mode: InkMode,
     pub input_mode: InputMode,
     /// Mirrors Scrble Ink's `backToPen`: automatically returns to the previous pen after
     /// completing an erase gesture that actually erased content.
@@ -35,6 +42,7 @@ impl ToolState {
             last_pen_slot: 0,
             last_eraser_mode: EraserMode::Segment(EraserSize::Medium),
             pen_slots: BrushStyle::default_slots(),
+            ink_mode: InkMode::Freehand,
             input_mode: InputMode::TouchOrMouse,
             back_to_pen_after_erase: false,
         }
@@ -64,7 +72,7 @@ impl ToolState {
     pub fn current_pen_style(&self) -> BrushStyle {
         let idx = match self.active {
             ActiveTool::Pen { slot_index } => slot_index,
-            ActiveTool::Eraser { .. } => self.last_pen_slot,
+            ActiveTool::Eraser { .. } | ActiveTool::LaserPointer => self.last_pen_slot,
         };
         self.pen_slots
             .get(idx)
@@ -116,6 +124,10 @@ impl ToolState {
         self.active = ActiveTool::Pen {
             slot_index: self.last_pen_slot,
         };
+    }
+
+    pub fn select_laser_pointer(&mut self) {
+        self.active = ActiveTool::LaserPointer;
     }
 
     /// Resolves the effective tool for a pointer gesture, honoring hardware stylus eraser tips

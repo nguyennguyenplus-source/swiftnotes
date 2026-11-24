@@ -6,7 +6,9 @@ pub mod document;
 pub mod eraser;
 pub mod error;
 pub mod history;
+pub mod shape;
 pub mod spatial;
+pub mod storage;
 pub mod stroke;
 pub mod tool;
 
@@ -19,7 +21,9 @@ pub use eraser::{
 };
 pub use error::CoreError;
 pub use history::{Command, DirtyRegion, UndoStack};
+pub use shape::{recognize_shape, snap_straight_line, InkMode};
 pub use spatial::StrokeIndex;
+pub use storage::{DocumentSnapshot, PageSnapshot, FORMAT_VERSION, PNG_VECTOR_CHUNK_TYPE};
 pub use stroke::{
     compute_bounds, effective_radius, StabilizerPreset, Stroke, StrokeId, StrokeOutlineBuilder,
     StrokePoint, StrokeSmoother,

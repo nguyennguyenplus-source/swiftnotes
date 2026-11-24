@@ -156,6 +156,24 @@ impl Document {
     }
 
     #[must_use]
+    pub fn from_pages(title: impl Into<String>, page_gap: f64, mut pages: Vec<Page>) -> Self {
+        if pages.is_empty() {
+            pages.push(Page::new(PageId(1), PageSize::LETTER_PORTRAIT));
+        }
+        let max_id = pages.iter().map(|p| p.id.0).max().unwrap_or(1);
+        Self {
+            title: title.into(),
+            page_gap: if page_gap.is_finite() && page_gap >= 0.0 {
+                page_gap
+            } else {
+                Self::DEFAULT_PAGE_GAP
+            },
+            pages,
+            next_page_id: max_id + 1,
+        }
+    }
+
+    #[must_use]
     pub fn pages(&self) -> &[Page] {
         &self.pages
     }
