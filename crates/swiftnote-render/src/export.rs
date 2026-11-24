@@ -91,9 +91,29 @@ pub fn save_document_png(
 
     // Inject ancillary `swNK` chunk right before the final `IEND` chunk (12 bytes at end of PNG)
     let out_bytes = inject_png_chunk(&png_bytes, PNG_VECTOR_CHUNK_TYPE, &compressed)?;
-    std::fs::write(path, out_bytes).map_err(|e| RenderError::Export(e.to_string()))?;
+
+    // Atomic save via sibling temp file + rename so crashes or full disk NEVER corrupt notes.
+    let tmp_path = {
+        let mut os = path.as_os_str().to_os_string();
+        os.push(".swiftnote.tmp");
+        std::path::PathBuf::from(os)
+    };
+    std::fs::write(&tmp_path, &out_bytes).map_err(|e| RenderError::Export(e.to_string()))?;
+    if let Err(rename_err) = std::fs::rename(&tmp_path, path) {
+        // Fallback for filesystems where rename over existing target fails (e.g. certain mounts).
+        if let Err(write_err) = std::fs::write(path, &out_bytes) {
+            let _ = std::fs::remove_file(&tmp_path);
+            return Err(RenderError::Export(format!(
+                "atomic rename failed ({rename_err}); direct write failed ({write_err})"
+            )));
+        }
+        let _ = std::fs::remove_file(&tmp_path);
+    }
     Ok(())
 }
+
+/// Hard cap on decompressed `swNK` vector JSON payload (64 MiB) to defend against zip bombs.
+const MAX_VECTOR_JSON_BYTES: u64 = 64 * 1024 * 1024;
 
 /// Loads an editable Swift Note document from a `.png` file containing a `swNK` vector chunk.
 pub fn load_document_png(path: &Path) -> Result<Document, RenderError> {
@@ -102,11 +122,17 @@ pub fn load_document_png(path: &Path) -> Result<Document, RenderError> {
         RenderError::Export("PNG does not contain Swift Note vector data (swNK)".into())
     })?;
 
-    let mut decoder = ZlibDecoder::new(payload);
+    let decoder = ZlibDecoder::new(payload);
     let mut json_bytes = Vec::new();
     decoder
+        .take(MAX_VECTOR_JSON_BYTES + 1)
         .read_to_end(&mut json_bytes)
         .map_err(|e| RenderError::Export(e.to_string()))?;
+    if json_bytes.len() as u64 > MAX_VECTOR_JSON_BYTES {
+        return Err(RenderError::Export(
+            "Swift Note vector payload exceeds safety size limit".into(),
+        ));
+    }
 
     let snapshot = DocumentSnapshot::from_json_bytes(&json_bytes)
         .map_err(|e| RenderError::Export(e.to_string()))?;
@@ -180,7 +206,20 @@ fn extract_png_chunk(png_bytes: &[u8], target: [u8; 4]) -> Result<Option<&[u8]>,
             return Err(RenderError::Export("truncated PNG chunk".into()));
         }
         if ctype == target {
-            return Ok(Some(&png_bytes[data_start..data_end]));
+            let stored_crc = u32::from_be_bytes([
+                png_bytes[data_end],
+                png_bytes[data_end + 1],
+                png_bytes[data_end + 2],
+                png_bytes[data_end + 3],
+            ]);
+            let payload = &png_bytes[data_start..data_end];
+            let expected_crc = crc32_png(&target, payload);
+            if stored_crc != expected_crc {
+                return Err(RenderError::Export(
+                    "corrupted Swift Note vector chunk (CRC mismatch)".into(),
+                ));
+            }
+            return Ok(Some(payload));
         }
         if ctype == b"IEND" {
             break;
@@ -242,6 +281,29 @@ mod tests {
         let loaded = load_document_png(&tmp).unwrap();
         assert_eq!(loaded.title, "Physics Notes");
         assert_eq!(loaded.page(p1).unwrap().stroke_count(), 1);
+        let _ = std::fs::remove_file(&tmp);
+    }
+
+    #[test]
+    fn corrupted_png_chunk_crc_is_rejected() {
+        let doc = Document::new("CRC Check");
+        let tmp = std::env::temp_dir().join("swiftnote_crc_corrupt_test.png");
+        save_document_png(&doc, &tmp, 1.0).unwrap();
+
+        let mut bytes = std::fs::read(&tmp).unwrap();
+        let pos = bytes
+            .windows(4)
+            .position(|w| w == PNG_VECTOR_CHUNK_TYPE)
+            .expect("swNK chunk present");
+        // Flip one bit inside the chunk payload without updating CRC
+        bytes[pos + 5] ^= 0xFF;
+        std::fs::write(&tmp, &bytes).unwrap();
+
+        let err = load_document_png(&tmp).unwrap_err();
+        assert!(
+            err.to_string().contains("CRC"),
+            "expected CRC mismatch error, got: {err}"
+        );
         let _ = std::fs::remove_file(&tmp);
     }
 }

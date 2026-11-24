@@ -142,7 +142,7 @@ pub fn visible_tile_keys(page: &Page, visible_page_rect: Rect, zoom_bucket: i16)
     keys
 }
 
-/// LRU-bounded cache of rasterized tiles with dirty-rect invalidation and generation tracking.
+/// LRU-bounded cache of rasterized tiles with per-tile dirty generation tracking.
 #[derive(Debug)]
 pub struct TileCache {
     max_bytes: usize,
@@ -150,7 +150,9 @@ pub struct TileCache {
     generation: u64,
     entries: HashMap<TileKey, TileBitmap>,
     lru: VecDeque<TileKey>,
-    dirty: HashSet<TileKey>,
+    /// Tracks the minimum required generation for each invalidated tile so a stale in-flight
+    /// background render can NEVER falsely clear a newer invalidation!
+    dirty_gen: HashMap<TileKey, u64>,
 }
 
 impl Default for TileCache {
@@ -169,7 +171,7 @@ impl TileCache {
             generation: 1,
             entries: HashMap::new(),
             lru: VecDeque::new(),
-            dirty: HashSet::new(),
+            dirty_gen: HashMap::new(),
         }
     }
 
@@ -193,6 +195,19 @@ impl TileCache {
         self.entries.is_empty()
     }
 
+    /// Returns `true` if `key` is present in the cache (without altering LRU order).
+    #[must_use]
+    pub fn contains(&self, key: TileKey) -> bool {
+        self.entries.contains_key(&key)
+    }
+
+    /// Marks `key` as recently used if cached (call during frame rendering so visible tiles stay hot).
+    pub fn touch(&mut self, key: TileKey) {
+        if self.entries.contains_key(&key) {
+            self.touch_lru(key);
+        }
+    }
+
     /// Returns a cached tile and marks it recently used. Note: may return a dirty stale tile
     /// so the UI can keep displaying it while a fresh background rasterization completes.
     pub fn get(&mut self, key: TileKey) -> Option<&TileBitmap> {
@@ -207,30 +222,40 @@ impl TileCache {
     /// Returns `true` if `key` needs rasterization (either missing or invalidated).
     #[must_use]
     pub fn needs_render(&self, key: TileKey) -> bool {
-        !self.entries.contains_key(&key) || self.dirty.contains(&key)
+        !self.entries.contains_key(&key) || self.dirty_gen.contains_key(&key)
     }
 
     /// Inserts a newly rasterized tile and enforces the hard memory ceiling via LRU eviction.
-    pub fn insert(&mut self, key: TileKey, bitmap: TileBitmap) {
+    /// Returns `true` if the tile STILL requires a newer generation render (stale arrival).
+    pub fn insert(&mut self, key: TileKey, bitmap: TileBitmap) -> bool {
         if let Some(prev) = self.entries.get(&key) {
             if bitmap.generation < prev.generation {
-                return;
+                return self.needs_render(key);
             }
             self.current_bytes = self.current_bytes.saturating_sub(prev.byte_len());
         }
+        let gen = bitmap.generation;
         self.current_bytes += bitmap.byte_len();
         self.entries.insert(key, bitmap);
-        self.dirty.remove(&key);
+
+        if let Some(&required_gen) = self.dirty_gen.get(&key) {
+            if gen >= required_gen {
+                self.dirty_gen.remove(&key);
+            }
+        }
+
         self.touch_lru(key);
         self.evict_to_budget();
+        self.dirty_gen.contains_key(&key)
     }
 
     /// Marks every cached tile on `page_id` intersecting `dirty_rect` as needing re-render.
     pub fn invalidate_rect(&mut self, page_id: PageId, dirty_rect: Rect) {
         self.generation += 1;
+        let gen = self.generation;
         for &key in self.entries.keys() {
             if key.page_id == page_id && key.page_rect().intersects(dirty_rect) {
-                self.dirty.insert(key);
+                self.dirty_gen.insert(key, gen);
             }
         }
     }
@@ -238,14 +263,18 @@ impl TileCache {
     /// Marks every cached tile on `page_id` as dirty (e.g. after changing paper color/template).
     pub fn invalidate_page(&mut self, page_id: PageId) {
         self.generation += 1;
+        let gen = self.generation;
         for &key in self.entries.keys() {
             if key.page_id == page_id {
-                self.dirty.insert(key);
+                self.dirty_gen.insert(key, gen);
             }
         }
     }
 
     fn touch_lru(&mut self, key: TileKey) {
+        if self.lru.back() == Some(&key) {
+            return;
+        }
         self.lru.retain(|k| *k != key);
         self.lru.push_back(key);
     }
@@ -257,7 +286,7 @@ impl TileCache {
             };
             if let Some(removed) = self.entries.remove(&oldest) {
                 self.current_bytes = self.current_bytes.saturating_sub(removed.byte_len());
-                self.dirty.remove(&oldest);
+                self.dirty_gen.remove(&oldest);
             }
         }
     }
@@ -278,7 +307,7 @@ struct TileJob {
 
 /// Non-blocking background tile rasterizer backed by a bounded channel and Rayon thread pool.
 pub struct TileWorkerPool {
-    pool: ThreadPool,
+    pool: Arc<ThreadPool>,
     tx: SyncSender<TileJob>,
     rx: Receiver<CompletedTile>,
     in_flight: Arc<Mutex<HashSet<TileKey>>>,
@@ -295,30 +324,37 @@ impl TileWorkerPool {
             num_threads
         };
 
-        let pool = ThreadPoolBuilder::new()
-            .num_threads(threads)
-            .thread_name(|i| format!("swiftnote-tile-{i}"))
-            .build()
-            .map_err(|e| RenderError::ThreadPoolInit(e.to_string()))?;
+        let pool = Arc::new(
+            ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .thread_name(|i| format!("swiftnote-tile-{i}"))
+                .build()
+                .map_err(|e| RenderError::ThreadPoolInit(e.to_string()))?,
+        );
 
         let (job_tx, job_rx) = mpsc::sync_channel::<TileJob>(64);
         let (done_tx, done_rx) = mpsc::sync_channel::<CompletedTile>(64);
         let in_flight = Arc::new(Mutex::new(HashSet::new()));
 
+        let pool_clone = Arc::clone(&pool);
         let in_flight_clone = Arc::clone(&in_flight);
         std::thread::Builder::new()
             .name("swiftnote-tile-dispatcher".into())
             .spawn(move || {
                 while let Ok(job) = job_rx.recv() {
-                    if let Ok(bitmap) = render_tile(&job.page, job.key, job.generation) {
-                        let _ = done_tx.try_send(CompletedTile {
-                            key: job.key,
-                            bitmap,
-                        });
-                    }
-                    if let Ok(mut guard) = in_flight_clone.lock() {
-                        guard.remove(&job.key);
-                    }
+                    let done = done_tx.clone();
+                    let flight = Arc::clone(&in_flight_clone);
+                    pool_clone.spawn(move || {
+                        if let Ok(bitmap) = render_tile(&job.page, job.key, job.generation) {
+                            let _ = done.try_send(CompletedTile {
+                                key: job.key,
+                                bitmap,
+                            });
+                        }
+                        if let Ok(mut guard) = flight.lock() {
+                            guard.remove(&job.key);
+                        }
+                    });
                 }
             })
             .map_err(|e| RenderError::ThreadPoolInit(e.to_string()))?;
@@ -518,5 +554,74 @@ mod tests {
             (scale_hidpi - 4.0).abs() < 1e-6,
             "expected exact 4.0x supersampling at 2.0 effective scale, got {scale_hidpi}"
         );
+    }
+
+    #[test]
+    fn stale_inflight_tile_does_not_clear_newer_dirty_invalidation() {
+        let one_tile_bytes = (TILE_SIZE as usize) * (TILE_SIZE as usize) * 4;
+        let mut cache = TileCache::new(one_tile_bytes * 4);
+        let key = TileKey {
+            page_id: PageId(1),
+            tx: 0,
+            ty: 0,
+            zoom_bucket: 0,
+        };
+        let make_bmp = |generation| TileBitmap {
+            width: TILE_SIZE,
+            height: TILE_SIZE,
+            generation,
+            rgba_premul: vec![0; one_tile_bytes],
+        };
+
+        // Initial clean tile at gen 1
+        assert!(!cache.insert(key, make_bmp(1)));
+        assert!(!cache.needs_render(key));
+
+        // Stroke A invalidates -> gen 2; background job for gen 2 starts
+        cache.invalidate_rect(PageId(1), Rect::from_xywh(10.0, 10.0, 40.0, 40.0));
+        let gen_a = cache.generation();
+        // Stroke B invalidates before gen 2 completes -> gen 3
+        cache.invalidate_rect(PageId(1), Rect::from_xywh(20.0, 20.0, 40.0, 40.0));
+        let gen_b = cache.generation();
+        assert!(gen_b > gen_a);
+
+        // Stale gen 2 completes: MUST NOT mark tile clean!
+        assert!(cache.insert(key, make_bmp(gen_a)));
+        assert!(
+            cache.needs_render(key),
+            "stale in-flight tile falsely cleared dirty flag!"
+        );
+
+        // Fresh gen 3 completes: NOW tile becomes clean!
+        assert!(!cache.insert(key, make_bmp(gen_b)));
+        assert!(!cache.needs_render(key));
+    }
+
+    #[test]
+    fn touch_keeps_visible_tile_hot_against_lru_eviction() {
+        let one_tile_bytes = (TILE_SIZE as usize) * (TILE_SIZE as usize) * 4;
+        let mut cache = TileCache::new(one_tile_bytes * 2);
+        let k = |tx| TileKey {
+            page_id: PageId(1),
+            tx,
+            ty: 0,
+            zoom_bucket: 0,
+        };
+        let bmp = || TileBitmap {
+            width: TILE_SIZE,
+            height: TILE_SIZE,
+            generation: 1,
+            rgba_premul: vec![0; one_tile_bytes],
+        };
+
+        cache.insert(k(0), bmp());
+        cache.insert(k(1), bmp());
+        // Simulate rendering frame touching k(0) so k(1) becomes LRU
+        cache.touch(k(0));
+        cache.insert(k(2), bmp());
+
+        assert!(cache.contains(k(0)), "touched visible tile was evicted!");
+        assert!(!cache.contains(k(1)), "LRU tile should have been evicted");
+        assert!(cache.contains(k(2)));
     }
 }

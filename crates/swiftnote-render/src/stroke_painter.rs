@@ -76,7 +76,8 @@ fn paint_variable_ribbon(
         return;
     }
 
-    // 1. Fill smooth variable-width ribbon body FIRST in its own path.
+    // Fill smooth variable-width ribbon body + seamless outward semicircle end-caps in ONE
+    // consistently-wound closed path (zero winding holes AND zero double-alpha endpoint blobs!).
     let mut pb = PathBuilder::new();
     let left = &scratch.left;
     let right = &scratch.right;
@@ -92,6 +93,9 @@ fn paint_variable_ribbon(
     if let Some(last_l) = left.last() {
         pb.line_to(last_l.x as f32, last_l.y as f32);
     }
+    for cap_pt in &scratch.end_arc {
+        pb.line_to(cap_pt.x as f32, cap_pt.y as f32);
+    }
 
     if let Some(last_r) = right.last() {
         pb.line_to(last_r.x as f32, last_r.y as f32);
@@ -104,25 +108,13 @@ fn paint_variable_ribbon(
         pb.quad_to(next.x as f32, next.y as f32, mx, my);
     }
     pb.line_to(right[0].x as f32, right[0].y as f32);
+    for cap_pt in &scratch.start_arc {
+        pb.line_to(cap_pt.x as f32, cap_pt.y as f32);
+    }
     pb.close();
 
     if let Some(path) = pb.finish() {
         pixmap.fill_path(&path, &paint, FillRule::Winding, transform, None);
-    }
-
-    // 2. Fill rounded start & end caps in a SEPARATE fill_path call so opposite contour winding
-    //    can NEVER cancel out and punch white holes in the stroke endpoints!
-    if matches!(style.kind, BrushKind::Pen | BrushKind::Pencil) {
-        let mut caps = PathBuilder::new();
-        if let Some((center, r)) = scratch.start_cap {
-            caps.push_circle(center.x as f32, center.y as f32, (r as f32).max(0.45));
-        }
-        if let Some((center, r)) = scratch.end_cap {
-            caps.push_circle(center.x as f32, center.y as f32, (r as f32).max(0.45));
-        }
-        if let Some(cap_path) = caps.finish() {
-            pixmap.fill_path(&cap_path, &paint, FillRule::Winding, transform, None);
-        }
     }
 }
 
@@ -142,7 +134,8 @@ fn paint_highlighter(
         },
         ..Paint::default()
     };
-    let alpha = style.color.a.min(140);
+    // Exact 128 alpha cap shared with Wet Ink so lifting the pen never jumps brightness.
+    let alpha = style.color.a.min(128);
     paint.set_color(SkiaColor::from_rgba8(
         style.color.r,
         style.color.g,
@@ -278,5 +271,46 @@ mod tests {
                 "expected solid dark ink at ({x}, {y}), got r={r} (winding hole regression!)"
             );
         }
+    }
+
+    #[test]
+    fn pencil_stroke_endpoints_have_no_double_alpha_dark_blobs() {
+        let mut pm = Pixmap::new(200, 200).unwrap();
+        pm.fill(SkiaColor::WHITE);
+
+        // Semi-transparent ribbon (alpha=128) rendered with Pen kind (rounded caps, no grain noise)
+        // proves single-contour semicircle caps never double-composite alpha at stroke endpoints.
+        let style = BrushStyle::new(BrushKind::Pen, Color::rgba(0, 0, 0, 128), 16.0, 0.0);
+        let stroke = Stroke::new(
+            StrokeId(2),
+            style,
+            vec![
+                StrokePoint::simple(40.0, 100.0, 0.5),
+                StrokePoint::simple(100.0, 100.0, 0.5),
+                StrokePoint::simple(160.0, 100.0, 0.5),
+            ],
+        )
+        .unwrap();
+
+        let mut scratch = StrokeOutlineBuilder::with_capacity(64);
+        paint_stroke(
+            &mut pm.as_mut(),
+            &stroke,
+            Transform::identity(),
+            false,
+            &mut scratch,
+        );
+
+        let mid_r = pm.data()[((100 * 200 + 100) * 4) as usize];
+        let start_r = pm.data()[((100 * 200 + 40) * 4) as usize];
+        let end_r = pm.data()[((100 * 200 + 160) * 4) as usize];
+        assert!(
+            mid_r > 100 && mid_r < 150,
+            "expected ~50% gray body, got {mid_r}"
+        );
+        assert!(
+            start_r.abs_diff(mid_r) <= 2 && end_r.abs_diff(mid_r) <= 2,
+            "double-alpha endpoint blob detected: start={start_r}, mid={mid_r}, end={end_r}"
+        );
     }
 }
