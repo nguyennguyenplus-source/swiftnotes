@@ -13,6 +13,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Vertical Spacer (single-page and cross-page content shifting).
 - Lasso & Rectangular Selection with move, scale, rotate, and crop adorners.
 
+## [0.2.2] - 2026-11-24
+
+### Fixed
+- **CRITICAL (`swiftnote-render` & `swiftnote-gtk`):** Fixed a race condition where a stale in-flight background tile could clear `TileCache`'s dirty flag after a newer stroke/erase invalidated the same tile (causing fast strokes to vanish or erased ink to reappear); replaced `dirty` set with per-tile required-generation tracking (`dirty_gen`) and dispatched background tiles in parallel across the Rayon `ThreadPool`.
+- **`swiftnote-render` & `swiftnote-gtk`:** Unified rounded Pen/Pencil stroke caps into a single consistently-wound closed semicircle contour (`start_arc`/`end_arc`) — eliminating dark double-alpha endpoint blobs on semi-transparent Pencil strokes while preserving zero winding holes in 1 draw call; matched Wet/Dry Highlighter alpha (`128`) so lifting the pen never shifts opacity.
+- **`swiftnote-gtk` & `swiftnote-render`:** Moved PNG Save/Open off the GTK main thread via `gio::spawn_blocking`, made saves atomic (temp file + rename), added PNG `swNK` CRC-32 verification + 64 MiB zip-bomb decompression cap, and added native `gtk4::AlertDialog` error reporting instead of silent log failures.
+- **`swiftnote-gtk`:** Fixed stuck `Space`/`Shift` modifiers and stuck drawing gestures when the window loses focus or a compositor `GrabBroken` event occurs; added live redraw on `Shift` press/release; tracked `active_button` so secondary mouse clicks can no longer corrupt or prematurely end an active stroke.
+- **`swiftnote-gtk`:** Fixed LRU tile eviction by calling `tile_cache.touch(key)` on rendered visible tiles (and `contains` instead of `get` during texture pruning); bounded `drying_strokes` lifetime on zoom/scroll transitions; pre-computed surface-to-widget offset once per `MotionNotify` instead of per coalesced history sample.
+- **`swiftnote-gtk`:** Fixed clicking an already-active Pen button leaving all tool buttons unhighlighted, ensured dragging `Stroke Size` while on Eraser/Laser switches back to the active pen, and wired live document title + unsaved indicator (`•`) into the OS window title.
+- **`swiftnote-core`:** Fixed `BrushStyle::max_half_width()` under-inflation for tilted Pencil and wide brushes (preventing clipped tiles and missed eraser hits), accounted for stroke thickness in Segment Eraser, preserved exact original Z-order on Undo/Redo of erases via monotonic `StrokeId` ordering, and added polygon edge-fit + minimum-area validation in `recognize_shape` to stop false-positive snapping on messy loops.
+
 ## [0.2.1] - 2026-11-24
 
 ### Added
