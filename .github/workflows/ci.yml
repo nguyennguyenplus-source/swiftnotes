@@ -42,15 +42,13 @@ jobs:
 
       - name: Lint entire workspace including swiftnote-gtk (clippy -D warnings)
         run: |
-          cargo clippy --workspace --all-targets --message-format=json -- -D warnings > clippy.jsonl 2>&1 || {
+          cargo clippy --workspace --all-targets --message-format=json -- -D warnings > clippy.jsonl || {
             python3 -c '
           import json, pathlib
           for line in pathlib.Path("clippy.jsonl").read_text(errors="replace").splitlines():
               try:
                   obj = json.loads(line)
               except Exception:
-                  if line.strip():
-                      print(f"::error file=.github/workflows/ci.yml,line=1::{line.strip()}")
                   continue
               if obj.get("reason") == "compiler-message":
                   msg = obj.get("message", {})
