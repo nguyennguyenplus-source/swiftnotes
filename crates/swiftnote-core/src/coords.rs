@@ -12,6 +12,18 @@ impl ScreenPoint {
     pub const fn new(x: f64, y: f64) -> Self {
         Self { x, y }
     }
+
+    #[must_use]
+    pub fn distance_sq(self, other: Self) -> f64 {
+        let dx = self.x - other.x;
+        let dy = self.y - other.y;
+        dx * dx + dy * dy
+    }
+
+    #[must_use]
+    pub fn distance(self, other: Self) -> f64 {
+        self.distance_sq(other).sqrt()
+    }
 }
 
 /// Point in the continuous document canvas space (across vertically stacked pages).
@@ -290,5 +302,13 @@ mod tests {
         assert_eq!(vp, ViewportTransform::default());
         vp.zoom_at(ScreenPoint::new(100.0, 100.0), f64::NAN);
         assert_eq!(vp.zoom, 1.0);
+    }
+
+    #[test]
+    fn screen_point_distance_matches_euclidean_metric() {
+        let a = ScreenPoint::new(10.0, 20.0);
+        let b = ScreenPoint::new(13.0, 24.0);
+        assert!((a.distance_sq(b) - 25.0).abs() < 1e-9);
+        assert!((a.distance(b) - 5.0).abs() < 1e-9);
     }
 }
