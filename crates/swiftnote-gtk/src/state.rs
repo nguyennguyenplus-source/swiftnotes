@@ -102,7 +102,9 @@ pub struct EditorState {
     pending_erase_added: Vec<Stroke>,
     completed_scratch: Vec<CompletedTile>,
     page_snapshots: HashMap<PageId, Arc<Page>>,
-    on_ui_changed: Option<Box<dyn Fn(UiSnapshot)>>,
+    /// Deferred trigger that schedules UI synchronization on the next GLib idle tick (NEVER runs
+    /// GTK widget mutators synchronously while `RefCell<EditorState>` is mutably borrowed!).
+    ui_sync_trigger: Option<Box<dyn Fn()>>,
 }
 
 pub type SharedState = Rc<RefCell<EditorState>>;
@@ -138,14 +140,14 @@ impl EditorState {
             pending_erase_added: Vec::new(),
             completed_scratch: Vec::with_capacity(32),
             page_snapshots: HashMap::new(),
-            on_ui_changed: None,
+            ui_sync_trigger: None,
         };
         state.refresh_page_snapshots();
         Ok(state)
     }
 
-    pub fn set_on_ui_changed(&mut self, cb: impl Fn(UiSnapshot) + 'static) {
-        self.on_ui_changed = Some(Box::new(cb));
+    pub fn set_ui_sync_trigger(&mut self, trigger: impl Fn() + 'static) {
+        self.ui_sync_trigger = Some(Box::new(trigger));
     }
 
     #[must_use]
@@ -182,8 +184,8 @@ impl EditorState {
     }
 
     pub fn notify_ui_changed(&self) {
-        if let Some(cb) = &self.on_ui_changed {
-            cb(self.ui_snapshot());
+        if let Some(trigger) = &self.ui_sync_trigger {
+            trigger();
         }
     }
 
@@ -210,7 +212,7 @@ impl EditorState {
 
     pub fn center_horizontally(&mut self, widget_w: f64) {
         if widget_w.is_finite() && widget_w > 0.0 {
-            self.viewport.pan_x = widget_w * 0.5;
+            self.viewport.pan_x = (widget_w * 0.5).round();
         }
     }
 
@@ -720,15 +722,27 @@ impl EditorState {
             self.textures.insert(item.key, tex);
         }
         if max_completed_gen > 0 {
-            self.drying_strokes
-                .retain(|d| d.target_generation > max_completed_gen);
+            let bucket = zoom_bucket_for(self.viewport.zoom * self.scale_factor);
+            self.drying_strokes.retain(|d| {
+                if d.target_generation > max_completed_gen {
+                    return true;
+                }
+                // Keep drying overlay until EVERY tile overlapping this stroke is freshly rendered.
+                let Some(page) = self.doc.page(d.page_id) else {
+                    return false;
+                };
+                let keys = visible_tile_keys(page, d.stroke.bounds, bucket);
+                keys.iter().any(|&k| self.tile_cache.needs_render(k))
+            });
         }
         self.textures
             .retain(|k, _| self.tile_cache.get(*k).is_some());
         true
     }
 
-    /// Computes tile destination rectangle snapped cleanly to eliminate 1px tile boundary seams.
+    /// Computes exact pixel-snapped tile destination rectangle:
+    /// Adjacent tiles share the exact same rounded boundary (`tile[tx].x1 == tile[tx+1].x0`),
+    /// giving BOTH zero 1px seams AND exact 2x SSAA pixel alignment with zero stretch blur.
     #[must_use]
     pub fn tile_screen_rect(
         &self,
@@ -739,18 +753,19 @@ impl EditorState {
         let span_page = f64::from(TILE_SIZE) / scale;
         let canvas_x0 = page_canvas_origin.x + f64::from(key.tx) * span_page;
         let canvas_y0 = page_canvas_origin.y + f64::from(key.ty) * span_page;
-        let canvas_x1 = canvas_x0 + span_page;
-        let canvas_y1 = canvas_y0 + span_page;
         let tl = self
             .viewport
             .canvas_to_screen(CanvasPoint::new(canvas_x0, canvas_y0));
-        let br = self
-            .viewport
-            .canvas_to_screen(CanvasPoint::new(canvas_x1, canvas_y1));
-        let x0 = tl.x.floor() as f32;
-        let y0 = tl.y.floor() as f32;
-        let x1 = br.x.ceil() as f32;
-        let y1 = br.y.ceil() as f32;
-        (x0, y0, (x1 - x0).max(1.0), (y1 - y0).max(1.0))
+        let span_scr = span_page * self.viewport.zoom;
+        let x0 = tl.x.round();
+        let y0 = tl.y.round();
+        let x1 = (tl.x + span_scr).round();
+        let y1 = (tl.y + span_scr).round();
+        (
+            x0 as f32,
+            y0 as f32,
+            (x1 - x0).max(1.0) as f32,
+            (y1 - y0).max(1.0) as f32,
+        )
     }
 }

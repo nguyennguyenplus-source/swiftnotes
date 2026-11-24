@@ -3,8 +3,8 @@ use std::rc::Rc;
 
 use gtk4::prelude::*;
 use gtk4::{
-    gdk, Align, Box as GtkBox, Button, CheckButton, CssProvider, Label, MenuButton, Orientation,
-    Popover, Scale, Separator, Switch, ToggleButton,
+    gdk, glib, Align, Box as GtkBox, Button, CheckButton, CssProvider, Label, MenuButton,
+    Orientation, Popover, Scale, Separator, Switch, ToggleButton,
 };
 use libadwaita as adw;
 use swiftnote_core::{
@@ -151,7 +151,7 @@ pub fn build_chrome(state: SharedState, canvas: &InkCanvas) -> ChromeWidgets {
         pen_row.append(&btn);
     }
 
-    let (brush_popover, width_scale) = build_brush_popover(state.clone(), canvas);
+    let (brush_popover, width_scale) = build_brush_popover(state.clone(), canvas, syncing.clone());
     let brush_menu_btn = MenuButton::new();
     brush_menu_btn.set_icon_name("color-select-symbolic");
     brush_menu_btn.set_tooltip_text(Some("Customize Active Pen (Type, Width, Colors)"));
@@ -446,10 +446,29 @@ pub fn build_chrome(state: SharedState, canvas: &InkCanvas) -> ChromeWidgets {
         });
     }
 
+    // Wire deferred GLib main-loop UI sync trigger:
+    // Guarantees GTK widget mutations (set_active, set_value, etc.) ALWAYS execute AFTER all
+    // RefCell<EditorState> borrows have dropped — making RefCell re-entrant borrow panics
+    // structurally impossible!
     {
         let sync = sync_ui.clone();
-        state.borrow_mut().set_on_ui_changed(move |snap| {
-            sync(snap);
+        let st_weak = Rc::downgrade(&state);
+        let scheduled = Rc::new(Cell::new(false));
+        state.borrow_mut().set_ui_sync_trigger(move || {
+            if scheduled.replace(true) {
+                return;
+            }
+            let flag = scheduled.clone();
+            let weak = st_weak.clone();
+            let cb = sync.clone();
+            glib::idle_add_local_once(move || {
+                flag.set(false);
+                let Some(rc) = weak.upgrade() else {
+                    return;
+                };
+                let snap = rc.borrow().ui_snapshot();
+                cb(snap);
+            });
         });
         let initial = state.borrow().ui_snapshot();
         sync_ui(initial);
@@ -464,7 +483,11 @@ pub fn build_chrome(state: SharedState, canvas: &InkCanvas) -> ChromeWidgets {
     }
 }
 
-fn build_brush_popover(state: SharedState, canvas: &InkCanvas) -> (Popover, Scale) {
+fn build_brush_popover(
+    state: SharedState,
+    canvas: &InkCanvas,
+    syncing: Rc<Cell<bool>>,
+) -> (Popover, Scale) {
     let pop = Popover::new();
     let root = GtkBox::new(Orientation::Vertical, 10);
     root.set_margin_top(12);
@@ -524,7 +547,11 @@ fn build_brush_popover(state: SharedState, canvas: &InkCanvas) -> (Popover, Scal
     {
         let st = state.clone();
         let c = canvas.clone();
+        let guard = syncing;
         width_scale.connect_value_changed(move |sc| {
+            if guard.get() {
+                return;
+            }
             {
                 let mut s = st.borrow_mut();
                 let slot = s.tool.last_pen_slot();
