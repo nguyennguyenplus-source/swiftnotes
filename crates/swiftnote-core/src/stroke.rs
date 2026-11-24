@@ -380,9 +380,14 @@ impl StrokeSmoother {
 pub struct StrokeOutlineBuilder {
     pub left: Vec<PagePoint>,
     pub right: Vec<PagePoint>,
-    /// Start/end cap centers and radii for separate cap filling (prevents winding-rule holes).
+    /// Start/end cap centers and radii (used for 1-point dot fallback and inspection).
     pub start_cap: Option<(PagePoint, f64)>,
     pub end_cap: Option<(PagePoint, f64)>,
+    /// Outward semicircle arc vertices connecting `right[0] -> left[0]` in a single closed contour
+    /// (zero winding holes AND zero double-alpha endpoint blobs on semi-transparent Pencil ink!).
+    pub start_arc: Vec<PagePoint>,
+    /// Outward semicircle arc vertices connecting `left[last] -> right[last]`.
+    pub end_arc: Vec<PagePoint>,
     subdivided: Vec<StrokePoint>,
 }
 
@@ -394,6 +399,8 @@ impl StrokeOutlineBuilder {
             right: Vec::with_capacity(points_capacity),
             start_cap: None,
             end_cap: None,
+            start_arc: Vec::with_capacity(6),
+            end_arc: Vec::with_capacity(6),
             subdivided: Vec::with_capacity(points_capacity),
         }
     }
@@ -406,6 +413,8 @@ impl StrokeOutlineBuilder {
         self.right.clear();
         self.start_cap = None;
         self.end_cap = None;
+        self.start_arc.clear();
+        self.end_arc.clear();
         self.subdivided.clear();
 
         let Some(first) = points.first() else {
@@ -432,6 +441,7 @@ impl StrokeOutlineBuilder {
         self.left.reserve(pts.len());
         self.right.reserve(pts.len());
 
+        let mut first_dir = (1.0_f64, 0.0_f64);
         let mut last_dir = (1.0_f64, 0.0_f64);
         let mut first_radius = 0.0_f64;
         let mut last_radius = 0.0_f64;
@@ -467,6 +477,9 @@ impl StrokeOutlineBuilder {
             } else {
                 last_dir
             };
+            if i == 0 {
+                first_dir = (ux, uy);
+            }
 
             let nx = -uy;
             let ny = ux;
@@ -484,6 +497,31 @@ impl StrokeOutlineBuilder {
         self.start_cap = Some((pts[0].pos, first_radius));
         if let Some(last) = pts.last() {
             self.end_cap = Some((last.pos, last_radius));
+            if matches!(style.kind, BrushKind::Pen | BrushKind::Pencil) {
+                const CAP_STEPS: usize = 6;
+                // End cap arc: sweeps outward from left[last] (theta=0) to right[last] (theta=PI)
+                let (eux, euy) = last_dir;
+                let (enx, eny) = (-euy, eux);
+                for k in 1..CAP_STEPS {
+                    let theta = (k as f64 / CAP_STEPS as f64) * std::f64::consts::PI;
+                    let (st, ct) = theta.sin_cos();
+                    self.end_arc.push(PagePoint::new(
+                        last.pos.x + (ct * enx + st * eux) * last_radius,
+                        last.pos.y + (ct * eny + st * euy) * last_radius,
+                    ));
+                }
+                // Start cap arc: sweeps outward from right[0] (theta=0) to left[0] (theta=PI)
+                let (sux, suy) = first_dir;
+                let (snx, sny) = (-suy, sux);
+                for k in 1..CAP_STEPS {
+                    let theta = (k as f64 / CAP_STEPS as f64) * std::f64::consts::PI;
+                    let (st, ct) = theta.sin_cos();
+                    self.start_arc.push(PagePoint::new(
+                        pts[0].pos.x + (-ct * snx - st * sux) * first_radius,
+                        pts[0].pos.y + (-ct * sny - st * suy) * first_radius,
+                    ));
+                }
+            }
         }
         true
     }
@@ -642,6 +680,32 @@ mod tests {
         assert!(builder.build_ribbon(&pts, style));
         for p in builder.left.iter().chain(builder.right.iter()) {
             assert!(p.x.is_finite() && p.y.is_finite());
+        }
+    }
+
+    #[test]
+    fn max_half_width_covers_max_effective_radius_for_all_brushes() {
+        let extreme = StrokePoint::new(PagePoint::new(50.0, 50.0), 1.0, 1.0, 1.0, 100);
+        let kinds = [
+            BrushKind::Pen,
+            BrushKind::Pencil,
+            BrushKind::Calligraphy {
+                nib_angle_rad: BrushKind::DEFAULT_CALLIGRAPHY_ANGLE,
+            },
+            BrushKind::HighlighterRound,
+            BrushKind::HighlighterSquare,
+        ];
+        for kind in kinds {
+            let style = BrushStyle::new(kind, Color::BLACK, 12.0, 1.0);
+            let max_r = effective_radius(style, extreme, 0.0, 1.0)
+                .max(effective_radius(style, extreme, 1.0, 0.0));
+            assert!(
+                style.max_half_width() >= max_r,
+                "max_half_width {} < effective_radius {} for {:?}",
+                style.max_half_width(),
+                max_r,
+                kind
+            );
         }
     }
 }

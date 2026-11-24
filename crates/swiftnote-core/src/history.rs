@@ -237,4 +237,79 @@ mod tests {
         assert_eq!(page.stroke_count(), 2);
         assert_eq!(page.index.len(), 2);
     }
+
+    #[test]
+    fn undo_erase_preserves_original_z_order() {
+        let mut doc = Document::new("Z-Order");
+        let page_id = doc.pages()[0].id;
+        let mut history = UndoStack::default();
+
+        let hl_style = BrushStyle::new(
+            BrushKind::HighlighterRound,
+            Color::HIGHLIGHTER_YELLOW,
+            20.0,
+            0.0,
+        );
+        let pen_style = BrushStyle::new(BrushKind::Pen, Color::BLACK, 3.0, 0.5);
+
+        let id1 = doc.page_mut(page_id).unwrap().alloc_stroke_id();
+        let s1 = Stroke::new(
+            id1,
+            hl_style,
+            vec![
+                StrokePoint::simple(10.0, 10.0, 0.5),
+                StrokePoint::simple(80.0, 10.0, 0.5),
+            ],
+        )
+        .unwrap();
+        let id2 = doc.page_mut(page_id).unwrap().alloc_stroke_id();
+        let s2 = Stroke::new(
+            id2,
+            pen_style,
+            vec![
+                StrokePoint::simple(10.0, 10.0, 0.5),
+                StrokePoint::simple(80.0, 10.0, 0.5),
+            ],
+        )
+        .unwrap();
+
+        history
+            .apply(
+                &mut doc,
+                Command::AddStroke {
+                    page_id,
+                    stroke: s1.clone(),
+                },
+            )
+            .unwrap();
+        history
+            .apply(
+                &mut doc,
+                Command::AddStroke {
+                    page_id,
+                    stroke: s2,
+                },
+            )
+            .unwrap();
+        // Erase s1 (underneath) then Undo
+        history
+            .apply(
+                &mut doc,
+                Command::ReplaceStrokes {
+                    page_id,
+                    removed: vec![s1],
+                    added: vec![],
+                },
+            )
+            .unwrap();
+        history.undo(&mut doc).unwrap();
+
+        let ids: Vec<crate::StrokeId> = doc
+            .page(page_id)
+            .unwrap()
+            .strokes_in_order()
+            .map(|s| s.id)
+            .collect();
+        assert_eq!(ids, vec![id1, id2]);
+    }
 }

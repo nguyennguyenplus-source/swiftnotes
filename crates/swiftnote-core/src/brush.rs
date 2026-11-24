@@ -97,10 +97,16 @@ impl BrushStyle {
         }
     }
 
-    /// Maximum half-width used to inflate bounding boxes conservatively.
+    /// Maximum half-width used to inflate bounding boxes conservatively so tilted pencils,
+    /// high-pressure strokes, square highlighter caps, and Catmull-Rom curves never clip.
     #[must_use]
     pub fn max_half_width(self) -> f64 {
-        f64::from(self.width) * 0.75
+        let w = f64::from(self.width);
+        match self.kind {
+            BrushKind::Pencil => w * 1.35 + 2.5,
+            BrushKind::HighlighterRound | BrushKind::HighlighterSquare => w * 0.85 + 1.0,
+            BrushKind::Pen | BrushKind::Calligraphy { .. } => w * 0.90 + 1.0,
+        }
     }
 
     /// Default 5 quick-access pen slots modeled after Scrble Ink's PenToolbar.

@@ -21,6 +21,9 @@ pub fn snap_straight_line(points: &[StrokePoint]) -> Vec<StrokePoint> {
     };
     let avg_p = (first.pressure + last.pressure) * 0.5;
     let dist = first.pos.distance(last.pos);
+    if dist < 1e-4 {
+        return vec![*first];
+    }
     let steps = ((dist / 8.0).ceil() as usize).clamp(2, 64);
     (0..=steps)
         .map(|i| {
@@ -144,14 +147,51 @@ pub fn recognize_shape(points: &[StrokePoint]) -> Option<Vec<StrokePoint>> {
             ];
             return Some(sample_closed_polygon(&rect_corners, avg_p));
         }
-        return Some(sample_closed_polygon(&corners, avg_p));
+        if polygon_fit_is_valid(points, &corners, diag) {
+            return Some(sample_closed_polygon(&corners, avg_p));
+        }
     }
 
-    if corners.len() == 3 {
+    if corners.len() == 3 && polygon_fit_is_valid(points, &corners, diag) {
         return Some(sample_closed_polygon(&corners, avg_p));
     }
 
     None
+}
+
+/// Validates that `corners` forms a non-degenerate polygon with sufficient area and that the
+/// user's raw stroke samples closely follow the polygon edges (prevents snapping messy loops).
+fn polygon_fit_is_valid(points: &[StrokePoint], corners: &[PagePoint], diag: f64) -> bool {
+    if corners.len() < 3 || points.is_empty() {
+        return false;
+    }
+    // Shoelace area must be meaningful relative to bounding box diagonal.
+    let mut area2 = 0.0_f64;
+    for i in 0..corners.len() {
+        let a = corners[i];
+        let b = corners[(i + 1) % corners.len()];
+        area2 += a.x * b.y - b.x * a.y;
+    }
+    let area = area2.abs() * 0.5;
+    if area < (diag * diag * 0.06).max(120.0) {
+        return false;
+    }
+
+    // Average distance from every raw stroke point to the nearest polygon edge must be small.
+    let avg_err: f64 = points
+        .iter()
+        .map(|pt| {
+            let mut best_sq = f64::INFINITY;
+            for i in 0..corners.len() {
+                let a = corners[i];
+                let b = corners[(i + 1) % corners.len()];
+                best_sq = best_sq.min(point_to_segment_dist_sq(pt.pos, a, b));
+            }
+            best_sq.sqrt()
+        })
+        .sum::<f64>()
+        / points.len() as f64;
+    avg_err < (diag * 0.075).max(5.5)
 }
 
 fn sample_ellipse(cx: f64, cy: f64, rx: f64, ry: f64, pressure: f32) -> Vec<StrokePoint> {
@@ -269,6 +309,18 @@ mod tests {
                 let x = i as f64 * 5.0;
                 let y = 50.0 + (i as f64 * 0.7).sin() * 30.0;
                 StrokePoint::simple(x, y, 0.5)
+            })
+            .collect();
+        assert!(recognize_shape(&pts).is_none());
+    }
+
+    #[test]
+    fn rejects_degenerate_messy_closed_loop_polygon() {
+        // Figure-8 closed loop should NOT be falsely mangled into a triangle or quad.
+        let pts: Vec<StrokePoint> = (0..=48)
+            .map(|i| {
+                let t = (i as f64 / 48.0) * TAU;
+                StrokePoint::simple(120.0 + 45.0 * t.sin(), 120.0 + 45.0 * (2.0 * t).sin(), 0.5)
             })
             .collect();
         assert!(recognize_shape(&pts).is_none());

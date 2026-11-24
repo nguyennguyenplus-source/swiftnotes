@@ -112,7 +112,12 @@ impl Page {
         if let Some(old) = self.strokes.insert(stroke.id, stroke.clone()) {
             self.index.remove(&old);
         } else {
-            self.stroke_order.push(stroke.id);
+            // Keep `stroke_order` sorted by monotonic `StrokeId` so Undo/Redo of erases always
+            // restores strokes at their exact original Z-order (e.g. highlighters stay behind ink).
+            match self.stroke_order.binary_search(&stroke.id) {
+                Ok(_) => {}
+                Err(pos) => self.stroke_order.insert(pos, stroke.id),
+            }
         }
         self.index.insert(&stroke);
         bounds

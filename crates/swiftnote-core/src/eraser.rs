@@ -227,10 +227,14 @@ pub fn split_stroke_by_capsule(
     let mut pieces: Vec<Vec<StrokePoint>> = Vec::new();
     let mut current: Vec<StrokePoint> = Vec::new();
 
+    // Account for visible stroke thickness when slicing so wide brushes (like highlighters)
+    // respond cleanly at their visible edges without overly wide gouges.
+    let eff_radius = radius + (f64::from(stroke.style.width) * 0.25).min(6.0);
+
     for seg in stroke.points.windows(2) {
         let a = seg[0];
         let b = seg[1];
-        if let Some((t0, t1)) = segment_capsule_erased_interval(a.pos, b.pos, e0, e1, radius) {
+        if let Some((t0, t1)) = segment_capsule_erased_interval(a.pos, b.pos, e0, e1, eff_radius) {
             touched = true;
             // Keep leading surviving part `[0, t0]` if non-degenerate.
             if t0 > 1e-4 {
