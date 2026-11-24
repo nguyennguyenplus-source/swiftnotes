@@ -2,7 +2,7 @@
 
 A fast, lightweight, low-latency handwriting and digital note-taking application for Linux, written in **Rust** with **GTK4 / Libadwaita** and inspired by *Scrble Ink*.
 
-> **Status:** `v0.1.0` — Phase 1 MVP (Core Ink Engine, Tiled & Wet-Ink Renderer, GTK4 Canvas)
+> **Status:** `v0.2.0` — Scrble Ink Visual Layout + Xournal++ Stabilizer & Zero-Latency Input + Ink-to-Shape + Laser Pointer + Editable PNG Save/Open
 
 ## Core Goals
 - **Ultra-low latency inking:** Wet/Dry ink rendering pipeline with tiled virtualized canvas (and extensible GPU backend) for smooth writing even on large multi-page notes.
@@ -52,12 +52,18 @@ cargo bench -p swiftnote-core --bench ink_benchmarks
 cargo bench -p swiftnote-render --bench render_benchmarks
 ```
 
-## Phase 1 Keyboard Shortcuts
+## Keyboard Shortcuts
 
 | Shortcut | Action |
 |---|---|
 | `I` | Switch to active Pen |
 | `E` | Switch to Eraser |
+| `V` | Switch to Laser Pointer / View |
+| `G` | Toggle Ink-to-Shape & Line |
+| Hold `Shift` (while drawing) | Live Straight-Line Snap |
+| Hold `Space` / Right-Click / Middle-Click | Pan Canvas |
+| `Ctrl+S` / `Ctrl+Shift+S` | Save / Save As Editable PNG |
+| `Ctrl+O` | Open Editable PNG |
 | `Ctrl+Z` / `Ctrl+Y` | Undo / Redo |
 | `Ctrl+Scroll` / `Ctrl++` / `Ctrl+-` | Zoom In / Out |
 | `Ctrl+0` | Reset Zoom to 100% |

@@ -7,11 +7,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Planned (Phase 2)
+### Planned (v0.3.0)
 - Close-up Writing Area with Palm Guard and auto-scroll (LTR & RTL).
 - Interactive Ruler and Protractor with stroke snapping.
 - Vertical Spacer (single-page and cross-page content shifting).
 - Lasso & Rectangular Selection with move, scale, rotate, and crop adorners.
+
+## [0.2.0] - 2026-11-24
+
+### Added
+- **Scrble Ink-Inspired Visual Layout (`swiftnote-gtk`):**
+  - Custom GTK4 CSS styling (`style.css`) with circular live-colored pen swatch buttons, 16-color circular swatch palette grid, brush glyphs, dynamic Undo/Redo sensitivity, and a subtle bottom status bar (`Page X / Y`, active tool/mode/stabilizer badge, live `Zoom %` controls, Fullscreen toggle).
+- **Ink-to-Shape & Straight Line (`swiftnote-core` & `swiftnote-gtk`):**
+  - Pure-Rust geometric recognizer (`shape.rs`) snapping hand-drawn Lines, Circles, Ellipses, Rectangles, and Triangles (`G` toggle), plus live **`Shift`-hold straight line preview** while drawing.
+- **View & Laser Pointer Mode (`V`):**
+  - Glowing fading red laser pointer trail for presenting and reading without altering ink.
+- **Editable PNG + Vector Persistence (`swiftnote-core` & `swiftnote-render` & `swiftnote-gtk`):**
+  - Save (`Ctrl+S`) & Open (`Ctrl+O`) via native GTK4 `FileDialog` (`xdg-desktop-portal`) writing standard high-DPI viewable `.png` files with an embedded zlib-compressed **`swNK`** ancillary chunk preserving all pages, paper templates, and editable vector strokes.
+- **Xournal++ Ergonomics:**
+  - Precision live pen-nib dot cursor (matching active color & zoomed size), eraser radius ring, laser cursor, and effortless **Right-click / Middle-click / Spacebar** panning anywhere on canvas.
+
+### Fixed
+- **CRITICAL (`swiftnote-gtk`):** Fixed catastrophic diagonal line spikes caused by reading `gdk::TimeCoord::axes()` at indices `0`/`1` instead of GTK 4's actual `GdkAxisUse` indices (`1=X`, `2=Y`, `5=Pressure`, `6=Xtilt`, `7=Ytilt`), plus added a screen-space jump guard against corrupted virtual-tablet history packets.
+- **`swiftnote-gtk`:** Snapped tile destination rects to integer pixel boundaries (`floor`/`ceil`), eliminating faint 1px tile boundary seams.
 
 ## [0.1.3] - 2026-11-24
 
@@ -70,7 +88,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `rtree_segment_eraser_10k_strokes`: ~32.9 µs
   - `render_512x512_tile_200_strokes`: ~6.07 ms (background worker thread)
 
-[Unreleased]: https://github.com/nguyennguyenplus-source/swiftnote-ink/compare/v0.1.3...HEAD
+[Unreleased]: https://github.com/nguyennguyenplus-source/swiftnote-ink/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/nguyennguyenplus-source/swiftnote-ink/compare/v0.1.3...v0.2.0
 [0.1.3]: https://github.com/nguyennguyenplus-source/swiftnote-ink/compare/v0.1.2...v0.1.3
 [0.1.2]: https://github.com/nguyennguyenplus-source/swiftnote-ink/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/nguyennguyenplus-source/swiftnote-ink/compare/v0.1.0...v0.1.1
