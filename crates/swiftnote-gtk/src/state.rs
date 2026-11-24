@@ -1,14 +1,16 @@
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use gtk4::{gdk, glib};
 use swiftnote_core::{
-    compute_segment_erase, find_strokes_to_erase, ActiveTool, BrushStyle, CanvasPoint, Color,
-    Command, Document, EraserMode, InputMode, Page, PageId, PagePoint, PaperTemplate, Rect,
-    ScreenPoint, StabilizerPreset, Stroke, StrokeId, StrokeOutlineBuilder, StrokePoint,
-    StrokeSmoother, ToolState, UndoStack, ViewportTransform,
+    compute_segment_erase, find_strokes_to_erase, recognize_shape, snap_straight_line, ActiveTool,
+    BrushStyle, CanvasPoint, Color, Command, Document, EraserMode, InkMode, InputMode, Page,
+    PageId, PagePoint, PaperTemplate, Rect, ScreenPoint, StabilizerPreset, Stroke, StrokeId,
+    StrokeOutlineBuilder, StrokePoint, StrokeSmoother, ToolState, UndoStack, ViewportTransform,
 };
 use swiftnote_render::{
     scale_for_bucket, visible_tile_keys, zoom_bucket_for, CompletedTile, TileCache, TileKey,
@@ -28,22 +30,22 @@ enum GestureKind {
         erased_any: bool,
         was_hardware_tip: bool,
     },
+    Laser,
     Panning {
         last_screen: ScreenPoint,
     },
 }
 
-/// Live stroke currently being drawn, rendered directly on GPU via GTK 4.14 `gsk::PathBuilder`
-/// (zero full-screen pixmap allocation and zero per-frame texture copies).
+/// Live stroke currently being drawn, rendered directly on GPU via GTK 4.14 `gsk::PathBuilder`.
 #[derive(Debug, Clone)]
 pub struct ActiveWetStroke {
     pub page_id: PageId,
     pub style: BrushStyle,
     pub points: Vec<StrokePoint>,
+    pub straight_line_preview: bool,
 }
 
-/// Recently committed stroke kept as a lightweight GPU vector overlay for the ~3-6ms until its
-/// background tile finishes rasterizing (prevents any single-frame blink on pen lift).
+/// Recently committed stroke kept as a lightweight GPU vector overlay until its background tile lands.
 #[derive(Debug, Clone)]
 pub struct DryingStroke {
     pub page_id: PageId,
@@ -51,9 +53,34 @@ pub struct DryingStroke {
     pub target_generation: u64,
 }
 
+/// A single fading laser-pointer sample in screen coordinates.
+#[derive(Debug, Clone, Copy)]
+pub struct LaserSample {
+    pub pos: ScreenPoint,
+    pub created_at: Instant,
+}
+
+/// Value-copied snapshot sent to toolbar/statusbar callbacks so UI syncing NEVER re-borrows `RefCell`.
+#[derive(Debug, Clone)]
+pub struct UiSnapshot {
+    pub active_tool: ActiveTool,
+    pub pen_slots: Vec<BrushStyle>,
+    pub can_undo: bool,
+    pub can_redo: bool,
+    pub zoom_percent: i32,
+    pub current_page_one_based: usize,
+    pub page_count: usize,
+    pub ink_mode: InkMode,
+    pub stabilizer: StabilizerPreset,
+    pub title: String,
+    pub has_unsaved_changes: bool,
+}
+
 /// Central mutable editor state owned on the GTK main thread.
 pub struct EditorState {
     pub doc: Document,
+    pub current_file: Option<PathBuf>,
+    pub has_unsaved_changes: bool,
     pub history: UndoStack,
     pub tool: ToolState,
     pub viewport: ViewportTransform,
@@ -63,25 +90,33 @@ pub struct EditorState {
     pub worker_pool: TileWorkerPool,
     pub active_stroke: Option<ActiveWetStroke>,
     pub drying_strokes: Vec<DryingStroke>,
+    pub laser_trail: VecDeque<LaserSample>,
     pub wet_scratch: StrokeOutlineBuilder,
     pub hover_screen: Option<ScreenPoint>,
     pub scale_factor: f64,
+    pub space_pan_held: bool,
+    pub shift_line_held: bool,
+    pub last_widget_height: f64,
     gesture: GestureKind,
     pending_erase_removed: Vec<Stroke>,
     pending_erase_added: Vec<Stroke>,
     completed_scratch: Vec<CompletedTile>,
     page_snapshots: HashMap<PageId, Arc<Page>>,
-    on_tool_changed: Option<Box<dyn Fn(ActiveTool)>>,
+    on_ui_changed: Option<Box<dyn Fn(UiSnapshot)>>,
 }
 
 pub type SharedState = Rc<RefCell<EditorState>>;
 
 impl EditorState {
+    pub const LASER_TTL: Duration = Duration::from_millis(550);
+
     pub fn new() -> anyhow::Result<Self> {
         let doc = Document::new("Untitled");
         let worker_pool = TileWorkerPool::new(0)?;
         let mut state = Self {
             doc,
+            current_file: None,
+            has_unsaved_changes: false,
             history: UndoStack::default(),
             tool: ToolState::new(),
             viewport: ViewportTransform::new(500.0, 28.0, 1.0),
@@ -91,28 +126,64 @@ impl EditorState {
             worker_pool,
             active_stroke: None,
             drying_strokes: Vec::new(),
+            laser_trail: VecDeque::with_capacity(128),
             wet_scratch: StrokeOutlineBuilder::with_capacity(256),
             hover_screen: None,
             scale_factor: 1.0,
+            space_pan_held: false,
+            shift_line_held: false,
+            last_widget_height: 800.0,
             gesture: GestureKind::None,
             pending_erase_removed: Vec::new(),
             pending_erase_added: Vec::new(),
             completed_scratch: Vec::with_capacity(32),
             page_snapshots: HashMap::new(),
-            on_tool_changed: None,
+            on_ui_changed: None,
         };
         state.refresh_page_snapshots();
         Ok(state)
     }
 
-    pub fn set_on_tool_changed(&mut self, cb: impl Fn(ActiveTool) + 'static) {
-        self.on_tool_changed = Some(Box::new(cb));
+    pub fn set_on_ui_changed(&mut self, cb: impl Fn(UiSnapshot) + 'static) {
+        self.on_ui_changed = Some(Box::new(cb));
     }
 
-    pub fn notify_tool_changed(&self) {
-        let active = self.tool.active();
-        if let Some(cb) = &self.on_tool_changed {
-            cb(active);
+    #[must_use]
+    pub fn ui_snapshot(&self) -> UiSnapshot {
+        let center_y = self
+            .viewport
+            .screen_to_canvas(ScreenPoint::new(0.0, self.last_widget_height * 0.5))
+            .y;
+        let mut current_page = 1_usize;
+        let mut y = 0.0_f64;
+        for (idx, p) in self.doc.pages().iter().enumerate() {
+            let next_y = y + p.size.height + self.doc.page_gap;
+            if center_y >= y || idx == 0 {
+                current_page = idx + 1;
+            }
+            if center_y < next_y {
+                break;
+            }
+            y = next_y;
+        }
+        UiSnapshot {
+            active_tool: self.tool.active(),
+            pen_slots: self.tool.pen_slots().to_vec(),
+            can_undo: self.history.can_undo(),
+            can_redo: self.history.can_redo(),
+            zoom_percent: (self.viewport.zoom * 100.0).round() as i32,
+            current_page_one_based: current_page,
+            page_count: self.doc.pages().len(),
+            ink_mode: self.tool.ink_mode,
+            stabilizer: self.smoother.preset(),
+            title: self.doc.title.clone(),
+            has_unsaved_changes: self.has_unsaved_changes,
+        }
+    }
+
+    pub fn notify_ui_changed(&self) {
+        if let Some(cb) = &self.on_ui_changed {
+            cb(self.ui_snapshot());
         }
     }
 
@@ -121,17 +192,31 @@ impl EditorState {
         self.gesture != GestureKind::None
     }
 
-    /// Centers the document horizontally inside a widget of logical width `widget_w`.
+    pub fn replace_document(&mut self, doc: Document, path: Option<PathBuf>) {
+        self.doc = doc;
+        self.current_file = path;
+        self.has_unsaved_changes = false;
+        self.history = UndoStack::default();
+        self.active_stroke = None;
+        self.drying_strokes.clear();
+        self.tile_cache = TileCache::default();
+        self.textures.clear();
+        self.page_snapshots.clear();
+        self.viewport.pan_y = 28.0;
+        self.viewport.zoom = 1.0;
+        self.refresh_page_snapshots();
+        self.notify_ui_changed();
+    }
+
     pub fn center_horizontally(&mut self, widget_w: f64) {
         if widget_w.is_finite() && widget_w > 0.0 {
             self.viewport.pan_x = widget_w * 0.5;
         }
     }
 
-    /// Returns whether a touch/mouse event should pan rather than draw under current `InputMode`.
     #[must_use]
-    pub fn should_pan_non_stylus(&self, is_stylus: bool, button: u32) -> bool {
-        if button == 2 {
+    pub fn should_pan_pointer(&self, is_stylus: bool, button: u32) -> bool {
+        if button == 2 || button == 3 || self.space_pan_held {
             return true;
         }
         if is_stylus {
@@ -143,7 +228,7 @@ impl EditorState {
         )
     }
 
-    /// Begins a stroke, erase, or pan gesture with zero drag threshold.
+    /// Begins a stroke, erase, laser, or pan gesture with 0px threshold.
     #[allow(clippy::too_many_arguments)]
     pub fn begin_pointer(
         &mut self,
@@ -158,11 +243,23 @@ impl EditorState {
     ) -> bool {
         self.hover_screen = Some(screen_pt);
 
-        if self.should_pan_non_stylus(is_stylus, button) {
+        if self.should_pan_pointer(is_stylus, button) {
             self.gesture = GestureKind::Panning {
                 last_screen: screen_pt,
             };
             return false;
+        }
+
+        if matches!(
+            self.tool.effective_tool(is_hardware_eraser_tip),
+            ActiveTool::LaserPointer
+        ) {
+            self.laser_trail.push_back(LaserSample {
+                pos: screen_pt,
+                created_at: Instant::now(),
+            });
+            self.gesture = GestureKind::Laser;
+            return true;
         }
 
         let canvas_pt = self.viewport.screen_to_canvas(screen_pt);
@@ -190,6 +287,7 @@ impl EditorState {
                     page_id,
                     style,
                     points,
+                    straight_line_preview: self.shift_line_held,
                 });
                 self.gesture = GestureKind::Drawing { page_id };
                 true
@@ -207,10 +305,10 @@ impl EditorState {
                 };
                 erased
             }
+            ActiveTool::LaserPointer => false,
         }
     }
 
-    /// Processes a batch of raw screen samples (supports 120-240Hz `event.history()`).
     pub fn move_pointer_batch(&mut self, samples: &[(ScreenPoint, f32, f32, f32, u64)]) -> bool {
         let Some(&(last_screen, _, _, _, _)) = samples.last() else {
             return false;
@@ -223,12 +321,27 @@ impl EditorState {
                 self.viewport
                     .pan_by(last_screen.x - prev.x, last_screen.y - prev.y);
                 self.gesture = GestureKind::Panning { last_screen };
+                self.notify_ui_changed();
+                true
+            }
+            GestureKind::Laser => {
+                let now = Instant::now();
+                for &(sp, _, _, _, _) in samples {
+                    self.laser_trail.push_back(LaserSample {
+                        pos: sp,
+                        created_at: now,
+                    });
+                }
+                while self.laser_trail.len() > 256 {
+                    self.laser_trail.pop_front();
+                }
                 true
             }
             GestureKind::Drawing { page_id } => {
                 let Some(active) = self.active_stroke.as_mut() else {
                     return false;
                 };
+                active.straight_line_preview = self.shift_line_held;
                 let mut added = false;
                 for &(sp, p, tx, ty, ts) in samples {
                     let canvas_pt = self.viewport.screen_to_canvas(sp);
@@ -278,12 +391,10 @@ impl EditorState {
         }
     }
 
-    /// Finishes the current gesture: flushes exact tail point, commits Dry Ink with flicker-free
-    /// `drying_strokes` handoff, or commits Undoable Erase batch + runs BackToPen.
     pub fn end_pointer(&mut self) -> bool {
         let prev = std::mem::replace(&mut self.gesture, GestureKind::None);
         match prev {
-            GestureKind::None | GestureKind::Panning { .. } => false,
+            GestureKind::None | GestureKind::Panning { .. } | GestureKind::Laser => false,
             GestureKind::Drawing { .. } => {
                 let Some(mut wet) = self.active_stroke.take() else {
                     return false;
@@ -291,11 +402,21 @@ impl EditorState {
                 if let Some(tail) = self.smoother.finish() {
                     wet.points.push(tail);
                 }
+
+                // Apply Shift straight-line snap OR Ink-to-Shape recognizer when enabled.
+                let final_points = if wet.straight_line_preview {
+                    snap_straight_line(&wet.points)
+                } else if self.tool.ink_mode == InkMode::InkToShapeAndLine {
+                    recognize_shape(&wet.points).unwrap_or(wet.points)
+                } else {
+                    wet.points
+                };
+
                 let Ok(page) = self.doc.page_mut(wet.page_id) else {
                     return false;
                 };
                 let stroke_id = page.alloc_stroke_id();
-                let Some(stroke) = Stroke::new(stroke_id, wet.style, wet.points) else {
+                let Some(stroke) = Stroke::new(stroke_id, wet.style, final_points) else {
                     return false;
                 };
                 let stroke_for_dry = stroke.clone();
@@ -306,6 +427,7 @@ impl EditorState {
                         stroke,
                     },
                 ) {
+                    self.has_unsaved_changes = true;
                     self.invalidate_and_snapshot(dirty.page_id, Some(dirty.rect));
                     let target_generation = self.tile_cache.generation();
                     self.drying_strokes.push(DryingStroke {
@@ -313,6 +435,7 @@ impl EditorState {
                         stroke: stroke_for_dry,
                         target_generation,
                     });
+                    self.notify_ui_changed();
                 }
                 true
             }
@@ -341,19 +464,34 @@ impl EditorState {
                             added,
                         },
                     ) {
+                        self.has_unsaved_changes = true;
                         self.invalidate_and_snapshot(dirty.page_id, Some(dirty.rect));
                     }
                 }
 
-                if self
+                let _ = self
                     .tool
-                    .on_erase_gesture_finished(erased_any, was_hardware_tip)
-                {
-                    self.notify_tool_changed();
-                }
+                    .on_erase_gesture_finished(erased_any, was_hardware_tip);
+                self.notify_ui_changed();
                 erased_any
             }
         }
+    }
+
+    /// Prunes expired laser pointer samples. Returns `true` if the trail is animating/changed.
+    pub fn tick_laser_trail(&mut self) -> bool {
+        if self.laser_trail.is_empty() {
+            return false;
+        }
+        let now = Instant::now();
+        while let Some(front) = self.laser_trail.front() {
+            if now.saturating_duration_since(front.created_at) > Self::LASER_TTL {
+                self.laser_trail.pop_front();
+            } else {
+                break;
+            }
+        }
+        true
     }
 
     fn apply_live_erase(
@@ -423,7 +561,6 @@ impl EditorState {
                 Some(r) => r.union(s.bounds),
                 None => s.bounds,
             });
-            // Remove from drying_strokes if user immediately erases a just-drawn stroke.
             self.drying_strokes.retain(|d| d.stroke.id != s.id);
             if let Some(pos) = self.pending_erase_added.iter().position(|a| a.id == s.id) {
                 self.pending_erase_added.remove(pos);
@@ -450,7 +587,9 @@ impl EditorState {
     pub fn undo(&mut self) -> bool {
         self.drying_strokes.clear();
         if let Ok(Some(dirty)) = self.history.undo(&mut self.doc) {
+            self.has_unsaved_changes = true;
             self.invalidate_and_snapshot(dirty.page_id, Some(dirty.rect));
+            self.notify_ui_changed();
             true
         } else {
             false
@@ -460,7 +599,9 @@ impl EditorState {
     pub fn redo(&mut self) -> bool {
         self.drying_strokes.clear();
         if let Ok(Some(dirty)) = self.history.redo(&mut self.doc) {
+            self.has_unsaved_changes = true;
             self.invalidate_and_snapshot(dirty.page_id, Some(dirty.rect));
+            self.notify_ui_changed();
             true
         } else {
             false
@@ -469,7 +610,9 @@ impl EditorState {
 
     pub fn add_page(&mut self) -> PageId {
         let id = self.doc.add_page();
+        self.has_unsaved_changes = true;
         self.refresh_page_snapshots();
+        self.notify_ui_changed();
         id
     }
 
@@ -481,6 +624,8 @@ impl EditorState {
             }
             self.invalidate_and_snapshot(id, None);
         }
+        self.has_unsaved_changes = true;
+        self.notify_ui_changed();
     }
 
     pub fn set_all_pages_background(&mut self, color: Color) {
@@ -491,6 +636,8 @@ impl EditorState {
             }
             self.invalidate_and_snapshot(id, None);
         }
+        self.has_unsaved_changes = true;
+        self.notify_ui_changed();
     }
 
     fn invalidate_and_snapshot(&mut self, page_id: PageId, dirty_rect: Option<Rect>) {
@@ -509,8 +656,8 @@ impl EditorState {
         }
     }
 
-    /// Schedules background rasterization for all visible missing/dirty tiles in `widget_rect`.
     pub fn schedule_visible_tiles(&mut self, widget_w: f64, widget_h: f64) {
+        self.last_widget_height = widget_h;
         let top_left = self.viewport.screen_to_canvas(ScreenPoint::new(0.0, 0.0));
         let bot_right = self
             .viewport
@@ -550,7 +697,6 @@ impl EditorState {
         }
     }
 
-    /// Drains finished tiles from background workers and retires dried strokes seamlessly.
     pub fn drain_completed_tiles(&mut self) -> bool {
         self.completed_scratch.clear();
         self.worker_pool
@@ -573,7 +719,6 @@ impl EditorState {
             self.tile_cache.insert(item.key, item.bitmap);
             self.textures.insert(item.key, tex);
         }
-        // Retire drying strokes once tiles at or past their commit generation have landed.
         if max_completed_gen > 0 {
             self.drying_strokes
                 .retain(|d| d.target_generation > max_completed_gen);
@@ -583,7 +728,7 @@ impl EditorState {
         true
     }
 
-    /// Helper computing tile screen rectangle in logical pixels.
+    /// Computes tile destination rectangle snapped cleanly to eliminate 1px tile boundary seams.
     #[must_use]
     pub fn tile_screen_rect(
         &self,
@@ -592,17 +737,20 @@ impl EditorState {
     ) -> (f32, f32, f32, f32) {
         let scale = scale_for_bucket(key.zoom_bucket);
         let span_page = f64::from(TILE_SIZE) / scale;
-        let canvas_x = page_canvas_origin.x + f64::from(key.tx) * span_page;
-        let canvas_y = page_canvas_origin.y + f64::from(key.ty) * span_page;
-        let top_left = self
+        let canvas_x0 = page_canvas_origin.x + f64::from(key.tx) * span_page;
+        let canvas_y0 = page_canvas_origin.y + f64::from(key.ty) * span_page;
+        let canvas_x1 = canvas_x0 + span_page;
+        let canvas_y1 = canvas_y0 + span_page;
+        let tl = self
             .viewport
-            .canvas_to_screen(CanvasPoint::new(canvas_x, canvas_y));
-        let screen_size = span_page * self.viewport.zoom;
-        (
-            top_left.x as f32,
-            top_left.y as f32,
-            screen_size as f32,
-            screen_size as f32,
-        )
+            .canvas_to_screen(CanvasPoint::new(canvas_x0, canvas_y0));
+        let br = self
+            .viewport
+            .canvas_to_screen(CanvasPoint::new(canvas_x1, canvas_y1));
+        let x0 = tl.x.floor() as f32;
+        let y0 = tl.y.floor() as f32;
+        let x1 = br.x.ceil() as f32;
+        let y1 = br.y.ceil() as f32;
+        (x0, y0, (x1 - x0).max(1.0), (y1 - y0).max(1.0))
     }
 }

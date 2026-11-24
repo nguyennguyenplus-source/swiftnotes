@@ -1,0 +1,63 @@
+/* Swift Note — Scrble Ink-inspired clean visual styling for GTK4 / Libadwaita */
+
+.pen-slot-btn {
+  min-width: 34px;
+  min-height: 34px;
+  padding: 2px;
+  border-radius: 999px;
+  border: 2px solid transparent;
+  transition: all 120ms ease;
+}
+
+.pen-slot-btn:hover {
+  background-color: alpha(@window_fg_color, 0.10);
+}
+
+.pen-slot-btn:checked {
+  border-color: #38bdf8;
+  background-color: alpha(#38bdf8, 0.16);
+  box-shadow: 0 0 0 1px alpha(#38bdf8, 0.35);
+}
+
+.pen-swatch-dot {
+  min-width: 22px;
+  min-height: 22px;
+  border-radius: 999px;
+  border: 1.5px solid alpha(#ffffff, 0.45);
+  box-shadow: 0 1px 3px alpha(#000000, 0.35);
+}
+
+.palette-swatch-btn {
+  min-width: 28px;
+  min-height: 28px;
+  padding: 0;
+  border-radius: 999px;
+  border: 2px solid alpha(#ffffff, 0.25);
+  transition: transform 90ms ease;
+}
+
+.palette-swatch-btn:hover {
+  border-color: #38bdf8;
+}
+
+.tool-pill-btn {
+  border-radius: 999px;
+  padding: 4px 10px;
+}
+
+.tool-pill-btn:checked {
+  background-color: alpha(#38bdf8, 0.22);
+  color: #7dd3fc;
+}
+
+.swiftnote-statusbar {
+  padding: 4px 12px;
+  background-color: @headerbar_bg_color;
+  border-top: 1px solid alpha(@window_fg_color, 0.08);
+  font-size: 12px;
+}
+
+.status-badge {
+  opacity: 0.78;
+  font-size: 12px;
+}
