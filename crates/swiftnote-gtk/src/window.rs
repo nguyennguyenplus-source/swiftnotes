@@ -241,10 +241,8 @@ pub fn build_main_window(app: &adw::Application) -> anyhow::Result<adw::Applicat
                 st.borrow_mut().space_pan_held = false;
                 c.set_cursor_from_name(Some("crosshair"));
             }
-            gdk::Key::Shift_L | gdk::Key::Shift_R => {
-                if st.borrow_mut().set_shift_held(false) {
-                    c.queue_draw();
-                }
+            gdk::Key::Shift_L | gdk::Key::Shift_R if st.borrow_mut().set_shift_held(false) => {
+                c.queue_draw();
             }
             _ => {}
         });
