@@ -13,6 +13,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Vertical Spacer (single-page and cross-page content shifting).
 - Lasso & Rectangular Selection with move, scale, rotate, and crop adorners.
 
+## [0.2.5] - 2026-11-24
+
+### Fixed
+- **`swiftnote-core`:** Added `ScreenPoint::distance_sq` and `ScreenPoint::distance` (with unit test), fixing the `swiftnote-gtk` build error on `v0.2.4`.
+- **`swiftnote-gtk`:** Fixed `clippy::collapsible_match` on `Shift` key release in `window.rs`, achieving 100% zero-warning Ubuntu 24.04 + GTK 4.14 CI pass (`fmt`, full workspace `clippy -D warnings`, `xvfb-run cargo test`, and `cargo build --release`).
+- **Process & CI:** Updated `.github/workflows/ci.yml` to emit structured JSON Clippy/rustc annotations and added a mandatory Ubuntu 24.04 CI green gate to `AGENTS.md` before announcing any GTK release.
+
 ## [0.2.4] - 2026-11-24
 
 ### Added
