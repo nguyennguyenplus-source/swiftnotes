@@ -1,0 +1,23 @@
+[package]
+name = "swiftnote-render"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "OS-independent tiled tiny-skia and wet-ink 2D renderer for Swift Note"
+
+[lints]
+workspace = true
+
+[dependencies]
+rayon.workspace = true
+swiftnote-core.workspace = true
+thiserror.workspace = true
+tiny-skia.workspace = true
+
+[dev-dependencies]
+criterion.workspace = true
+
+[[bench]]
+name = "render_benchmarks"
+harness = false

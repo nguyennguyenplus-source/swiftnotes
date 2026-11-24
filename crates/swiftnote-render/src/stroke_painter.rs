@@ -1,0 +1,227 @@
+use swiftnote_core::{
+    effective_radius, BrushKind, BrushStyle, Stroke, StrokeOutlineBuilder, StrokePoint,
+};
+use tiny_skia::{
+    BlendMode, Color as SkiaColor, FillRule, LineCap, LineJoin, Paint, PathBuilder, PixmapMut,
+    Stroke as SkiaStroke, Transform,
+};
+
+use crate::paper::to_skia_color;
+
+/// Rasterizes a complete [`Stroke`] onto `pixmap` using reusable `scratch` buffers.
+pub fn paint_stroke(
+    pixmap: &mut PixmapMut<'_>,
+    stroke: &Stroke,
+    transform: Transform,
+    is_dark_paper: bool,
+    scratch: &mut StrokeOutlineBuilder,
+) {
+    paint_points(
+        pixmap,
+        &stroke.points,
+        stroke.style,
+        transform,
+        is_dark_paper,
+        scratch,
+    );
+}
+
+/// Rasterizes a slice of [`StrokePoint`]s with `style`. Used for both Dry Ink tiles and
+/// incremental Wet Ink overlay segments.
+pub fn paint_points(
+    pixmap: &mut PixmapMut<'_>,
+    points: &[StrokePoint],
+    style: BrushStyle,
+    transform: Transform,
+    is_dark_paper: bool,
+    scratch: &mut StrokeOutlineBuilder,
+) {
+    let Some(first) = points.first() else {
+        return;
+    };
+
+    match style.kind {
+        BrushKind::HighlighterRound | BrushKind::HighlighterSquare => {
+            paint_highlighter(pixmap, points, style, transform, is_dark_paper);
+        }
+        BrushKind::Pencil => {
+            paint_pencil(pixmap, points, style, transform, scratch);
+        }
+        BrushKind::Pen | BrushKind::Calligraphy { .. } => {
+            paint_variable_ribbon(pixmap, points, first, style, transform, scratch);
+        }
+    }
+}
+
+fn paint_variable_ribbon(
+    pixmap: &mut PixmapMut<'_>,
+    points: &[StrokePoint],
+    first: &StrokePoint,
+    style: BrushStyle,
+    transform: Transform,
+    scratch: &mut StrokeOutlineBuilder,
+) {
+    let mut paint = Paint {
+        anti_alias: true,
+        ..Paint::default()
+    };
+    paint.set_color(to_skia_color(style.color));
+
+    if points.len() == 1 || !scratch.build_ribbon(points, style) {
+        let r = effective_radius(style, *first, 1.0, 0.0) as f32;
+        let mut pb = PathBuilder::new();
+        pb.push_circle(first.pos.x as f32, first.pos.y as f32, r.max(0.4));
+        if let Some(path) = pb.finish() {
+            pixmap.fill_path(&path, &paint, FillRule::Winding, transform, None);
+        }
+        return;
+    }
+
+    let mut pb = PathBuilder::new();
+    let left = &scratch.left;
+    let right = &scratch.right;
+
+    // Forward along left edge (smooth quadratic midpoints)
+    pb.move_to(left[0].x as f32, left[0].y as f32);
+    for i in 1..left.len() {
+        let prev = left[i - 1];
+        let curr = left[i];
+        let mx = ((prev.x + curr.x) * 0.5) as f32;
+        let my = ((prev.y + curr.y) * 0.5) as f32;
+        pb.quad_to(prev.x as f32, prev.y as f32, mx, my);
+    }
+    if let Some(last_l) = left.last() {
+        pb.line_to(last_l.x as f32, last_l.y as f32);
+    }
+
+    // Backward along right edge
+    if let Some(last_r) = right.last() {
+        pb.line_to(last_r.x as f32, last_r.y as f32);
+    }
+    for i in (0..right.len().saturating_sub(1)).rev() {
+        let next = right[i + 1];
+        let curr = right[i];
+        let mx = ((next.x + curr.x) * 0.5) as f32;
+        let my = ((next.y + curr.y) * 0.5) as f32;
+        pb.quad_to(next.x as f32, next.y as f32, mx, my);
+    }
+    pb.line_to(right[0].x as f32, right[0].y as f32);
+    pb.close();
+
+    // Round end-caps for Pen so starts/ends look crisp
+    if matches!(style.kind, BrushKind::Pen) {
+        let r0 = effective_radius(style, points[0], 1.0, 0.0) as f32;
+        pb.push_circle(points[0].pos.x as f32, points[0].pos.y as f32, r0.max(0.35));
+        if let Some(last_pt) = points.last() {
+            let r1 = effective_radius(style, *last_pt, 1.0, 0.0) as f32;
+            pb.push_circle(last_pt.pos.x as f32, last_pt.pos.y as f32, r1.max(0.35));
+        }
+    }
+
+    if let Some(path) = pb.finish() {
+        pixmap.fill_path(&path, &paint, FillRule::Winding, transform, None);
+    }
+}
+
+fn paint_highlighter(
+    pixmap: &mut PixmapMut<'_>,
+    points: &[StrokePoint],
+    style: BrushStyle,
+    transform: Transform,
+    is_dark_paper: bool,
+) {
+    let mut paint = Paint {
+        anti_alias: true,
+        blend_mode: if is_dark_paper {
+            BlendMode::SourceOver
+        } else {
+            BlendMode::Multiply
+        },
+        ..Paint::default()
+    };
+    let alpha = style.color.a.min(140);
+    paint.set_color(SkiaColor::from_rgba8(
+        style.color.r,
+        style.color.g,
+        style.color.b,
+        alpha,
+    ));
+
+    let line_cap = match style.kind {
+        BrushKind::HighlighterSquare => LineCap::Square,
+        _ => LineCap::Round,
+    };
+
+    let stroke = SkiaStroke {
+        width: style.width.max(2.0),
+        line_cap,
+        line_join: LineJoin::Round,
+        ..SkiaStroke::default()
+    };
+
+    let mut pb = PathBuilder::new();
+    pb.move_to(points[0].pos.x as f32, points[0].pos.y as f32);
+    if points.len() == 1 {
+        pb.line_to(points[0].pos.x as f32 + 0.01, points[0].pos.y as f32);
+    } else {
+        for pt in &points[1..] {
+            pb.line_to(pt.pos.x as f32, pt.pos.y as f32);
+        }
+    }
+
+    if let Some(path) = pb.finish() {
+        pixmap.stroke_path(&path, &paint, &stroke, transform, None);
+    }
+}
+
+fn paint_pencil(
+    pixmap: &mut PixmapMut<'_>,
+    points: &[StrokePoint],
+    style: BrushStyle,
+    transform: Transform,
+    scratch: &mut StrokeOutlineBuilder,
+) {
+    // Base soft graphite body (semi-transparent modulated by pressure)
+    let avg_pressure =
+        points.iter().map(|p| p.pressure).sum::<f32>() / (points.len().max(1) as f32);
+    let body_alpha =
+        ((f32::from(style.color.a) * (0.35 + 0.55 * avg_pressure)) as u8).clamp(32, 220);
+
+    let base_style = BrushStyle {
+        color: swiftnote_core::Color::rgba(style.color.r, style.color.g, style.color.b, body_alpha),
+        ..style
+    };
+    paint_variable_ribbon(pixmap, points, &points[0], base_style, transform, scratch);
+
+    // Deterministic graphite grain specks along the path (fast procedural texture without
+    // allocating noise textures or RNG state).
+    let mut grain_paint = Paint {
+        anti_alias: true,
+        ..Paint::default()
+    };
+    grain_paint.set_color(SkiaColor::from_rgba8(
+        style.color.r,
+        style.color.g,
+        style.color.b,
+        (body_alpha / 2).max(20),
+    ));
+
+    let mut pb = PathBuilder::new();
+    for (idx, pt) in points.iter().enumerate() {
+        let r = effective_radius(style, *pt, 1.0, 0.0) as f32;
+        let hash = ((idx as u32).wrapping_mul(2_654_435_761)
+            ^ (pt.pos.x.to_bits() as u32)
+            ^ (pt.pos.y.to_bits() as u32))
+            .rotate_left(7);
+        let ox = (((hash & 0xFF) as f32 / 255.0) - 0.5) * r * 1.4;
+        let oy = ((((hash >> 8) & 0xFF) as f32 / 255.0) - 0.5) * r * 1.4;
+        pb.push_circle(
+            pt.pos.x as f32 + ox,
+            pt.pos.y as f32 + oy,
+            (r * 0.35).clamp(0.4, 2.2),
+        );
+    }
+    if let Some(path) = pb.finish() {
+        pixmap.fill_path(&path, &grain_paint, FillRule::Winding, transform, None);
+    }
+}
