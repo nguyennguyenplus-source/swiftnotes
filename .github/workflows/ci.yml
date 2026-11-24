@@ -1,0 +1,50 @@
+name: CI (Ubuntu 24.04 / Zorin OS 18.1 GTK4)
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+    branches: [main]
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check-and-test:
+    name: Build, Clippy & Test (Full Workspace + GTK4)
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install GTK4 4.14, Libadwaita 1.5 & Xvfb
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential \
+            pkg-config \
+            libgtk-4-dev \
+            libadwaita-1-dev \
+            xvfb
+          pkg-config --modversion gtk4 libadwaita-1
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Cargo registry & build artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Verify formatting (rustfmt)
+        run: cargo fmt --all --check
+
+      - name: Lint entire workspace including swiftnote-gtk (clippy -D warnings)
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Run full workspace unit, property & stress tests
+        run: xvfb-run -a cargo test --workspace
+
+      - name: Build release binary (swiftnote)
+        run: cargo build --release -p swiftnote-gtk --bin swiftnote
