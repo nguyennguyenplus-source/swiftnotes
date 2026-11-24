@@ -16,23 +16,27 @@ pub const TILE_SIZE: u32 = 512;
 /// Default hard memory ceiling for cached tiles (128 MiB -> 128 tiles, friendly to 5.8 GiB VMs).
 pub const DEFAULT_CACHE_MAX_BYTES: usize = 128 * 1024 * 1024;
 
-const ZOOM_BUCKET_BASE: f64 = 1.25;
+// Power-of-two fractional step (`2^(1/4)`) so buckets 0, 4, 8, 12 hit EXACT 1x, 2x, 4x, 8x
+// scales with clean integer supersampling (zero fractional blur when Wet Ink dries to tiles!).
+const ZOOM_BUCKET_BASE: f64 = 1.189_207_115_002_721; // 2_f64.powf(0.25)
 
-/// Quantizes continuous `zoom * scale_factor` into logarithmic zoom buckets (`1.25^k`).
+/// Quantizes continuous `zoom * scale_factor` into logarithmic zoom buckets with 2x supersampling
+/// (`ceil` so dry tiles are NEVER upscaled from a lower resolution than the screen).
 #[must_use]
 pub fn zoom_bucket_for(effective_scale: f64) -> i16 {
     let clamped = if effective_scale.is_finite() {
-        effective_scale.clamp(0.25, 16.0)
+        effective_scale.clamp(0.25, 8.0)
     } else {
         1.0
     };
-    (clamped.ln() / ZOOM_BUCKET_BASE.ln()).round() as i16
+    let supersampled = (clamped * 2.0).clamp(1.0, 8.0);
+    ((supersampled.ln() / ZOOM_BUCKET_BASE.ln()) - 1e-9).ceil() as i16
 }
 
 /// Converts a quantized zoom bucket back to its rasterization scale (pixels per page unit).
 #[must_use]
 pub fn scale_for_bucket(bucket: i16) -> f64 {
-    ZOOM_BUCKET_BASE.powi(i32::from(bucket)).clamp(0.25, 16.0)
+    ZOOM_BUCKET_BASE.powi(i32::from(bucket)).clamp(0.5, 8.0)
 }
 
 /// Unique key identifying a rasterized page tile.
@@ -496,6 +500,23 @@ mod tests {
         assert!(
             bmp.rgba_premul[px_idx] < 60,
             "expected dark ink pixel at (100, 100)"
+        );
+    }
+
+    #[test]
+    fn zoom_bucket_supersamples_exactly_2x_at_100_percent() {
+        let bucket_100 = zoom_bucket_for(1.0);
+        let scale_100 = scale_for_bucket(bucket_100);
+        assert!(
+            (scale_100 - 2.0).abs() < 1e-6,
+            "expected exact 2.0x supersampling at 100% zoom, got {scale_100}"
+        );
+        // HiDPI 2x display at 100% zoom should supersample cleanly to 4.0x
+        let bucket_hidpi = zoom_bucket_for(2.0);
+        let scale_hidpi = scale_for_bucket(bucket_hidpi);
+        assert!(
+            (scale_hidpi - 4.0).abs() < 1e-6,
+            "expected exact 4.0x supersampling at 2.0 effective scale, got {scale_hidpi}"
         );
     }
 }
