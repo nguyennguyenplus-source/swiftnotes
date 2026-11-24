@@ -13,6 +13,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Vertical Spacer (single-page and cross-page content shifting).
 - Lasso & Rectangular Selection with move, scale, rotate, and crop adorners.
 
+## [0.1.2] - 2026-11-24
+
+### Fixed
+- **`swiftnote-gtk`:** Fixed runtime `RefCell` re-entrant borrow panic when switching eraser modes (e.g. Stroke Eraser), changing brush types, triggering Back-to-Pen, or pressing `I`/`E` shortcuts by passing `ActiveTool` by value into `on_tool_changed` instead of re-borrowing `EditorState`.
+
 ## [0.1.1] - 2026-11-24
 
 ### Fixed
@@ -51,6 +56,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `rtree_segment_eraser_10k_strokes`: ~32.9 µs
   - `render_512x512_tile_200_strokes`: ~6.07 ms (background worker thread)
 
-[Unreleased]: https://github.com/nguyennguyenplus-source/swiftnote-ink/compare/v0.1.1...HEAD
+[Unreleased]: https://github.com/nguyennguyenplus-source/swiftnote-ink/compare/v0.1.2...HEAD
+[0.1.2]: https://github.com/nguyennguyenplus-source/swiftnote-ink/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/nguyennguyenplus-source/swiftnote-ink/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/nguyennguyenplus-source/swiftnote-ink/releases/tag/v0.1.0

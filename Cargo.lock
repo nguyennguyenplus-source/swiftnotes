@@ -1371,7 +1371,7 @@ checksum = "6637bab7722d379c8b41ba849228d680cc12d0a45ba1fa2b48f2a30577a06731"
 
 [[package]]
 name = "swiftnote-core"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "criterion",
  "proptest",
@@ -1383,7 +1383,7 @@ dependencies = [
 
 [[package]]
 name = "swiftnote-gtk"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "anyhow",
  "gtk4",
@@ -1397,7 +1397,7 @@ dependencies = [
 
 [[package]]
 name = "swiftnote-render"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "criterion",
  "rayon",
