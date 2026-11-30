@@ -13,4 +13,7 @@ pub enum CoreError {
 
     #[error("pen slot index {index} out of bounds (len {len})")]
     InvalidPenSlot { index: usize, len: usize },
+
+    #[error("storage error: {0}")]
+    Storage(String),
 }

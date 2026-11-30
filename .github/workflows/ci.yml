@@ -1,4 +1,4 @@
-name: CI (Ubuntu 24.04 / Zorin OS 18.1 GTK4)
+name: CI (Windows C++20/D2D1 + Ubuntu GTK4)
 
 on:
   push:
@@ -11,6 +11,45 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  windows-build-and-test:
+    name: Build, Clippy & Test (Windows MSVC C++20 + Rust FFI)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Cargo registry & build artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Verify formatting (rustfmt)
+        run: cargo fmt --all --check
+
+      - name: Lint core, render & FFI crates (clippy -D warnings)
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: Run unit, property & FFI regression tests
+        run: cargo test
+
+      - name: Build SwiftNoteS.exe & run Win32/PDF/ABI/Diag C++ tests (MSVC /W4 + Direct2D 1.3)
+        shell: pwsh
+        run: |
+          ./scripts/build-win.ps1 -Test
+          ./scripts/package-win.ps1 -SkipBuild
+
+      - name: Upload Windows portable ZIP & SHA-256 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: SwiftNoteS-win64-portable
+          path: |
+            dist/SwiftNoteS-v*-win64.zip
+            dist/SwiftNoteS-v*-win64.zip.sha256
+          if-no-files-found: error
+
   check-and-test:
     name: Build, Clippy & Test (Full Workspace + GTK4)
     runs-on: ubuntu-24.04

@@ -1,0 +1,132 @@
+cmake_minimum_required(VERSION 3.20)
+project(SwiftNoteS VERSION 0.7.0 LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+set(RUST_LIB_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../target/release" CACHE PATH "Directory containing swiftnote_ffi staticlib")
+
+set(SWIFTNOTE_APP_CORE_SOURCES
+    src/app/app.cpp
+    src/app/object_editor.cpp
+    src/app/toolbar.cpp
+    src/app/settings_modal.cpp
+    src/app/sidebar.cpp
+)
+
+if(WIN32)
+    list(APPEND SWIFTNOTE_APP_CORE_SOURCES
+        src/platform/win32/win32_diag.cpp
+        src/platform/win32/win32_pdf.cpp
+    )
+
+    # Compile shared controller + WinRT PDF/diagnostics backend once and reuse across app & test binaries.
+    add_library(swiftnote_app_core OBJECT ${SWIFTNOTE_APP_CORE_SOURCES})
+    target_compile_definitions(swiftnote_app_core PRIVATE
+        UNICODE
+        _UNICODE
+        NOMINMAX
+        WIN32_LEAN_AND_MEAN
+        SN_VERSION_STR="${PROJECT_VERSION}"
+    )
+    if(MSVC)
+        target_compile_options(swiftnote_app_core PRIVATE /W4 /EHsc /utf-8 /O2)
+    endif()
+    target_include_directories(swiftnote_app_core PUBLIC
+        "${CMAKE_CURRENT_SOURCE_DIR}/include"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src"
+        "${CMAKE_CURRENT_SOURCE_DIR}/assets"
+    )
+
+    add_executable(SwiftNoteS WIN32
+        $<TARGET_OBJECTS:swiftnote_app_core>
+        src/platform/win32/d2d_renderer.cpp
+        src/platform/win32/win32_main.cpp
+        src/platform/win32/app.rc
+        src/platform/win32/app.manifest
+    )
+    add_custom_command(TARGET SwiftNoteS POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_directory
+            "${CMAKE_CURRENT_SOURCE_DIR}/assets/fonts"
+            "$<TARGET_FILE_DIR:SwiftNoteS>/fonts"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${CMAKE_CURRENT_SOURCE_DIR}/../LICENSE"
+            "$<TARGET_FILE_DIR:SwiftNoteS>/LICENSE"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${CMAKE_CURRENT_SOURCE_DIR}/../THIRD_PARTY_NOTICES.md"
+            "$<TARGET_FILE_DIR:SwiftNoteS>/THIRD_PARTY_NOTICES.md"
+    )
+    target_compile_definitions(SwiftNoteS PRIVATE
+        UNICODE
+        _UNICODE
+        NOMINMAX
+        WIN32_LEAN_AND_MEAN
+        SN_VERSION_MAJOR=${PROJECT_VERSION_MAJOR}
+        SN_VERSION_MINOR=${PROJECT_VERSION_MINOR}
+        SN_VERSION_PATCH=${PROJECT_VERSION_PATCH}
+        SN_VERSION_STR="${PROJECT_VERSION}"
+    )
+    if(MSVC)
+        target_compile_options(SwiftNoteS PRIVATE /W4 /EHsc /utf-8 /O2)
+    endif()
+    target_include_directories(SwiftNoteS PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/include"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src"
+        "${CMAKE_CURRENT_SOURCE_DIR}/assets"
+    )
+    target_link_libraries(SwiftNoteS PRIVATE
+        "${RUST_LIB_DIR}/swiftnote_ffi.lib"
+        d3d11
+        d2d1
+        dxguid
+        dwrite
+        dxgi
+        dwmapi
+        imm32
+        user32
+        gdi32
+        shell32
+        ole32
+        advapi32
+        ws2_32
+        userenv
+        bcrypt
+        ntdll
+        synchronization
+        propsys
+        runtimeobject
+        windowsapp
+    )
+
+    add_executable(SwiftNoteS_Tests
+        $<TARGET_OBJECTS:swiftnote_app_core>
+        tests/phase2_pdf_tests.cpp
+    )
+    target_compile_definitions(SwiftNoteS_Tests PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
+    if(MSVC)
+        target_compile_options(SwiftNoteS_Tests PRIVATE /W4 /EHsc /utf-8 /O2)
+    endif()
+    target_include_directories(SwiftNoteS_Tests PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/include"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src"
+        "${CMAKE_CURRENT_SOURCE_DIR}/assets"
+    )
+    target_link_libraries(SwiftNoteS_Tests PRIVATE
+        "${RUST_LIB_DIR}/swiftnote_ffi.lib"
+        user32
+        shell32
+        ole32
+        advapi32
+        ws2_32
+        userenv
+        bcrypt
+        ntdll
+        synchronization
+        propsys
+        runtimeobject
+        windowsapp
+    )
+else()
+    message(FATAL_ERROR "Linux C++ platform backend (Skia/Vulkan + Wayland/X11) is queued for Milestone 2.")
+endif()

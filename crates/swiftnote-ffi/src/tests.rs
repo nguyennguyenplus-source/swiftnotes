@@ -1,0 +1,596 @@
+#![allow(unsafe_code, clippy::unwrap_used, clippy::expect_used)]
+
+use std::ffi::{c_char, c_void, CStr};
+
+use swiftnote_core::{load_swnote, ShapeKind};
+
+use crate::engine::SnEngine;
+use crate::guard::ffi_guard;
+use crate::*;
+
+#[test]
+fn ffi_v04_features_hold_shape_blackboard_images_slots_and_settings() {
+    let eng = sn_engine_new();
+    assert!(!eng.is_null());
+
+    // Dynamic pen slots: 5 defaults, add up to 10 max, then remove cleanly
+    let mut ts = SnToolState::default();
+    sn_tool_get_state(eng, &mut ts);
+    assert_eq!(ts.pen_slot_count, 5);
+    let extra = SnBrushStyle {
+        kind: SN_BRUSH_PEN,
+        color: SnColor {
+            r: 0x2E,
+            g: 0x7D,
+            b: 0x32,
+            a: 255,
+        },
+        width: 3.0,
+        pressure_sensitivity: 0.6,
+        nib_angle_rad: 0.0,
+        pattern: SN_PATTERN_DASHED,
+    };
+    assert_eq!(sn_tool_add_pen_slot(eng, extra), 5);
+    assert!(sn_tool_remove_pen_slot(eng, 5));
+
+    // Non-Destructive Blackboard color mapping preserves chromatic red & inverts black
+    let mapped_black = sn_color_blackboard_map(SnColor {
+        r: 24,
+        g: 24,
+        b: 27,
+        a: 255,
+    });
+    assert!(mapped_black.r > 210 && mapped_black.g > 210 && mapped_black.b > 210);
+    let mapped_red = sn_color_blackboard_map(SnColor {
+        r: 224,
+        g: 47,
+        b: 58,
+        a: 255,
+    });
+    assert!(mapped_red.r > 200 && mapped_red.g < 120);
+
+    // Hold-to-Shape on a hand-drawn straight line
+    let start = SnInputSample {
+        canvas_x: -100.0,
+        canvas_y: 120.0,
+        pressure: 0.6,
+        tilt_x: 0.0,
+        tilt_y: 0.0,
+        timestamp_ms: 10,
+    };
+    assert_eq!(sn_ink_begin(eng, start, false), 0);
+    let pts: Vec<SnInputSample> = (1u32..=12u32)
+        .map(|i| SnInputSample {
+            canvas_x: -100.0 + f64::from(i) * 18.0,
+            canvas_y: 120.0 + if i % 2 == 0 { 1.2 } else { -1.2 },
+            pressure: 0.6,
+            tilt_x: 0.0,
+            tilt_y: 0.0,
+            timestamp_ms: 10 + u64::from(i) * 8,
+        })
+        .collect();
+    assert!(sn_ink_push_samples(eng, pts.as_ptr(), pts.len(), false));
+    assert!(sn_ink_try_hold_shape(eng));
+    let commit = sn_ink_end(eng, false);
+    assert!(commit.committed);
+
+    // Lossless clipboard RGBA paste with CF_DIB alpha=0 bug auto-repaired + PNG roundtrip
+    let dib_rgba = vec![
+        20u8, 140, 240, 0, 240, 60, 80, 0, 40, 200, 90, 0, 250, 220, 40, 0,
+    ];
+    let img_id = sn_image_paste_rgba(eng, 0, 0.0, 200.0, 2, 2, dib_rgba.as_ptr(), dib_rgba.len());
+    assert!(img_id > 0);
+    assert_eq!(sn_page_image_count(eng, 0), 1);
+
+    let mut decoded = vec![0u8; 16];
+    let mut dw = 0u32;
+    let mut dh = 0u32;
+    assert_eq!(
+        sn_page_decode_image_rgba(eng, 0, img_id, &mut dw, &mut dh, decoded.as_mut_ptr(), 16),
+        16
+    );
+    assert_eq!((dw, dh), (2, 2));
+    assert_eq!(decoded[3], 255); // Alpha repaired!
+
+    // Dual Export (Blackboard preview) + reload retains strokes AND images untouched
+    let tmp = std::env::temp_dir().join("swiftnote_s_v04_roundtrip.png");
+    let cpath = std::ffi::CString::new(tmp.to_str().unwrap()).unwrap();
+    assert!(sn_doc_save_png_themed(eng, cpath.as_ptr(), 1.5, true));
+    assert!(sn_doc_load_png(eng, cpath.as_ptr()));
+    assert_eq!(sn_page_image_count(eng, 0), 1);
+    let mut pi = SnPageInfo::default();
+    assert!(sn_doc_get_page_info(eng, 0, &mut pi));
+    // Hold-to-Shape in v0.7.0 commits a live editable ShapeEntity!
+    assert_eq!(pi.shape_count, 1);
+
+    let _ = std::fs::remove_file(tmp);
+    sn_engine_free(eng);
+}
+
+#[test]
+fn ffi_v07_shapes_text_multiselect_crop_and_pencil_eraser() {
+    let eng = sn_engine_new();
+    assert!(!eng.is_null());
+
+    // 1. Create Cube3D + TextBox
+    let cube_view = SnShapeView {
+        kind: ShapeKind::Cube3D as u32,
+        x: 100.0,
+        y: 100.0,
+        width: 140.0,
+        height: 140.0,
+        stroke_color: SnColor {
+            r: 24,
+            g: 24,
+            b: 27,
+            a: 255,
+        },
+        stroke_width: 2.0,
+        opacity: 1.0,
+        param_x: 0.28,
+        param_y: -0.24,
+        ..Default::default()
+    };
+    let cube_id = sn_shape_create(eng, 0, cube_view, true);
+    assert!(cube_id > 0);
+    assert_eq!(sn_page_shape_count(eng, 0), 1);
+
+    let mut edges = [SnShapeEdge::default(); 16];
+    let edge_cnt = sn_shape_compute_local_edges(
+        ShapeKind::Cube3D as u32,
+        140.0,
+        140.0,
+        0.0,
+        0.28,
+        -0.24,
+        edges.as_mut_ptr(),
+        16,
+    );
+    assert_eq!(edge_cnt, 12);
+    assert_eq!(edges[..12].iter().filter(|e| e.dashed).count(), 3);
+
+    let font = std::ffi::CString::new("Plus Jakarta Sans").unwrap();
+    let txt_id = sn_text_create(
+        eng,
+        0,
+        100.0,
+        280.0,
+        220.0,
+        40.0,
+        SnColor {
+            r: 24,
+            g: 24,
+            b: 27,
+            a: 255,
+        },
+        font.as_ptr(),
+        18.0,
+    );
+    assert!(txt_id > 0);
+    let content = std::ffi::CString::new("Hình lập phương 3D").unwrap();
+    assert!(sn_text_set_content(
+        eng,
+        0,
+        txt_id,
+        content.as_ptr(),
+        40.0,
+        true
+    ));
+
+    // 2. Strict Full-Containment Square Select + Additive Multi-Select + Group Transform/Recolor
+    let mut sel = SnSelectionInfo::default();
+    // Partial overlap on Cube (100..240, 100..220) must NOT select it!
+    let n_partial = sn_select_rect(
+        eng,
+        SnRect {
+            min_x: -408.0 + 80.0,
+            min_y: 80.0,
+            max_x: -408.0 + 180.0,
+            max_y: 250.0,
+        },
+        false,
+    );
+    assert_eq!(n_partial, 0);
+
+    // Full containment selects Cube cleanly!
+    let n_sel = sn_select_rect(
+        eng,
+        SnRect {
+            min_x: -408.0 + 80.0,
+            min_y: 80.0,
+            max_x: -408.0 + 260.0,
+            max_y: 250.0,
+        },
+        false,
+    );
+    assert_eq!(n_sel, 1); // Cube selected
+                          // Additive click on TextBox adds it without dropping Cube!
+    assert!(sn_select_point(eng, -408.0 + 150.0, 295.0, true));
+    assert!(sn_selection_get_info(eng, &mut sel));
+    assert_eq!(sel.shape_count, 1);
+    assert_eq!(sel.text_count, 1);
+    assert_eq!(sel.single_kind, SN_SEL_MULTI);
+
+    // Group scale + recolor works atomically and Undo restores!
+    assert!(sn_selection_transform_begin(eng));
+    let tr = sn_selection_transform_update(eng, 150.0, 200.0, 1.25, 1.25, 0.25);
+    assert!(tr.changed);
+    let te = sn_selection_transform_end(eng);
+    assert!(te.changed);
+    let rc = sn_selection_set_color(
+        eng,
+        SnColor {
+            r: 220,
+            g: 40,
+            b: 50,
+            a: 255,
+        },
+    );
+    assert!(rc.changed);
+    assert!(sn_undo(eng).changed); // Undo recolor
+    assert!(sn_undo(eng).changed); // Undo group transform
+
+    // 3. Segment Eraser on ShapeEntity splits it AND Ctrl+Z restores parametric Cube3D!
+    sn_tool_set_eraser_mode(eng, SN_ERASER_SEGMENT_MEDIUM);
+    sn_tool_set_eraser_pencil_only(eng, true);
+    // With Pencil-Only ON, erasing Cube3D must NOT touch it!
+    sn_erase_begin(eng, -408.0 + 150.0, 134.0, false);
+    let r_ignored = sn_erase_end(eng);
+    assert!(!r_ignored.erased_any);
+    assert_eq!(sn_page_shape_count(eng, 0), 1);
+
+    // With Pencil-Only OFF, Segment Eraser splits Cube3D into strokes, and Undo restores Cube3D!
+    sn_tool_set_eraser_pencil_only(eng, false);
+    sn_erase_begin(eng, -408.0 + 150.0, 134.0, false);
+    sn_erase_move(eng, -408.0 + 150.0, 136.0, false);
+    let r_erased = sn_erase_end(eng);
+    assert!(r_erased.erased_any);
+    assert_eq!(sn_page_shape_count(eng, 0), 0);
+    let mut pi = SnPageInfo::default();
+    assert!(sn_doc_get_page_info(eng, 0, &mut pi));
+    assert!(pi.stroke_count >= 11);
+
+    // Undo restores the intact Cube3D!
+    let u = sn_undo(eng);
+    assert!(u.changed);
+    assert_eq!(sn_page_shape_count(eng, 0), 1);
+
+    sn_engine_free(eng);
+}
+
+#[test]
+fn ffi_page_mutations_preserve_pdf_vault_and_bump_doc_rev() {
+    let tmp_pdf = std::env::temp_dir().join("swiftnote_ffi_pdf_vault_test.pdf");
+    let fake_pdf = b"%PDF-1.4\n1 0 obj <<>> endobj\n%%EOF\n";
+    std::fs::write(&tmp_pdf, fake_pdf).unwrap();
+
+    let eng = sn_engine_new();
+    let title_c = std::ffi::CString::new("Lecture PDF").unwrap();
+    sn_doc_begin_pdf_import(eng, title_c.as_ptr());
+
+    let pdf_path_c = std::ffi::CString::new(tmp_pdf.to_string_lossy().as_ref()).unwrap();
+    let mut sha_buf = [0 as c_char; 96];
+    assert!(sn_doc_embed_pdf_file(
+        eng,
+        pdf_path_c.as_ptr(),
+        sha_buf.as_mut_ptr(),
+        sha_buf.len()
+    ));
+    assert!(sn_doc_append_lazy_pdf_page(
+        eng,
+        0,
+        sha_buf.as_ptr(),
+        0,
+        595.28,
+        841.89
+    ));
+
+    let get_rev = |e: *const SnEngine| {
+        let mut ts = SnToolState::default();
+        sn_tool_get_state(e, &mut ts);
+        ts.doc_rev
+    };
+    let assert_pdf_intact = |e: *const SnEngine| {
+        let mut ptr: *const u8 = std::ptr::null();
+        let mut len: usize = 0;
+        assert!(sn_doc_get_pdf_asset_bytes(
+            e,
+            sha_buf.as_ptr(),
+            &mut ptr,
+            &mut len
+        ));
+        assert_eq!(len, fake_pdf.len());
+        assert!(!ptr.is_null());
+    };
+
+    let mut prev_rev = get_rev(eng);
+    let r_title = std::ffi::CString::new("Renamed Lecture").unwrap();
+    sn_doc_set_title(eng, r_title.as_ptr());
+    assert!(get_rev(eng) > prev_rev, "set_title must bump doc_rev");
+    prev_rev = get_rev(eng);
+
+    assert_eq!(sn_doc_add_page(eng), 1);
+    assert!(get_rev(eng) > prev_rev, "add_page must bump doc_rev");
+    assert_pdf_intact(eng);
+    prev_rev = get_rev(eng);
+
+    assert_eq!(sn_doc_duplicate_page(eng, 0), 1);
+    assert!(get_rev(eng) > prev_rev, "duplicate_page must bump doc_rev");
+    assert_pdf_intact(eng);
+    prev_rev = get_rev(eng);
+
+    assert!(sn_doc_move_page(eng, 1, 0));
+    assert!(get_rev(eng) > prev_rev, "move_page must bump doc_rev");
+    assert_pdf_intact(eng);
+    prev_rev = get_rev(eng);
+
+    assert!(sn_doc_delete_page(eng, 1));
+    assert!(get_rev(eng) > prev_rev, "delete_page must bump doc_rev");
+    assert_pdf_intact(eng);
+
+    sn_engine_free(eng);
+    let _ = std::fs::remove_file(&tmp_pdf);
+}
+
+#[test]
+fn ffi_autosave_serializes_with_manual_save_and_surfaces_errors() {
+    let dir = std::env::temp_dir().join(format!(
+        "swiftnote_ffi_autosave_test_{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let target_path = dir.join("note.swnote");
+    let target_c = std::ffi::CString::new(target_path.to_string_lossy().as_ref()).unwrap();
+
+    let eng = sn_engine_new();
+
+    // 1. Enqueue background autosave on rev with 1 page, then immediately add a 2nd page and Ctrl+S!
+    let old_title = std::ffi::CString::new("Old Rev").unwrap();
+    sn_doc_set_title(eng, old_title.as_ptr());
+    assert!(sn_autosave_enqueue(eng, target_c.as_ptr(), false));
+
+    let new_title = std::ffi::CString::new("Newest Manual Save").unwrap();
+    sn_doc_set_title(eng, new_title.as_ptr());
+    assert_eq!(sn_doc_add_page(eng), 1);
+    assert!(sn_doc_save_swnote(eng, target_c.as_ptr()));
+    sn_autosave_flush(eng);
+
+    // Disk MUST contain the newer manual save (never rolled back by earlier autosave!)
+    let on_disk = load_swnote(&target_path).unwrap();
+    assert_eq!(on_disk.title, "Newest Manual Save");
+    assert_eq!(on_disk.pages().len(), 2);
+
+    // 2. Enqueue autosave to an invalid target (an existing directory path) -> must report failure + error message!
+    let dir_c = std::ffi::CString::new(dir.to_string_lossy().as_ref()).unwrap();
+    assert!(sn_autosave_enqueue(eng, dir_c.as_ptr(), false));
+    sn_autosave_flush(eng);
+
+    let mut saving = true;
+    let mut saved_rev = 0_u64;
+    let mut was_draft = false;
+    let mut failed = false;
+    sn_autosave_get_status(
+        eng,
+        &mut saving,
+        &mut saved_rev,
+        &mut was_draft,
+        &mut failed,
+    );
+    assert!(!saving);
+    assert!(failed, "autosave to directory path must report failed=true");
+
+    let mut err_buf = [0 as c_char; 256];
+    let err_len = sn_autosave_last_error(eng, err_buf.as_mut_ptr(), err_buf.len());
+    assert!(
+        err_len > 0,
+        "sn_autosave_last_error must return a non-empty diagnostic message"
+    );
+
+    // 3. Subsequent retry to valid path clears failure state & error string!
+    assert!(sn_autosave_enqueue(eng, target_c.as_ptr(), false));
+    sn_autosave_flush(eng);
+    sn_autosave_get_status(
+        eng,
+        &mut saving,
+        &mut saved_rev,
+        &mut was_draft,
+        &mut failed,
+    );
+    assert!(!saving);
+    assert!(!failed, "retry to valid path must clear failed flag");
+    assert_eq!(
+        sn_autosave_last_error(eng, err_buf.as_mut_ptr(), err_buf.len()),
+        0
+    );
+
+    sn_engine_free(eng);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn ffi_copy_str_to_c_preserves_valid_utf8_on_vietnamese_truncation() {
+    let sample = "Toán học giải tích 3D — Nguyễn Văn Ánh (Đà Nẵng)";
+    let full_len = sample.len();
+    for cap in 1..=(full_len + 4) {
+        let mut buf = vec![0x7F_u8 as c_char; cap];
+        let reported = SnEngine::copy_str_to_c(sample, buf.as_mut_ptr(), cap);
+        assert_eq!(reported, full_len);
+        let cstr = unsafe { CStr::from_ptr(buf.as_ptr()) };
+        let decoded = cstr
+            .to_str()
+            .expect("truncated C string must always remain valid UTF-8");
+        assert!(
+            sample.starts_with(decoded),
+            "cap={cap}: decoded={decoded:?} is not a prefix of sample"
+        );
+        assert!(decoded.len() < cap);
+    }
+}
+
+#[test]
+fn ffi_panic_guard_converts_panic_to_last_error_without_abort() {
+    let eng = sn_engine_new();
+
+    let res: bool = ffi_guard(|| {
+        panic!("simulated internal invariant breach");
+    });
+    assert!(!res);
+
+    let mut err_buf = [0 as c_char; 256];
+    let n = sn_last_error(eng, err_buf.as_mut_ptr(), err_buf.len());
+    assert!(n > 0);
+    let msg = unsafe { CStr::from_ptr(err_buf.as_ptr()) }
+        .to_str()
+        .unwrap();
+    assert!(
+        msg.contains("simulated internal invariant breach"),
+        "expected panic message in sn_last_error, got: {msg:?}"
+    );
+
+    // Next clean FFI call clears thread-local panic slot.
+    assert_eq!(sn_doc_page_count(eng), 1);
+    assert_eq!(sn_last_error(eng, err_buf.as_mut_ptr(), err_buf.len()), 0);
+
+    sn_engine_free(eng);
+}
+
+#[test]
+fn ffi_embed_pdf_bytes_and_vietnamese_swnote_path_roundtrip() {
+    let dir = std::env::temp_dir()
+        .join(format!("swiftnote_vi_test_{}", std::process::id()))
+        .join("Thư mục Tiếng Việt");
+    let _ = std::fs::remove_dir_all(&dir);
+    let note_path = dir.join("Bài giảng Giải tích 1.swnote");
+    let note_c = std::ffi::CString::new(note_path.to_string_lossy().as_ref()).unwrap();
+
+    let fake_pdf = b"%PDF-1.4\n1 0 obj <<>> endobj\n%%EOF\n";
+    let eng = sn_engine_new();
+    let title_c = std::ffi::CString::new("Bài giảng Giải tích").unwrap();
+    sn_doc_begin_pdf_import(eng, title_c.as_ptr());
+
+    let fname_c = std::ffi::CString::new("Giải tích.pdf").unwrap();
+    let mut sha_buf = [0 as c_char; 96];
+    assert!(sn_doc_embed_pdf_bytes(
+        eng,
+        fname_c.as_ptr(),
+        fake_pdf.as_ptr(),
+        fake_pdf.len(),
+        sha_buf.as_mut_ptr(),
+        sha_buf.len()
+    ));
+    assert!(sn_doc_append_lazy_pdf_page(
+        eng,
+        0,
+        sha_buf.as_ptr(),
+        0,
+        595.28,
+        841.89
+    ));
+    assert!(sn_doc_save_swnote(eng, note_c.as_ptr()));
+    assert!(note_path.exists());
+
+    let eng2 = sn_engine_new();
+    assert!(sn_doc_load_swnote(eng2, note_c.as_ptr()));
+    let mut ptr: *const u8 = std::ptr::null();
+    let mut len: usize = 0;
+    assert!(sn_doc_get_pdf_asset_bytes(
+        eng2,
+        sha_buf.as_ptr(),
+        &mut ptr,
+        &mut len
+    ));
+    assert_eq!(len, fake_pdf.len());
+
+    sn_engine_free(eng);
+    sn_engine_free(eng2);
+    let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+}
+
+#[test]
+fn ffi_stroke_meta_one_pass_and_fast_image_size_query() {
+    let eng = sn_engine_new();
+    let start = SnInputSample {
+        canvas_x: -300.0,
+        canvas_y: 40.0,
+        pressure: 0.6,
+        tilt_x: 0.0,
+        tilt_y: 0.0,
+        timestamp_ms: 10,
+    };
+    assert_eq!(sn_ink_begin(eng, start, false), 0);
+    let samples = [
+        SnInputSample {
+            canvas_x: -260.0,
+            canvas_y: 80.0,
+            pressure: 0.7,
+            tilt_x: 0.0,
+            tilt_y: 0.0,
+            timestamp_ms: 20,
+        },
+        SnInputSample {
+            canvas_x: -220.0,
+            canvas_y: 120.0,
+            pressure: 0.8,
+            tilt_x: 0.0,
+            tilt_y: 0.0,
+            timestamp_ms: 30,
+        },
+    ];
+    assert!(sn_ink_push_samples(
+        eng,
+        samples.as_ptr(),
+        samples.len(),
+        false
+    ));
+    let committed = sn_ink_end(eng, false);
+    assert!(committed.committed);
+
+    let mut meta_seen: Vec<(u64, usize, bool)> = Vec::new();
+    extern "C" fn collect_meta(view: *const SnStrokeView, ud: *mut c_void) {
+        let v = unsafe { &*view };
+        let out = unsafe { &mut *(ud as *mut Vec<(u64, usize, bool)>) };
+        out.push((v.id, v.point_count, v.points.is_null()));
+    }
+    let q = SnRect {
+        min_x: 0.0,
+        min_y: 0.0,
+        max_x: 820.0,
+        max_y: 1060.0,
+    };
+    sn_page_for_each_stroke_meta_in_rect(
+        eng,
+        0,
+        q,
+        Some(collect_meta),
+        (&mut meta_seen as *mut Vec<(u64, usize, bool)>).cast::<c_void>(),
+    );
+    assert_eq!(meta_seen.len(), 1);
+    assert_eq!(meta_seen[0].0, committed.stroke_id);
+    assert!(meta_seen[0].1 >= 2);
+    assert!(meta_seen[0].2, "meta pass must pass null points pointer");
+
+    // Fast metadata-only image decode query
+    let rgba = [120u8; 4 * 4 * 4];
+    let img_id = sn_image_paste_rgba(eng, 0, 200.0, 200.0, 4, 4, rgba.as_ptr(), rgba.len());
+    assert!(img_id > 0);
+    let mut w = 0u32;
+    let mut h = 0u32;
+    let bytes_needed =
+        sn_page_decode_image_rgba(eng, 0, img_id, &mut w, &mut h, std::ptr::null_mut(), 0);
+    assert_eq!((w, h, bytes_needed), (4, 4, 64));
+
+    sn_engine_free(eng);
+}
+
+#[test]
+fn ffi_abi_version_and_layout_match_rust_sizes() {
+    assert_eq!(sn_abi_version(), SN_ABI_VERSION);
+    let mut layout = SnAbiLayout::default();
+    sn_abi_layout(&mut layout);
+    assert_eq!(layout, SnAbiLayout::current());
+    assert_eq!(layout.abi_version, SN_ABI_VERSION);
+    assert_eq!(layout.struct_count, 18);
+    assert!(layout.sz_rect > 0);
+    assert!(layout.sz_tool_state > 0);
+}

@@ -1,0 +1,17 @@
+[package]
+name = "swiftnote-ffi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Zero-overhead C-ABI static library bridging swiftnote-core to Swift Note S C++20 GPU frontend"
+
+[lib]
+crate-type = ["staticlib", "rlib"]
+
+[lints]
+workspace = true
+
+[dependencies]
+swiftnote-core.workspace = true
+swiftnote-render.workspace = true

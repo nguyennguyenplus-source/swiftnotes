@@ -1,6 +1,6 @@
 use std::collections::VecDeque;
 
-use crate::{CoreError, Document, PageId, Rect, Stroke};
+use crate::{CoreError, Document, ImageEntity, PageId, Rect, ShapeEntity, Stroke, TextEntity};
 
 /// Reversible document mutation applied through [`UndoStack`].
 #[derive(Debug, Clone)]
@@ -15,6 +15,46 @@ pub enum Command {
         removed: Vec<Stroke>,
         added: Vec<Stroke>,
     },
+    AddImage {
+        page_id: PageId,
+        image: ImageEntity,
+    },
+    RemoveImage {
+        page_id: PageId,
+        image: ImageEntity,
+    },
+    UpdateImage {
+        page_id: PageId,
+        before: ImageEntity,
+        after: ImageEntity,
+    },
+    UpsertShape {
+        page_id: PageId,
+        before: Option<ShapeEntity>,
+        after: ShapeEntity,
+    },
+    RemoveShape {
+        page_id: PageId,
+        shape: ShapeEntity,
+    },
+    /// Atomically replaces a `ShapeEntity` with tessellated/split strokes (Segment Eraser on Shape!).
+    /// `Ctrl+Z` restores the exact original parametric `ShapeEntity` in a single step.
+    ReplaceShapeWithStrokes {
+        page_id: PageId,
+        shape: ShapeEntity,
+        added_strokes: Vec<Stroke>,
+    },
+    UpsertText {
+        page_id: PageId,
+        before: Option<TextEntity>,
+        after: TextEntity,
+    },
+    RemoveText {
+        page_id: PageId,
+        text: TextEntity,
+    },
+    /// Atomic compound transaction (e.g. Multi-Select move, duplicate, or delete across layers).
+    Batch(Vec<Command>),
 }
 
 /// Dirty region produced by applying, undoing, or redoing a [`Command`].
@@ -129,6 +169,114 @@ fn execute_forward(doc: &mut Document, cmd: &Command) -> Result<Option<DirtyRegi
                 rect,
             }))
         }
+        Command::AddImage { page_id, image } => {
+            let page = doc.page_mut(*page_id)?;
+            let rect = page.insert_image(image.clone());
+            Ok(Some(DirtyRegion {
+                page_id: *page_id,
+                rect,
+            }))
+        }
+        Command::RemoveImage { page_id, image } => {
+            let page = doc.page_mut(*page_id)?;
+            let dirty = page.remove_image(image.id).map(|old| DirtyRegion {
+                page_id: *page_id,
+                rect: old.bounds(),
+            });
+            Ok(dirty)
+        }
+        Command::UpdateImage {
+            page_id,
+            before,
+            after,
+        } => {
+            let page = doc.page_mut(*page_id)?;
+            let r1 = before.bounds();
+            let r2 = page.insert_image(after.clone());
+            Ok(Some(DirtyRegion {
+                page_id: *page_id,
+                rect: r1.union(r2),
+            }))
+        }
+        Command::UpsertShape {
+            page_id,
+            before,
+            after,
+        } => {
+            let page = doc.page_mut(*page_id)?;
+            let r2 = page.insert_shape(after.clone());
+            let rect = match before {
+                Some(prev) => prev.bounds().union(r2),
+                None => r2,
+            };
+            Ok(Some(DirtyRegion {
+                page_id: *page_id,
+                rect,
+            }))
+        }
+        Command::RemoveShape { page_id, shape } => {
+            let page = doc.page_mut(*page_id)?;
+            let dirty = page.remove_shape(shape.id).map(|old| DirtyRegion {
+                page_id: *page_id,
+                rect: old.bounds(),
+            });
+            Ok(dirty)
+        }
+        Command::ReplaceShapeWithStrokes {
+            page_id,
+            shape,
+            added_strokes,
+        } => {
+            let page = doc.page_mut(*page_id)?;
+            let mut dirty = page.remove_shape(shape.id).map(|old| old.bounds());
+            for s in added_strokes {
+                let r = page.insert_stroke(s.clone());
+                dirty = union_opt(dirty, r);
+            }
+            Ok(dirty.map(|rect| DirtyRegion {
+                page_id: *page_id,
+                rect,
+            }))
+        }
+        Command::UpsertText {
+            page_id,
+            before,
+            after,
+        } => {
+            let page = doc.page_mut(*page_id)?;
+            let r2 = page.insert_text(after.clone());
+            let rect = match before {
+                Some(prev) => prev.bounds().union(r2),
+                None => r2,
+            };
+            Ok(Some(DirtyRegion {
+                page_id: *page_id,
+                rect,
+            }))
+        }
+        Command::RemoveText { page_id, text } => {
+            let page = doc.page_mut(*page_id)?;
+            let dirty = page.remove_text(text.id).map(|old| DirtyRegion {
+                page_id: *page_id,
+                rect: old.bounds(),
+            });
+            Ok(dirty)
+        }
+        Command::Batch(cmds) => {
+            let mut out: Option<DirtyRegion> = None;
+            for sub in cmds {
+                if let Some(d) = execute_forward(doc, sub)? {
+                    out = Some(match out {
+                        Some(prev) if prev.page_id == d.page_id => DirtyRegion {
+                            page_id: prev.page_id,
+                            rect: prev.rect.union(d.rect),
+                        },
+                        _ => d,
+                    });
+                }
+            }
+            Ok(out)
+        }
     }
 }
 
@@ -162,6 +310,123 @@ fn execute_backward(doc: &mut Document, cmd: &Command) -> Result<Option<DirtyReg
                 page_id: *page_id,
                 rect,
             }))
+        }
+        Command::AddImage { page_id, image } => {
+            let page = doc.page_mut(*page_id)?;
+            let dirty = page.remove_image(image.id).map(|old| DirtyRegion {
+                page_id: *page_id,
+                rect: old.bounds(),
+            });
+            Ok(dirty)
+        }
+        Command::RemoveImage { page_id, image } => {
+            let page = doc.page_mut(*page_id)?;
+            let rect = page.insert_image(image.clone());
+            Ok(Some(DirtyRegion {
+                page_id: *page_id,
+                rect,
+            }))
+        }
+        Command::UpdateImage {
+            page_id,
+            before,
+            after,
+        } => {
+            let page = doc.page_mut(*page_id)?;
+            let r1 = after.bounds();
+            let r2 = page.insert_image(before.clone());
+            Ok(Some(DirtyRegion {
+                page_id: *page_id,
+                rect: r1.union(r2),
+            }))
+        }
+        Command::UpsertShape {
+            page_id,
+            before,
+            after,
+        } => {
+            let page = doc.page_mut(*page_id)?;
+            let r1 = after.bounds();
+            let rect = match before {
+                Some(prev) => r1.union(page.insert_shape(prev.clone())),
+                None => {
+                    page.remove_shape(after.id);
+                    r1
+                }
+            };
+            Ok(Some(DirtyRegion {
+                page_id: *page_id,
+                rect,
+            }))
+        }
+        Command::RemoveShape { page_id, shape } => {
+            let page = doc.page_mut(*page_id)?;
+            let rect = page.insert_shape(shape.clone());
+            Ok(Some(DirtyRegion {
+                page_id: *page_id,
+                rect,
+            }))
+        }
+        Command::ReplaceShapeWithStrokes {
+            page_id,
+            shape,
+            added_strokes,
+        } => {
+            let page = doc.page_mut(*page_id)?;
+            let mut dirty = None;
+            for s in added_strokes {
+                if let Some(old) = page.remove_stroke(s.id) {
+                    dirty = union_opt(dirty, old.bounds);
+                }
+            }
+            let r = page.insert_shape(shape.clone());
+            dirty = union_opt(dirty, r);
+            Ok(dirty.map(|rect| DirtyRegion {
+                page_id: *page_id,
+                rect,
+            }))
+        }
+        Command::UpsertText {
+            page_id,
+            before,
+            after,
+        } => {
+            let page = doc.page_mut(*page_id)?;
+            let r1 = after.bounds();
+            let rect = match before {
+                Some(prev) => r1.union(page.insert_text(prev.clone())),
+                None => {
+                    page.remove_text(after.id);
+                    r1
+                }
+            };
+            Ok(Some(DirtyRegion {
+                page_id: *page_id,
+                rect,
+            }))
+        }
+        Command::RemoveText { page_id, text } => {
+            let page = doc.page_mut(*page_id)?;
+            let rect = page.insert_text(text.clone());
+            Ok(Some(DirtyRegion {
+                page_id: *page_id,
+                rect,
+            }))
+        }
+        Command::Batch(cmds) => {
+            let mut out: Option<DirtyRegion> = None;
+            for sub in cmds.iter().rev() {
+                if let Some(d) = execute_backward(doc, sub)? {
+                    out = Some(match out {
+                        Some(prev) if prev.page_id == d.page_id => DirtyRegion {
+                            page_id: prev.page_id,
+                            rect: prev.rect.union(d.rect),
+                        },
+                        _ => d,
+                    });
+                }
+            }
+            Ok(out)
         }
     }
 }
@@ -311,5 +576,53 @@ mod tests {
             .map(|s| s.id)
             .collect();
         assert_eq!(ids, vec![id1, id2]);
+    }
+
+    #[test]
+    fn undo_restores_parametric_shape_after_segment_erase() {
+        let mut doc = Document::new("ShapeErase");
+        let page_id = doc.pages()[0].id;
+        let mut history = UndoStack::default();
+
+        let sh_id = doc.page_mut(page_id).unwrap().alloc_shape_id();
+        let cube =
+            crate::ShapeEntity::new(sh_id, crate::ShapeKind::Cube3D, 100.0, 100.0, 120.0, 120.0);
+        history
+            .apply(
+                &mut doc,
+                Command::UpsertShape {
+                    page_id,
+                    before: None,
+                    after: cube.clone(),
+                },
+            )
+            .unwrap();
+        assert_eq!(doc.page(page_id).unwrap().shapes().len(), 1);
+
+        let mut next_s = 1u64;
+        let strokes = cube.to_outline_strokes(|| {
+            let id = crate::StrokeId(next_s);
+            next_s += 1;
+            id
+        });
+        assert_eq!(strokes.len(), 12);
+
+        history
+            .apply(
+                &mut doc,
+                Command::ReplaceShapeWithStrokes {
+                    page_id,
+                    shape: cube.clone(),
+                    added_strokes: strokes,
+                },
+            )
+            .unwrap();
+        assert_eq!(doc.page(page_id).unwrap().shapes().len(), 0);
+        assert_eq!(doc.page(page_id).unwrap().stroke_count(), 12);
+
+        history.undo(&mut doc).unwrap();
+        assert_eq!(doc.page(page_id).unwrap().shapes().len(), 1);
+        assert_eq!(doc.page(page_id).unwrap().stroke_count(), 0);
+        assert_eq!(doc.page(page_id).unwrap().get_shape(sh_id), Some(&cube));
     }
 }

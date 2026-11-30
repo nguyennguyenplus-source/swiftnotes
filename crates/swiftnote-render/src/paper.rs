@@ -151,6 +151,43 @@ pub fn draw_paper(
                 );
             }
         }
+        PaperTemplate::Cornell { spacing_px } => {
+            let step = spacing_px.max(10.0);
+            let header_y = page.size.height * 0.12;
+            let summary_y = page.size.height * 0.84;
+            let cue_x = page.size.width * 0.28;
+
+            // Ruled lines inside the main notes zone
+            let mut pb = PathBuilder::new();
+            let mut y = (header_y + step).max(((clip_min_y / step).floor()) * step);
+            while y < summary_y && y <= clip_max_y {
+                if y >= header_y && y >= clip_min_y {
+                    pb.move_to(clip_min_x.max(cue_x) as f32, y as f32);
+                    pb.line_to(clip_max_x as f32, y as f32);
+                }
+                y += step;
+            }
+            if let Some(path) = pb.finish() {
+                pixmap.stroke_path(&path, &line_paint, &thin_stroke, transform, None);
+            }
+
+            // Accent Cornell dividers (header, summary, left cue column)
+            let mut mpb = PathBuilder::new();
+            mpb.move_to(0.0, header_y as f32);
+            mpb.line_to(page.size.width as f32, header_y as f32);
+            mpb.move_to(0.0, summary_y as f32);
+            mpb.line_to(page.size.width as f32, summary_y as f32);
+            mpb.move_to(cue_x as f32, header_y as f32);
+            mpb.line_to(cue_x as f32, summary_y as f32);
+            if let Some(path) = mpb.finish() {
+                let mut mp = Paint {
+                    anti_alias: true,
+                    ..Paint::default()
+                };
+                mp.set_color(margin_color);
+                pixmap.stroke_path(&path, &mp, &thin_stroke, transform, None);
+            }
+        }
     }
 
     if page.show_border_lines {

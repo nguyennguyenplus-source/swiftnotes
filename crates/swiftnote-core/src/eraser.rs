@@ -1,4 +1,4 @@
-use crate::{Page, PagePoint, Stroke, StrokeId, StrokePoint};
+use crate::{BrushKind, Page, PagePoint, Stroke, StrokeId, StrokePoint};
 
 /// Result of a segment-erase step: removed original strokes and newly created split sub-strokes.
 #[derive(Debug, Clone, Default)]
@@ -106,9 +106,25 @@ pub fn find_strokes_to_erase(
     e1: PagePoint,
     radius: f64,
 ) -> Vec<StrokeId> {
+    find_strokes_to_erase_filtered(page, e0, e1, radius, false)
+}
+
+/// Finds whole strokes on `page` intersecting `(e0, e1, radius)`, optionally restricting
+/// to `BrushKind::Pencil` strokes when `pencil_only` is true.
+#[must_use]
+pub fn find_strokes_to_erase_filtered(
+    page: &Page,
+    e0: PagePoint,
+    e1: PagePoint,
+    radius: f64,
+    pencil_only: bool,
+) -> Vec<StrokeId> {
     let mut hits = Vec::new();
     for id in page.index.query_segment(e0, e1, radius) {
         if let Some(stroke) = page.get_stroke(id) {
+            if pencil_only && stroke.style.kind != BrushKind::Pencil {
+                continue;
+            }
             if stroke_hits_capsule(stroke, e0, e1, radius) {
                 hits.push(id);
             }
@@ -300,11 +316,26 @@ pub fn compute_segment_erase(
     radius: f64,
     alloc_id: &mut impl FnMut() -> StrokeId,
 ) -> EraseDelta {
+    compute_segment_erase_filtered(page, e0, e1, radius, false, alloc_id)
+}
+
+/// Computes the segment-erase delta, optionally restricting to `BrushKind::Pencil` strokes.
+pub fn compute_segment_erase_filtered(
+    page: &Page,
+    e0: PagePoint,
+    e1: PagePoint,
+    radius: f64,
+    pencil_only: bool,
+    alloc_id: &mut impl FnMut() -> StrokeId,
+) -> EraseDelta {
     let mut delta = EraseDelta::default();
     let candidate_ids: Vec<StrokeId> = page.index.query_segment(e0, e1, radius).collect();
 
     for id in candidate_ids {
         if let Some(stroke) = page.get_stroke(id) {
+            if pencil_only && stroke.style.kind != BrushKind::Pencil {
+                continue;
+            }
             if let Some(pieces) = split_stroke_by_capsule(stroke, e0, e1, radius, alloc_id) {
                 delta.removed.push(stroke.clone());
                 delta.added.extend(pieces);
@@ -413,5 +444,56 @@ mod tests {
             },
         );
         assert!(res.is_none());
+    }
+
+    #[test]
+    fn pencil_only_eraser_ignores_pen_and_erases_only_pencil() {
+        let mut page = crate::Page::new(crate::PageId(1), crate::PageSize::LETTER_PORTRAIT);
+        let pen_id = page.alloc_stroke_id();
+        let pencil_id = page.alloc_stroke_id();
+        let pen = Stroke::new(
+            pen_id,
+            BrushStyle::new(BrushKind::Pen, Color::BLACK, 3.0, 0.5),
+            vec![
+                StrokePoint::simple(0.0, 50.0, 0.5),
+                StrokePoint::simple(100.0, 50.0, 0.5),
+            ],
+        )
+        .unwrap();
+        let pencil = Stroke::new(
+            pencil_id,
+            BrushStyle::new(BrushKind::Pencil, Color::PENCIL_GRAPHITE, 3.0, 0.5),
+            vec![
+                StrokePoint::simple(0.0, 50.0, 0.5),
+                StrokePoint::simple(100.0, 50.0, 0.5),
+            ],
+        )
+        .unwrap();
+        page.insert_stroke(pen);
+        page.insert_stroke(pencil);
+
+        let hits = find_strokes_to_erase_filtered(
+            &page,
+            PagePoint::new(50.0, 40.0),
+            PagePoint::new(50.0, 60.0),
+            10.0,
+            true,
+        );
+        assert_eq!(hits, vec![pencil_id]);
+
+        let mut next = 100u64;
+        let delta = compute_segment_erase_filtered(
+            &page,
+            PagePoint::new(50.0, 40.0),
+            PagePoint::new(50.0, 60.0),
+            10.0,
+            true,
+            &mut || {
+                next += 1;
+                StrokeId(next)
+            },
+        );
+        assert_eq!(delta.removed.len(), 1);
+        assert_eq!(delta.removed[0].id, pencil_id);
     }
 }

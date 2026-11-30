@@ -1,0 +1,1446 @@
+#include "swiftnote/app.hpp"
+#include "swiftnote/i18n.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+
+namespace swiftnote {
+
+namespace {
+
+enum ActionId : int {
+    kActLogo = 1,
+    kActFileMenu = 2,
+    kActPenConfig = 3,
+    kActAddPenSlot = 4,
+    kActEraser = 5,
+    kActLasso = 6,
+    kActInkMode = 7,
+    kActRuler = 8,
+    kActLaser = 9,
+    kActUndo = 10,
+    kActRedo = 11,
+    kActPaper = 12,
+    kActBlackboard = 13,
+    kActPageCounter = 14,
+    kActAddPage = 15,
+    kActSidebar = 16,
+    kActSettings = 17,
+    kActSelect = 18,
+    kActShapes = 19,
+    kActText = 20,
+    kActPenSlotBase = 100, // 100..109
+};
+
+enum PopHitKind : int {
+    kHitFileNew = 1,
+    kHitFileOpen,
+    kHitFileSaveSwnote,
+    kHitFileSaveClean,
+    kHitFileSaveAsClean,
+    kHitFileExportBlackboard,
+    kHitFileSaveXopp,
+    kHitFileExportPdfClean,
+    kHitFileExportPdfBlackboard,
+    kHitFilePaste,
+    kHitFileFocus,
+    kHitFileClearPage,
+    kHitRecentOpen,
+    kHitBrushKind,
+    kHitStrokePattern,
+    kHitWidthPreset,
+    kHitColorPreset,
+    kHitColorCustomToggle,
+    kHitRemovePenSlot,
+    kHitInkMode,
+    kHitEraserMode,
+    kHitBackToPenToggle,
+    kHitEraserPencilOnlyToggle,
+    kHitSelectModeSquare,
+    kHitSelectModeLasso,
+    kHitSelectMultiToggle,
+    kHitInsertText,
+    kHitShapeKind,
+    kHitPaperTemplate,
+    kHitPaperApplyAllToggle,
+    kHitPageJump,
+    kHitPageAdd,
+};
+
+constexpr SnColor kQuickPalette[12] = {
+    {0x18, 0x18, 0x1B, 255}, // Charcoal Ink
+    {0x00, 0x7A, 0xFF, 255}, // Apple Blue
+    {0x12, 0x56, 0x87, 255}, // Deep Ocean
+    {0xE5, 0x39, 0x35, 255}, // Crimson Red
+    {0xAF, 0x52, 0xDE, 255}, // Apple Purple
+    {0x2E, 0x7D, 0x32, 255}, // Forest Green
+    {0xFF, 0x95, 0x00, 255}, // Warm Orange
+    {0x32, 0xAD, 0xE6, 255}, // Sky Cyan
+    {0xFF, 0xE6, 0x38, 140}, // Yellow HL
+    {0x5A, 0xC8, 0xFA, 140}, // Cyan HL
+    {0xFF, 0x69, 0xB4, 140}, // Pink HL
+    {0xF5, 0xF7, 0xFA, 255}, // Chalk White
+};
+
+inline float clamp_f(float v, float lo, float hi) noexcept {
+    return v < lo ? lo : (v > hi ? hi : v);
+}
+
+inline bool is_highlighter_kind(uint32_t kind) noexcept {
+    return kind == SN_BRUSH_HIGHLIGHTER_ROUND || kind == SN_BRUSH_HIGHLIGHTER_SQUARE;
+}
+
+// Ergonomic non-linear thickness scale:
+// - Normal writing brushes (Pen/Pencil/Calligraphy): 0.40 .. 14.00 px with gamma 2.15
+//   so the everyday handwriting range (0.80 - 1.20 px) spans a wide, fine-grained zone
+//   while bold headings up to 14.0 px remain easily accessible!
+// - Highlighters: 6.0 .. 36.0 px with gamma 1.45.
+inline float width_to_slider_t(float width, uint32_t kind) noexcept {
+    if (is_highlighter_kind(kind)) {
+        const float u = clamp_f((width - 6.0f) / 30.0f, 0.0f, 1.0f);
+        return std::pow(u, 1.0f / 1.45f);
+    }
+    const float u = clamp_f((width - 0.4f) / 13.6f, 0.0f, 1.0f);
+    return std::pow(u, 1.0f / 2.15f);
+}
+
+inline float slider_t_to_width(float t, uint32_t kind) noexcept {
+    const float tc = clamp_f(t, 0.0f, 1.0f);
+    if (is_highlighter_kind(kind)) {
+        const float raw = 6.0f + 30.0f * std::pow(tc, 1.45f);
+        return std::round(raw * 2.0f) * 0.5f; // 0.5 px steps
+    }
+    const float raw = 0.4f + 13.6f * std::pow(tc, 2.15f);
+    return (raw < 2.0f) ? (std::round(raw * 20.0f) * 0.05f) : (std::round(raw * 10.0f) * 0.1f);
+}
+
+inline RectF shrink_rect(RectF r, float scale) noexcept {
+    if (std::abs(scale - 1.0f) < 0.001f) return r;
+    const float nw = r.w * scale;
+    const float nh = r.h * scale;
+    return {r.x + (r.w - nw) * 0.5f, r.y + (r.h - nh) * 0.5f, nw, nh};
+}
+
+inline void rgb_to_hsv(SnColor c, float& h, float& s, float& v, float& a) noexcept {
+    const float r = c.r / 255.0f;
+    const float g = c.g / 255.0f;
+    const float b = c.b / 255.0f;
+    a = c.a / 255.0f;
+    const float mx = std::max({r, g, b});
+    const float mn = std::min({r, g, b});
+    const float d = mx - mn;
+    v = mx;
+    s = (mx > 1e-5f) ? (d / mx) : 0.0f;
+    if (d < 1e-5f) {
+        h = 0.0f;
+    } else if (mx == r) {
+        h = 60.0f * std::fmod((g - b) / d, 6.0f);
+    } else if (mx == g) {
+        h = 60.0f * ((b - r) / d + 2.0f);
+    } else {
+        h = 60.0f * ((r - g) / d + 4.0f);
+    }
+    if (h < 0.0f) h += 360.0f;
+}
+
+inline SnColor hsv_to_sn(float h_deg, float s, float v, float a) noexcept {
+    const float h = std::fmod(h_deg < 0.0f ? (h_deg + 360.0f) : h_deg, 360.0f);
+    const float c = v * s;
+    const float x = c * (1.0f - std::abs(std::fmod(h / 60.0f, 2.0f) - 1.0f));
+    const float m = v - c;
+    float r = 0.0f, g = 0.0f, b = 0.0f;
+    if (h < 60.0f)       { r = c; g = x; b = 0; }
+    else if (h < 120.0f) { r = x; g = c; b = 0; }
+    else if (h < 180.0f) { r = 0; g = c; b = x; }
+    else if (h < 240.0f) { r = 0; g = x; b = c; }
+    else if (h < 300.0f) { r = x; g = 0; b = c; }
+    else                 { r = c; g = 0; b = x; }
+    return {
+        static_cast<uint8_t>(std::round(clamp_f(r + m, 0.0f, 1.0f) * 255.0f)),
+        static_cast<uint8_t>(std::round(clamp_f(g + m, 0.0f, 1.0f) * 255.0f)),
+        static_cast<uint8_t>(std::round(clamp_f(b + m, 0.0f, 1.0f) * 255.0f)),
+        static_cast<uint8_t>(std::round(clamp_f(a, 0.0f, 1.0f) * 255.0f)),
+    };
+}
+
+std::string basename_of(const std::string& p) {
+    const size_t pos = p.find_last_of("\\/");
+    return (pos == std::string::npos) ? p : p.substr(pos + 1);
+}
+
+// Truncates UTF-8 text cleanly on codepoint boundaries (never splits Vietnamese diacritics!)
+std::string truncate_utf8(const std::string& s, size_t max_chars) {
+    size_t chars = 0;
+    size_t i = 0;
+    while (i < s.size()) {
+        const unsigned char c = static_cast<unsigned char>(s[i]);
+        size_t clen = 1;
+        if ((c & 0xE0u) == 0xC0u) clen = 2;
+        else if ((c & 0xF0u) == 0xE0u) clen = 3;
+        else if ((c & 0xF8u) == 0xF0u) clen = 4;
+        if (i + clen > s.size()) break;
+        if (chars >= max_chars) {
+            return s.substr(0, i) + "...";
+        }
+        i += clen;
+        ++chars;
+    }
+    return s;
+}
+
+} // namespace
+
+void SwiftNoteApp::sync_hsv_from_active_slot() {
+    if (!engine_) return;
+    SnToolState ts{};
+    sn_tool_get_state(engine_, &ts);
+    SnBrushStyle st{};
+    if (sn_tool_get_pen_slot(engine_, ts.active_pen_slot, &st)) {
+        rgb_to_hsv(st.color, hsv_h_, hsv_s_, hsv_v_, hsv_a_);
+    }
+}
+
+void SwiftNoteApp::apply_hsv_to_active_slot() {
+    if (!engine_) return;
+    SnToolState ts{};
+    sn_tool_get_state(engine_, &ts);
+    SnBrushStyle st{};
+    if (sn_tool_get_pen_slot(engine_, ts.active_pen_slot, &st)) {
+        st.color = hsv_to_sn(hsv_h_, hsv_s_, hsv_v_, hsv_a_);
+        sn_tool_set_pen_slot(engine_, ts.active_pen_slot, st);
+    }
+}
+
+void SwiftNoteApp::layout_toolbar() {
+    toolbar_items_.clear();
+    if (!engine_) return;
+
+    const bool floating = is_floating_pill();
+    const float bar_y = floating ? kFloatingPillTop : 0.0f;
+    const float bar_h = floating ? kFloatingPillHeight : kPureTopBarHeight;
+    const float btn_h = 30.0f;
+    const float by = bar_y + (bar_h - btn_h) * 0.5f;
+    const float side_pad = floating ? 14.0f : 10.0f;
+    const float pill_in = 5.0f;
+
+    SnToolState ts{};
+    sn_tool_get_state(engine_, &ts);
+    const uint32_t slot_count = std::clamp<uint32_t>(ts.pen_slot_count, 1u, SN_MAX_PEN_SLOTS);
+    const bool show_add_slot = (slot_count < SN_MAX_PEN_SLOTS);
+
+    // ---- 1. LEFT CLUSTER: Squircle Brand Logo S + Document Title v ----
+    const float lx0 = side_pad;
+    float x = lx0 + pill_in;
+    toolbar_items_.push_back({{x, by, 30.0f, btn_h}, kActLogo});
+    x += 34.0f;
+    const float title_w = 104.0f;
+    toolbar_items_.push_back({{x, by, title_w, btn_h}, kActFileMenu});
+    x += title_w + pill_in;
+    pill_left_rect_ = {lx0, bar_y, x - lx0, bar_h};
+
+    // ---- 3. RIGHT CLUSTER (measure width first to anchor cleanly right) ----
+    // Undo(30) Redo(30) | Paper(30) Blackboard(30) | Counter(54)+AddPage(28) | Sidebar(30) Settings(30)
+    const float right_inner_w = 30 + 2 + 30 + 11 + 30 + 2 + 30 + 11 + 54 + 2 + 28 + 11 + 30 + 2 + 30;
+    const float right_pill_w = right_inner_w + pill_in * 2.0f;
+    const float rx0 = viewport_w_ - side_pad - right_pill_w;
+    pill_right_rect_ = {rx0, bar_y, right_pill_w, bar_h};
+
+    float rx = rx0 + pill_in;
+    auto push_r = [&](float w, int id, float gap = 2.0f) {
+        toolbar_items_.push_back({{rx, by, w, btn_h}, id});
+        rx += w + gap;
+    };
+    push_r(30.0f, kActUndo);
+    push_r(30.0f, kActRedo, 11.0f);
+    push_r(30.0f, kActPaper);
+    push_r(30.0f, kActBlackboard, 11.0f);
+    push_r(54.0f, kActPageCounter);
+    push_r(28.0f, kActAddPage, 11.0f);
+    push_r(30.0f, kActSidebar);
+    push_r(30.0f, kActSettings, 0.0f);
+
+    // ---- 2. CENTER CLUSTER: Pen Nib + 1..10 Quick Pen Dots (+) | Select/Lasso, Eraser, Shape/Text, Ruler, Laser ----
+    const float slots_w = static_cast<float>(slot_count) * 24.0f + (show_add_slot ? 24.0f : 0.0f);
+    const float tools_w = 5.0f * 28.0f + 4.0f * 2.0f; // 148
+    const float center_inner_w = 32.0f + 4.0f + slots_w + 13.0f + tools_w;
+    const float center_pill_w = center_inner_w + pill_in * 2.0f;
+
+    // Center nicely between left & right clusters (or exact screen center if room!)
+    const float ideal_cx = (viewport_w_ - center_pill_w) * 0.5f;
+    const float min_cx = pill_left_rect_.right() + 10.0f;
+    const float max_cx = std::max(min_cx, pill_right_rect_.x - center_pill_w - 10.0f);
+    const float cx0 = clamp_f(ideal_cx, min_cx, max_cx);
+    pill_center_rect_ = {cx0, bar_y, center_pill_w, bar_h};
+
+    float cx = cx0 + pill_in;
+    toolbar_items_.push_back({{cx, by, 32.0f, btn_h}, kActPenConfig});
+    cx += 36.0f;
+    for (uint32_t s = 0; s < slot_count; ++s) {
+        toolbar_items_.push_back({{cx, by, 24.0f, btn_h}, kActPenSlotBase + static_cast<int>(s)});
+        cx += 24.0f;
+    }
+    if (show_add_slot) {
+        toolbar_items_.push_back({{cx, by, 24.0f, btn_h}, kActAddPenSlot});
+        cx += 24.0f;
+    }
+    cx += 13.0f; // 1px hairline separator breathing room
+    const int tool_ids[5] = {kActSelect, kActEraser, kActShapes, kActRuler, kActLaser};
+    for (int i = 0; i < 5; ++i) {
+        toolbar_items_.push_back({{cx, by, 28.0f, btn_h}, tool_ids[i]});
+        cx += 30.0f;
+    }
+}
+
+void SwiftNoteApp::render_toolbar(IGpuRenderer& r) {
+    const bool bb = is_blackboard();
+    const bool dark_ui = effective_dark_ui();
+    const UiTheme thm = make_ui_theme(dark_ui);
+    const bool floating = is_floating_pill();
+
+    SnToolState ts{};
+    sn_tool_get_state(engine_, &ts);
+
+    // 1. Opaque Solid Chrome Container (Floating 3 Pills OR Pure Top Bar)
+    if (floating) {
+        const RectF pills[3] = {pill_left_rect_, pill_center_rect_, pill_right_rect_};
+        for (const auto& pr : pills) {
+            r.draw_elevation_shadow(pr, kFloatingPillRadius, 1, dark_ui);
+            r.fill_rounded_rect(pr, kFloatingPillRadius, thm.bar_bg);
+            r.stroke_rounded_rect(pr, kFloatingPillRadius, thm.bar_border, 1.0f);
+        }
+    } else {
+        r.fill_rect({0.0f, 0.0f, viewport_w_, kPureTopBarHeight}, thm.bar_bg);
+        r.draw_line(0.0f, kPureTopBarHeight - 0.5f, viewport_w_, kPureTopBarHeight - 0.5f, thm.bar_border, 1.0f, false);
+    }
+
+    // Subtle 1px hairline internal dividers inside Center & Right clusters
+    const float div_y0 = (floating ? kFloatingPillTop : 0.0f) + 10.0f;
+    const float div_y1 = (floating ? (kFloatingPillTop + kFloatingPillHeight) : kPureTopBarHeight) - 10.0f;
+    auto draw_sep = [&](float x) {
+        r.draw_line(x, div_y0, x, div_y1, thm.divider, 1.0f, false);
+    };
+    for (const auto& item : toolbar_items_) {
+        if (item.action_id == kActSelect)     draw_sep(item.rect.x - 6.5f);
+        if (item.action_id == kActPaper)      draw_sep(item.rect.x - 5.5f);
+        if (item.action_id == kActPageCounter)draw_sep(item.rect.x - 5.5f);
+        if (item.action_id == kActSidebar)    draw_sep(item.rect.x - 5.5f);
+    }
+
+    // 2. Render all 3 clusters' items with Fluent System Icons (Regular ↔ Filled) & tactile press scale
+    for (const auto& item : toolbar_items_) {
+        const bool hovered = (hovered_action_ == item.action_id);
+        const float sc = (pressed_action_ == item.action_id) ? press_scale_ : 1.0f;
+        const RectF rc = shrink_rect(item.rect, sc);
+        const float cx = rc.x + rc.w * 0.5f;
+        const float cy = rc.y + rc.h * 0.5f;
+        const RectF ico{cx - 8.5f, cy - 8.5f, 17.0f, 17.0f};
+
+        if (item.action_id >= kActPenSlotBase && item.action_id < kActPenSlotBase + static_cast<int>(SN_MAX_PEN_SLOTS)) {
+            const uint32_t slot = static_cast<uint32_t>(item.action_id - kActPenSlotBase);
+            SnBrushStyle st{};
+            if (sn_tool_get_pen_slot(engine_, slot, &st)) {
+                const bool active = (ts.active_tool == SN_TOOL_PEN && ts.active_pen_slot == slot);
+                if (hovered) r.fill_circle(cx, cy, 11.0f, thm.hover_bg);
+                if (active) r.stroke_circle(cx, cy, 10.0f, thm.accent, 2.0f);
+
+                const float dot_r = clamp_f(2.4f + std::sqrt(std::max(0.2f, st.width)) * 1.15f, 3.2f, 6.4f);
+                const SnColor shown = bb ? sn_color_blackboard_map(st.color) : st.color;
+                ColorF dc = ColorF::from_sn(shown);
+                dc.a = std::max(0.45f, dc.a);
+                r.fill_circle(cx, cy, dot_r, dc);
+                if ((!dark_ui && shown.r > 215 && shown.g > 215 && shown.b > 215) ||
+                    (dark_ui && shown.r < 55 && shown.g < 55 && shown.b < 55)) {
+                    r.stroke_circle(cx, cy, dot_r, thm.text_secondary, 0.9f);
+                }
+                if (st.pattern != SN_PATTERN_SOLID) {
+                    r.fill_circle(cx, cy + 10.0f, 1.4f, thm.accent);
+                }
+            }
+            continue;
+        }
+
+        const float pill_r = floating ? 14.0f : 7.0f;
+
+        switch (item.action_id) {
+        case kActLogo: {
+            // Official Swift Note S squircle brand mark (swiftnote-ink_logo.svg on GPU!)
+            const RectF sq{cx - 13.0f, cy - 13.0f, 26.0f, 26.0f};
+            r.fill_rounded_rect(sq, 8.0f, (open_flyout_ == FlyoutKind::RecentNotes) ? thm.accent : thm.logo_bg);
+            r.draw_brand_logo({sq.x + 4.0f, sq.y + 4.0f, 18.0f, 18.0f},
+                (open_flyout_ == FlyoutKind::RecentNotes) ? ColorF{1, 1, 1, 1} : thm.logo_fg);
+            break;
+        }
+        case kActFileMenu: {
+            if (hovered || open_flyout_ == FlyoutKind::MainMenu) {
+                r.fill_rounded_rect(rc, pill_r, thm.hover_bg);
+            }
+            char tbuf[128]{};
+            sn_doc_get_title(engine_, tbuf, sizeof(tbuf));
+            std::string title = truncate_utf8(tbuf[0] ? tbuf : "grid", 11);
+            r.draw_text(title, {rc.x + 6.0f, rc.y, rc.w - 22.0f, rc.h}, 12.6f, thm.text_primary, true, 0);
+            if (ts.dirty) {
+                r.fill_circle(rc.right() - 21.0f, rc.y + 8.0f, 2.6f, thm.accent);
+            }
+            r.draw_icon(ToolbarIcon::ChevronDown, {rc.right() - 18.0f, cy - 6.5f, 13.0f, 13.0f}, thm.text_secondary, false);
+            break;
+        }
+        case kActPenConfig: {
+            const bool active = (ts.active_tool == SN_TOOL_PEN);
+            if (active) {
+                r.fill_circle(cx, cy, 14.0f, thm.accent);
+                r.draw_icon(ToolbarIcon::PenNib, ico, {1, 1, 1, 1}, true);
+            } else {
+                if (hovered) r.fill_circle(cx, cy, 14.0f, thm.hover_bg);
+                r.draw_icon(ToolbarIcon::PenNib, ico, thm.text_primary, false);
+            }
+            break;
+        }
+        case kActAddPenSlot:
+            if (hovered) r.fill_circle(cx, cy, 10.5f, thm.hover_bg);
+            r.draw_icon(ToolbarIcon::Plus, {cx - 6.5f, cy - 6.5f, 13.0f, 13.0f}, thm.text_secondary, false);
+            break;
+        case kActSelect: {
+            const bool active = (ts.active_tool == SN_TOOL_SELECT || ts.active_tool == SN_TOOL_LASSO || open_flyout_ == FlyoutKind::SelectMode);
+            const ToolbarIcon sico = (ts.active_tool == SN_TOOL_LASSO || select_mode_is_lasso_) ? ToolbarIcon::Lasso : ToolbarIcon::Select;
+            if (active) {
+                r.fill_rounded_rect(rc, pill_r, thm.active_tint);
+                r.draw_icon(sico, ico, thm.accent, true);
+            } else {
+                if (hovered) r.fill_rounded_rect(rc, pill_r, thm.hover_bg);
+                r.draw_icon(sico, ico, thm.text_primary, false);
+            }
+            break;
+        }
+        case kActShapes: {
+            const bool active = (ts.active_tool == SN_TOOL_SHAPE || ts.active_tool == SN_TOOL_TEXT || open_flyout_ == FlyoutKind::ShapePicker);
+            const ToolbarIcon sico = (ts.active_tool == SN_TOOL_TEXT) ? ToolbarIcon::Text : ToolbarIcon::Shapes;
+            if (active) {
+                r.fill_rounded_rect(rc, pill_r, thm.active_tint);
+                r.draw_icon(sico, ico, thm.accent, true);
+            } else {
+                if (hovered) r.fill_rounded_rect(rc, pill_r, thm.hover_bg);
+                r.draw_icon(sico, ico, thm.text_primary, false);
+            }
+            break;
+        }
+        case kActText: {
+            const bool active = (ts.active_tool == SN_TOOL_TEXT);
+            if (active) {
+                r.fill_rounded_rect(rc, pill_r, thm.active_tint);
+                r.draw_icon(ToolbarIcon::Text, ico, thm.accent, true);
+            } else {
+                if (hovered) r.fill_rounded_rect(rc, pill_r, thm.hover_bg);
+                r.draw_icon(ToolbarIcon::Text, ico, thm.text_primary, false);
+            }
+            break;
+        }
+        case kActEraser: {
+            const bool active = (ts.active_tool == SN_TOOL_ERASER);
+            if (active) {
+                r.fill_rounded_rect(rc, pill_r, thm.active_tint);
+                r.draw_icon(ToolbarIcon::Eraser, ico, thm.accent, true);
+            } else {
+                if (hovered) r.fill_rounded_rect(rc, pill_r, thm.hover_bg);
+                r.draw_icon(ToolbarIcon::Eraser, ico, thm.text_primary, false);
+            }
+            break;
+        }
+        case kActLasso: {
+            const bool active = (ts.active_tool == SN_TOOL_LASSO);
+            if (active) {
+                r.fill_rounded_rect(rc, pill_r, thm.active_tint);
+                r.draw_icon(ToolbarIcon::Lasso, ico, thm.accent, true);
+            } else {
+                if (hovered) r.fill_rounded_rect(rc, pill_r, thm.hover_bg);
+                r.draw_icon(ToolbarIcon::Lasso, ico, thm.text_primary, false);
+            }
+            break;
+        }
+        case kActInkMode: {
+            const bool active = (ts.active_tool == SN_TOOL_PEN && ts.ink_mode != SN_INK_MODE_FREEHAND) || open_flyout_ == FlyoutKind::InkMode;
+            ToolbarIcon mico = ToolbarIcon::InkModeShape;
+            if (ts.ink_mode == SN_INK_MODE_STRAIGHT_LINE) mico = ToolbarIcon::InkModeLine;
+            else if (ts.ink_mode == SN_INK_MODE_FREEHAND) mico = ToolbarIcon::InkModeShape;
+            if (active) {
+                r.fill_rounded_rect(rc, pill_r, thm.active_tint);
+                r.draw_icon(mico, ico, thm.accent, true);
+            } else {
+                if (hovered) r.fill_rounded_rect(rc, pill_r, thm.hover_bg);
+                r.draw_icon(mico, ico, thm.text_primary, false);
+            }
+            break;
+        }
+        case kActRuler:
+            if (ruler_.visible) {
+                r.fill_rounded_rect(rc, pill_r, thm.active_tint);
+                r.draw_icon(ToolbarIcon::Ruler, ico, thm.accent, true);
+            } else {
+                if (hovered) r.fill_rounded_rect(rc, pill_r, thm.hover_bg);
+                r.draw_icon(ToolbarIcon::Ruler, ico, thm.text_primary, false);
+            }
+            break;
+        case kActLaser: {
+            const bool active = (ts.active_tool == SN_TOOL_LASER);
+            if (active) {
+                r.fill_rounded_rect(rc, pill_r, {thm.danger.r, thm.danger.g, thm.danger.b, 0.18f});
+                r.draw_icon(ToolbarIcon::LaserEye, ico, thm.danger, true);
+            } else {
+                if (hovered) r.fill_rounded_rect(rc, pill_r, thm.hover_bg);
+                r.draw_icon(ToolbarIcon::LaserEye, ico, thm.text_primary, false);
+            }
+            break;
+        }
+        case kActUndo:
+            if (hovered && ts.can_undo) r.fill_rounded_rect(rc, pill_r, thm.hover_bg);
+            r.draw_icon(ToolbarIcon::Undo, ico, ts.can_undo ? thm.text_primary : thm.text_disabled, false);
+            break;
+        case kActRedo:
+            if (hovered && ts.can_redo) r.fill_rounded_rect(rc, pill_r, thm.hover_bg);
+            r.draw_icon(ToolbarIcon::Redo, ico, ts.can_redo ? thm.text_primary : thm.text_disabled, false);
+            break;
+        case kActPaper:
+            if (open_flyout_ == FlyoutKind::PaperConfig) {
+                r.fill_rounded_rect(rc, pill_r, thm.active_tint);
+                r.draw_icon(ToolbarIcon::Paper, ico, thm.accent, true);
+            } else {
+                if (hovered) r.fill_rounded_rect(rc, pill_r, thm.hover_bg);
+                r.draw_icon(ToolbarIcon::Paper, ico, thm.text_primary, false);
+            }
+            break;
+        case kActBlackboard:
+            if (bb) {
+                r.fill_rounded_rect(rc, pill_r, thm.active_tint);
+                r.draw_icon(ToolbarIcon::Blackboard, ico, thm.accent, true);
+            } else {
+                if (hovered) r.fill_rounded_rect(rc, pill_r, thm.hover_bg);
+                r.draw_icon(ToolbarIcon::Blackboard, ico, thm.text_primary, false);
+            }
+            break;
+        case kActPageCounter: {
+            if (hovered || open_flyout_ == FlyoutKind::Pages) r.fill_rounded_rect(rc, pill_r, thm.hover_bg);
+            const size_t total = sn_doc_page_count(engine_);
+            const double mid_cy = camera_.scroll_y + (viewport_h_ - canvas_top_y()) * 0.35 / camera_.zoom;
+            const int32_t cur = sn_doc_page_index_at_y(engine_, mid_cy) + 1;
+            char pbuf[32]{};
+            std::snprintf(pbuf, sizeof(pbuf), "%d / %zu", cur, total);
+            r.draw_text(pbuf, rc, 12.0f, thm.text_primary, true, 1);
+            break;
+        }
+        case kActAddPage:
+            if (hovered) r.fill_rounded_rect(rc, pill_r, thm.hover_bg);
+            r.draw_icon(ToolbarIcon::Plus, {cx - 7.5f, cy - 7.5f, 15.0f, 15.0f}, thm.text_primary, false);
+            break;
+        case kActSidebar: {
+            const bool sb_open = (sidebar_target_w_ > 1.0f);
+            if (sb_open) {
+                r.fill_rounded_rect(rc, pill_r, thm.active_tint);
+                r.draw_icon(ToolbarIcon::Sidebar, ico, thm.accent, true);
+            } else {
+                if (hovered) r.fill_rounded_rect(rc, pill_r, thm.hover_bg);
+                r.draw_icon(ToolbarIcon::Sidebar, ico, thm.text_primary, false);
+            }
+            break;
+        }
+        case kActSettings:
+            if (open_flyout_ == FlyoutKind::Settings) {
+                r.fill_rounded_rect(rc, pill_r, thm.active_tint);
+                r.draw_icon(ToolbarIcon::Settings, ico, thm.accent, true);
+            } else {
+                if (hovered) r.fill_rounded_rect(rc, pill_r, thm.hover_bg);
+                r.draw_icon(ToolbarIcon::Settings, ico, thm.text_primary, false);
+            }
+            break;
+        default:
+            break;
+        }
+    }
+}
+
+bool SwiftNoteApp::handle_toolbar_click(float sx, float sy, bool right_click) {
+    SnToolState ts{};
+    sn_tool_get_state(engine_, &ts);
+
+    for (const auto& item : toolbar_items_) {
+        if (!item.rect.contains(sx, sy)) continue;
+
+        if (item.action_id >= kActPenSlotBase && item.action_id < kActPenSlotBase + static_cast<int>(SN_MAX_PEN_SLOTS)) {
+            const uint32_t slot = static_cast<uint32_t>(item.action_id - kActPenSlotBase);
+            const bool was_active = (ts.active_tool == SN_TOOL_PEN && ts.active_pen_slot == slot);
+            sn_tool_select_pen_slot(engine_, slot);
+            sync_hsv_from_active_slot();
+            if (was_active || right_click) {
+                open_flyout(FlyoutKind::PenConfig);
+            } else {
+                open_flyout_ = FlyoutKind::None;
+            }
+            return true;
+        }
+
+        switch (item.action_id) {
+        case kActLogo:
+            open_flyout(FlyoutKind::RecentNotes);
+            return true;
+        case kActFileMenu:
+            open_flyout(FlyoutKind::MainMenu);
+            return true;
+        case kActPenConfig:
+            if (ts.active_tool != SN_TOOL_PEN && !right_click) {
+                sn_tool_set_active(engine_, SN_TOOL_PEN);
+                open_flyout_ = FlyoutKind::None;
+            } else {
+                open_flyout(FlyoutKind::PenConfig);
+            }
+            return true;
+        case kActAddPenSlot: {
+            SnBrushStyle fresh{};
+            fresh.kind = SN_BRUSH_PEN;
+            fresh.color = kQuickPalette[ts.pen_slot_count % 8];
+            fresh.color.a = 255;
+            fresh.width = 1.2f;
+            fresh.pressure_sensitivity = 0.65f;
+            fresh.nib_angle_rad = 0.0f;
+            fresh.pattern = SN_PATTERN_SOLID;
+            const int32_t idx = sn_tool_add_pen_slot(engine_, fresh);
+            if (idx >= 0) {
+                sn_tool_select_pen_slot(engine_, static_cast<uint32_t>(idx));
+                layout_toolbar();
+                save_settings();
+                sync_hsv_from_active_slot();
+                open_flyout(FlyoutKind::PenConfig);
+                show_toast(tr(is_vi(), "Added pen slot", "Đã thêm khe bút mới"), 1300);
+            }
+            return true;
+        }
+        case kActSelect: {
+            const bool is_sel_tool = (ts.active_tool == SN_TOOL_SELECT || ts.active_tool == SN_TOOL_LASSO);
+            if (is_sel_tool || right_click) {
+                open_flyout(FlyoutKind::SelectMode);
+            } else {
+                sn_tool_set_active(engine_, select_mode_is_lasso_ ? SN_TOOL_LASSO : SN_TOOL_SELECT);
+                open_flyout_ = FlyoutKind::None;
+            }
+            return true;
+        }
+        case kActShapes:
+            open_flyout(FlyoutKind::ShapePicker);
+            return true;
+        case kActText:
+            open_flyout_ = FlyoutKind::None;
+            sn_tool_set_active(engine_, SN_TOOL_TEXT);
+            return true;
+        case kActEraser:
+            if (ts.active_tool == SN_TOOL_ERASER || right_click) {
+                open_flyout(FlyoutKind::EraserConfig);
+            } else {
+                sn_tool_set_active(engine_, SN_TOOL_ERASER);
+                open_flyout_ = FlyoutKind::None;
+            }
+            return true;
+        case kActLasso:
+            open_flyout_ = FlyoutKind::None;
+            sn_tool_set_active(engine_, SN_TOOL_LASSO);
+            return true;
+        case kActInkMode:
+            sn_tool_set_active(engine_, SN_TOOL_PEN);
+            open_flyout(FlyoutKind::InkMode);
+            return true;
+        case kActRuler:
+            open_flyout_ = FlyoutKind::None;
+            ruler_.visible = !ruler_.visible;
+            if (ruler_.visible) {
+                ruler_.center_x = camera_.scroll_x;
+                ruler_.center_y = camera_.scroll_y + (viewport_h_ - canvas_top_y()) * 0.45 / camera_.zoom;
+            }
+            return true;
+        case kActLaser:
+            open_flyout_ = FlyoutKind::None;
+            sn_tool_set_active(engine_, SN_TOOL_LASER);
+            return true;
+        case kActUndo:
+            open_flyout_ = FlyoutKind::None;
+            action_undo();
+            return true;
+        case kActRedo:
+            open_flyout_ = FlyoutKind::None;
+            action_redo();
+            return true;
+        case kActPaper:
+            open_flyout(FlyoutKind::PaperConfig);
+            return true;
+        case kActBlackboard:
+            open_flyout_ = FlyoutKind::None;
+            action_toggle_blackboard();
+            return true;
+        case kActPageCounter:
+            open_flyout(FlyoutKind::Pages);
+            return true;
+        case kActAddPage:
+            open_flyout_ = FlyoutKind::None;
+            action_add_page();
+            return true;
+        case kActSidebar:
+            open_flyout_ = FlyoutKind::None;
+            action_toggle_sidebar();
+            return true;
+        case kActSettings:
+            open_flyout(FlyoutKind::Settings);
+            return true;
+        default:
+            break;
+        }
+    }
+    open_flyout_ = FlyoutKind::None;
+    return true;
+}
+
+void SwiftNoteApp::render_flyout(IGpuRenderer& r) {
+    popover_hits_.clear();
+    const bool bb = is_blackboard();
+    const bool dark_ui = effective_dark_ui();
+    const bool vi = is_vi();
+    const UiTheme thm = make_ui_theme(dark_ui);
+    SnToolState ts{};
+    sn_tool_get_state(engine_, &ts);
+
+    const float pop_top = top_chrome_clearance() + 4.0f - (1.0f - flyout_anim_) * 7.0f;
+
+    auto begin_card = [&](RectF rc) {
+        rc.x = clamp_f(rc.x, 12.0f, std::max(12.0f, viewport_w_ - rc.w - 12.0f));
+        flyout_rect_ = rc;
+        r.draw_elevation_shadow(rc, 12.0f, 2, dark_ui);
+        r.fill_rounded_rect(rc, 12.0f, thm.card_bg);
+        r.stroke_rounded_rect(rc, 12.0f, thm.card_border, 1.0f);
+    };
+
+    auto draw_row = [&](RectF rc, std::string_view label, int hit_kind, int hit_arg, bool selected, bool danger = false, std::string_view kbd = "") {
+        popover_hits_.push_back({rc, hit_kind, hit_arg});
+        if (selected) {
+            r.fill_rounded_rect(rc, 7.0f, thm.active_tint);
+        } else if (rc.contains(hover_sx_, hover_sy_)) {
+            r.fill_rounded_rect(rc, 7.0f, thm.hover_bg);
+        }
+        const ColorF tc = danger ? thm.danger : (selected ? thm.accent : thm.text_primary);
+        r.draw_text(label, {rc.x + 11.0f, rc.y, rc.w - (kbd.empty() ? 22.0f : 92.0f), rc.h}, 12.4f, tc, selected, 0);
+        if (!kbd.empty()) {
+            r.draw_text(kbd, {rc.right() - 86.0f, rc.y, 76.0f, rc.h}, 11.0f, thm.text_secondary, false, 2);
+        }
+    };
+
+    if (open_flyout_ == FlyoutKind::RecentNotes) {
+        const size_t rc_cnt = sn_settings_recent_file_count(engine_);
+        const float list_h = rc_cnt > 0 ? (static_cast<float>(std::min<size_t>(rc_cnt, 6)) * 31.0f) : 34.0f;
+        begin_card({pill_left_rect_.x, pop_top, 286.0f, 108.0f + list_h});
+        float y = flyout_rect_.y + 12.0f;
+        const float ix = flyout_rect_.x + 10.0f;
+        const float iw = flyout_rect_.w - 20.0f;
+
+        // Brand header inside switcher
+        r.draw_text("Swift Note S", {ix + 6.0f, y, iw - 12.0f, 20.0f}, 13.5f, thm.text_primary, true, 0);
+        y += 26.0f;
+        draw_row({ix, y, iw, 30.0f}, tr(vi, "New Note", "Ghi chú mới"), kHitFileNew, 0, false, false, "Ctrl+N"); y += 31.0f;
+        draw_row({ix, y, iw, 30.0f}, tr(vi, "Open .swnote / PDF / XOPP...", "Mở .swnote / PDF / XOPP..."), kHitFileOpen, 0, false, false, "Ctrl+O"); y += 35.0f;
+        r.draw_line(ix + 6.0f, y - 3.0f, ix + iw - 6.0f, y - 3.0f, thm.divider, 1.0f, false);
+        y += 3.0f;
+        if (rc_cnt == 0) {
+            r.draw_text(tr(vi, "No recent notes yet", "Chưa có tài liệu gần đây"), {ix + 8.0f, y, iw - 16.0f, 26.0f}, 11.5f, thm.text_secondary, false, 0);
+        } else {
+            for (size_t i = 0; i < rc_cnt && i < 6; ++i) {
+                char pbuf[512]{};
+                sn_settings_get_recent_file(engine_, i, pbuf, sizeof(pbuf));
+                draw_row({ix, y, iw, 30.0f}, basename_of(pbuf), kHitRecentOpen, static_cast<int>(i), current_file_path_ == pbuf);
+                y += 31.0f;
+            }
+        }
+    } else if (open_flyout_ == FlyoutKind::MainMenu) {
+        const float card_h = bb ? 380.0f : 318.0f;
+        begin_card({pill_left_rect_.x + 34.0f, pop_top, 306.0f, card_h});
+        float y = flyout_rect_.y + 8.0f;
+        const float ix = flyout_rect_.x + 8.0f;
+        const float iw = flyout_rect_.w - 16.0f;
+        draw_row({ix, y, iw, 30.0f}, tr(vi, "New Note", "Ghi chú mới"), kHitFileNew, 0, false, false, "Ctrl+N"); y += 31.0f;
+        draw_row({ix, y, iw, 30.0f}, tr(vi, "Open .swnote / PDF / XOPP...", "Mở .swnote / PDF / XOPP..."), kHitFileOpen, 0, false, false, "Ctrl+O"); y += 31.0f;
+        y += 4.0f;
+        r.draw_line(ix + 6.0f, y - 2.0f, ix + iw - 6.0f, y - 2.0f, thm.divider, 1.0f, false);
+        y += 4.0f;
+        draw_row({ix, y, iw, 30.0f}, tr(vi, "Save Swift Note (.swnote)", "Lưu Swift Note (.swnote)"), kHitFileSaveSwnote, 0, false, false, "Ctrl+S"); y += 31.0f;
+        if (bb) {
+            draw_row({ix, y, iw, 30.0f}, tr(vi, "Export Clean White PDF...", "Xuất PDF nền trắng..."), kHitFileExportPdfClean, 0, false); y += 31.0f;
+            draw_row({ix, y, iw, 30.0f}, tr(vi, "Export Blackboard PDF...", "Xuất PDF bảng đen..."), kHitFileExportPdfBlackboard, 0, false, false, "Ctrl+Shift+E"); y += 31.0f;
+            draw_row({ix, y, iw, 30.0f}, tr(vi, "Save Xournal++ (.xopp)...", "Lưu Xournal++ (.xopp)..."), kHitFileSaveXopp, 0, false); y += 31.0f;
+            draw_row({ix, y, iw, 30.0f}, tr(vi, "Export Clean White PNG", "Xuất PNG nền trắng"), kHitFileSaveAsClean, 0, false); y += 31.0f;
+            draw_row({ix, y, iw, 30.0f}, tr(vi, "Export Blackboard PNG", "Xuất PNG bảng đen"), kHitFileExportBlackboard, 0, false); y += 31.0f;
+        } else {
+            draw_row({ix, y, iw, 30.0f}, tr(vi, "Export Vector PDF...", "Xuất PDF Vector..."), kHitFileExportPdfClean, 0, false, false, "Ctrl+Shift+E"); y += 31.0f;
+            draw_row({ix, y, iw, 30.0f}, tr(vi, "Save Xournal++ (.xopp)...", "Lưu Xournal++ (.xopp)..."), kHitFileSaveXopp, 0, false); y += 31.0f;
+            draw_row({ix, y, iw, 30.0f}, tr(vi, "Export Editable PNG...", "Xuất PNG ghi chú..."), kHitFileSaveAsClean, 0, false); y += 31.0f;
+        }
+        y += 4.0f;
+        r.draw_line(ix + 6.0f, y - 2.0f, ix + iw - 6.0f, y - 2.0f, thm.divider, 1.0f, false);
+        y += 4.0f;
+        draw_row({ix, y, iw, 30.0f}, tr(vi, "Paste Clipboard Image", "Dán ảnh từ Clipboard"), kHitFilePaste, 0, false, false, "Ctrl+V"); y += 31.0f;
+        draw_row({ix, y, iw, 30.0f}, tr(vi, "Focus Mode", "Chế độ Tập trung"), kHitFileFocus, 0, focus_mode_, false, "Tab"); y += 35.0f;
+        r.draw_line(ix + 6.0f, y - 3.0f, ix + iw - 6.0f, y - 3.0f, thm.divider, 1.0f, false);
+        y += 4.0f;
+        draw_row({ix, y, iw, 30.0f}, tr(vi, "Clear Current Page", "Xóa sạch trang hiện tại"), kHitFileClearPage, 0, false, true);
+    } else if (open_flyout_ == FlyoutKind::PenConfig) {
+        const bool can_remove = (ts.pen_slot_count > 1);
+        const float w = 312.0f;
+        const float extra_rgba = color_picker_expanded_ ? 168.0f : 0.0f;
+        const float h = (can_remove ? 380.0f : 342.0f) + extra_rgba;
+        begin_card({pill_center_rect_.x, pop_top, w, h});
+
+        SnBrushStyle st{};
+        sn_tool_get_pen_slot(engine_, ts.active_pen_slot, &st);
+
+        float y = flyout_rect_.y + 12.0f;
+        const float ix = flyout_rect_.x + 14.0f;
+        const float iw = flyout_rect_.w - 28.0f;
+
+        // 1. Brush Type — unified segmented track with smooth sliding Apple-blue spring pill!
+        r.draw_text(tr(vi, "Brush", "Loại bút"), {ix, y, iw, 16.0f}, 11.2f, thm.text_secondary, true, 0);
+        y += 20.0f;
+        const RectF btrack{ix, y, iw, 28.0f};
+        r.fill_rounded_rect(btrack, 8.0f, thm.segment_bg);
+        const float bw = (iw - 4.0f) / 5.0f;
+        const float b_slide = clamp_f(seg_anim_[4], 0.0f, 4.0f);
+        r.fill_rounded_rect({ix + 2.0f + b_slide * bw, y + 2.0f, bw, 24.0f}, 6.0f, thm.accent);
+        const char* names_en[5] = {"Pen", "Pencil", "Callig", "HL Rnd", "HL Sqr"};
+        const char* names_vi[5] = {"Bút bi", "Bút chì", "Thư pháp", "Dạ tròn", "Dạ vuông"};
+        for (uint32_t k = 0; k < 5; ++k) {
+            RectF br{ix + 2.0f + k * bw, y + 2.0f, bw, 24.0f};
+            popover_hits_.push_back({br, kHitBrushKind, static_cast<int>(k)});
+            const bool sel = (st.kind == k);
+            r.draw_text(vi ? names_vi[k] : names_en[k], br, vi ? 10.2f : 11.0f, sel ? ColorF{1, 1, 1, 1} : thm.text_primary, sel, 1);
+        }
+        y += 38.0f;
+
+        // 2. Stroke Pattern — smooth sliding elevated segment pill!
+        r.draw_text(tr(vi, "Line Pattern", "Kiểu nét"), {ix, y, iw, 16.0f}, 11.2f, thm.text_secondary, true, 0);
+        y += 20.0f;
+        r.fill_rounded_rect({ix, y, iw, 28.0f}, 8.0f, thm.segment_bg);
+        const float pw = (iw - 4.0f) / 3.0f;
+        const float p_slide = clamp_f(seg_anim_[5], 0.0f, 2.0f);
+        const RectF p_pill{ix + 2.0f + p_slide * pw, y + 2.0f, pw, 24.0f};
+        r.fill_rounded_rect(p_pill, 6.0f, thm.segment_pill);
+        r.stroke_rounded_rect(p_pill, 6.0f, thm.divider, 0.8f);
+        const char* pat_en[3] = {"Solid", "Dashed", "Dotted"};
+        const char* pat_vi[3] = {"Nét liền", "Nét đứt", "Chấm bi"};
+        for (uint32_t p = 0; p < 3; ++p) {
+            RectF pr{ix + 2.0f + p * pw, y + 2.0f, pw, 24.0f};
+            popover_hits_.push_back({pr, kHitStrokePattern, static_cast<int>(p)});
+            const bool sel = (st.pattern == p);
+            r.draw_text(vi ? pat_vi[p] : pat_en[p], pr, 11.4f, sel ? thm.accent : thm.text_primary, sel, 1);
+        }
+        y += 38.0f;
+
+        // 3. Ergonomic Non-Linear Thickness Slider (0.4-8.0px writing / 6-32px highlighter) + 4 Quick Chips!
+        char wlbl[64]{};
+        if (st.width < 2.0f) {
+            std::snprintf(wlbl, sizeof(wlbl), "%s · %.2f px", tr(vi, "Size", "Độ dày"), st.width);
+        } else {
+            std::snprintf(wlbl, sizeof(wlbl), "%s · %.1f px", tr(vi, "Size", "Độ dày"), st.width);
+        }
+        r.draw_text(wlbl, {ix, y, 128.0f, 20.0f}, 11.4f, thm.text_primary, true, 0);
+
+        const bool hl = is_highlighter_kind(st.kind);
+        const float presets[4] = { hl ? 10.0f : 0.8f, hl ? 14.0f : 1.0f, hl ? 18.0f : 1.2f, hl ? 24.0f : 2.0f };
+        const float chip_w = 36.0f;
+        const float chip_gap = 4.0f;
+        const float chips_x0 = ix + iw - (4.0f * chip_w + 3.0f * chip_gap);
+        for (int i = 0; i < 4; ++i) {
+            const RectF cr{chips_x0 + i * (chip_w + chip_gap), y, chip_w, 20.0f};
+            const int arg_centi = static_cast<int>(std::round(presets[i] * 100.0f));
+            popover_hits_.push_back({cr, kHitWidthPreset, arg_centi});
+            const bool active_chip = (std::abs(st.width - presets[i]) < 0.06f);
+            r.fill_rounded_rect(cr, 6.0f, active_chip ? thm.accent : (cr.contains(hover_sx_, hover_sy_) ? thm.hover_bg : thm.segment_bg));
+            char clbl[16]{};
+            if (hl) std::snprintf(clbl, sizeof(clbl), "%.0f", presets[i]);
+            else    std::snprintf(clbl, sizeof(clbl), "%.1f", presets[i]);
+            r.draw_text(clbl, cr, 10.4f, active_chip ? ColorF{1, 1, 1, 1} : thm.text_primary, active_chip, 1);
+        }
+        y += 24.0f;
+
+        width_slider_rect_ = {ix, y, iw, 22.0f};
+        r.fill_rounded_rect({ix, y + 9.0f, iw, 4.0f}, 2.0f, thm.divider);
+        const float wt = width_to_slider_t(st.width, st.kind);
+        r.fill_rounded_rect({ix, y + 9.0f, iw * wt, 4.0f}, 2.0f, thm.accent);
+        r.fill_circle(ix + iw * wt, y + 11.0f, 8.0f, {1, 1, 1, 1});
+        r.stroke_circle(ix + iw * wt, y + 11.0f, 8.0f, thm.accent, 2.0f);
+        y += 28.0f;
+
+        // 4. Pressure slider
+        char plbl[64]{};
+        std::snprintf(plbl, sizeof(plbl), "%s  ·  %d%%",
+            tr(vi, "Pressure Sensitivity", "Độ nhạy lực nhấn"),
+            static_cast<int>(std::round(st.pressure_sensitivity * 100.0f)));
+        r.draw_text(plbl, {ix, y, iw, 18.0f}, 11.6f, thm.text_primary, false, 0);
+        y += 20.0f;
+        pressure_slider_rect_ = {ix, y, iw, 22.0f};
+        r.fill_rounded_rect({ix, y + 9.0f, iw, 4.0f}, 2.0f, thm.divider);
+        const float pt = clamp_f(st.pressure_sensitivity, 0.0f, 1.0f);
+        r.fill_rounded_rect({ix, y + 9.0f, iw * pt, 4.0f}, 2.0f, thm.accent);
+        r.fill_circle(ix + iw * pt, y + 11.0f, 8.0f, {1, 1, 1, 1});
+        r.stroke_circle(ix + iw * pt, y + 11.0f, 8.0f, thm.accent, 2.0f);
+        y += 30.0f;
+
+        // 5. Color Header + Custom RGBA Toggle Pill (Single-Source Hit-List — 0.0px drift!)
+        r.draw_text(tr(vi, "Color", "Màu sắc"), {ix, y, 80.0f, 22.0f}, 11.2f, thm.text_secondary, true, 0);
+        const RectF cust_btn{ix + iw - 122.0f, y - 2.0f, 122.0f, 24.0f};
+        popover_hits_.push_back({cust_btn, kHitColorCustomToggle, 0});
+        r.fill_rounded_rect(cust_btn, 12.0f, color_picker_expanded_ ? thm.active_tint : thm.segment_bg);
+        r.draw_icon(ToolbarIcon::Color, {cust_btn.x + 8.0f, cust_btn.y + 5.0f, 14.0f, 14.0f},
+            color_picker_expanded_ ? thm.accent : thm.text_secondary, color_picker_expanded_);
+        r.draw_text(tr(vi, "Custom RGBA", "Tùy chọn màu"), {cust_btn.x + 25.0f, cust_btn.y, cust_btn.w - 30.0f, cust_btn.h},
+            10.8f, color_picker_expanded_ ? thm.accent : thm.text_primary, true, 0);
+        y += 26.0f;
+
+        // 12 Crisp Color Swatches (exact RectF pushed into popover_hits_!)
+        const float sw = iw / 6.0f;
+        for (int i = 0; i < 12; ++i) {
+            const int row = i / 6;
+            const int col = i % 6;
+            const float cx = ix + col * sw + sw * 0.5f;
+            const float cy = y + row * 34.0f + 14.0f;
+            popover_hits_.push_back({{cx - 15.0f, cy - 15.0f, 30.0f, 30.0f}, kHitColorPreset, i});
+            ColorF c = ColorF::from_sn(kQuickPalette[i]);
+            c.a = 1.0f;
+            r.fill_circle(cx, cy, 11.5f, c);
+            if (kQuickPalette[i].r == st.color.r && kQuickPalette[i].g == st.color.g && kQuickPalette[i].b == st.color.b) {
+                r.stroke_circle(cx, cy, 14.2f, thm.accent, 2.0f);
+            } else {
+                r.stroke_circle(cx, cy, 11.5f, thm.divider, 1.0f);
+            }
+        }
+        y += 74.0f;
+
+        // 5b. Expandable Custom RGBA Color Picker (GPU HSV 2D Square + Hue + Alpha + Hex Readout!)
+        if (color_picker_expanded_) {
+            sv_box_rect_ = {ix, y, iw, 94.0f};
+            r.draw_sv_gradient(sv_box_rect_, hsv_h_);
+            r.stroke_rounded_rect(sv_box_rect_, 6.0f, thm.divider, 1.0f);
+            const float sv_x = sv_box_rect_.x + hsv_s_ * sv_box_rect_.w;
+            const float sv_y = sv_box_rect_.y + (1.0f - hsv_v_) * sv_box_rect_.h;
+            r.stroke_circle(sv_x, sv_y, 7.0f, {0, 0, 0, 0.45f}, 2.4f);
+            r.stroke_circle(sv_x, sv_y, 6.0f, {1, 1, 1, 1}, 2.0f);
+            y += 102.0f;
+
+            hue_bar_rect_ = {ix, y, iw, 14.0f};
+            r.draw_hue_bar(hue_bar_rect_);
+            r.stroke_rounded_rect(hue_bar_rect_, 7.0f, thm.divider, 0.8f);
+            const float hx = hue_bar_rect_.x + clamp_f(hsv_h_ / 360.0f, 0.0f, 1.0f) * hue_bar_rect_.w;
+            r.fill_circle(hx, hue_bar_rect_.y + 7.0f, 7.5f, {1, 1, 1, 1});
+            r.stroke_circle(hx, hue_bar_rect_.y + 7.0f, 7.5f, thm.card_border, 1.8f);
+            y += 22.0f;
+
+            alpha_bar_rect_ = {ix, y, iw, 14.0f};
+            const SnColor rgb_only = hsv_to_sn(hsv_h_, hsv_s_, hsv_v_, 1.0f);
+            r.draw_alpha_bar(alpha_bar_rect_, ColorF::from_sn(rgb_only));
+            r.stroke_rounded_rect(alpha_bar_rect_, 7.0f, thm.divider, 0.8f);
+            const float ax = alpha_bar_rect_.x + clamp_f(hsv_a_, 0.0f, 1.0f) * alpha_bar_rect_.w;
+            r.fill_circle(ax, alpha_bar_rect_.y + 7.0f, 7.5f, {1, 1, 1, 1});
+            r.stroke_circle(ax, alpha_bar_rect_.y + 7.0f, 7.5f, thm.card_border, 1.8f);
+            y += 22.0f;
+
+            // Live swatch preview + #RRGGBBAA readout
+            r.fill_rounded_rect({ix, y, 22.0f, 18.0f}, 5.0f, ColorF::from_sn(st.color));
+            r.stroke_rounded_rect({ix, y, 22.0f, 18.0f}, 5.0f, thm.divider, 1.0f);
+            char hex_buf[64]{};
+            std::snprintf(hex_buf, sizeof(hex_buf), "#%02X%02X%02X  ·  %s %d%%",
+                st.color.r, st.color.g, st.color.b,
+                tr(vi, "Alpha", "Độ mờ"),
+                static_cast<int>(std::round(st.color.a * 100.0f / 255.0f)));
+            r.draw_text(hex_buf, {ix + 30.0f, y, iw - 30.0f, 18.0f}, 11.2f, thm.text_secondary, true, 0);
+            y += 24.0f;
+        } else {
+            sv_box_rect_ = {};
+            hue_bar_rect_ = {};
+            alpha_bar_rect_ = {};
+        }
+
+        // 6. Remove Pen Slot footer button
+        if (can_remove) {
+            r.draw_line(ix, y, ix + iw, y, thm.divider, 1.0f, false);
+            y += 8.0f;
+            const RectF rm_rc{ix, y, iw, 28.0f};
+            popover_hits_.push_back({rm_rc, kHitRemovePenSlot, 0});
+            if (rm_rc.contains(hover_sx_, hover_sy_)) {
+                r.fill_rounded_rect(rm_rc, 7.0f, {thm.danger.r, thm.danger.g, thm.danger.b, 0.14f});
+            }
+            r.draw_text(tr(vi, "Remove This Pen Slot", "Xóa khe bút này"), rm_rc, 12.0f, thm.danger, true, 1);
+        }
+    } else if (open_flyout_ == FlyoutKind::PaperConfig) {
+        // Lean, crisp Paper Template Popover (Math Grid, Ruled, Dotted, Blank + Apply All Toggle)
+        begin_card({pill_right_rect_.x + 20.0f, pop_top, 266.0f, 242.0f});
+        float y = flyout_rect_.y + 12.0f;
+        const float ix = flyout_rect_.x + 14.0f;
+        const float iw = flyout_rect_.w - 28.0f;
+        r.draw_text(tr(vi, "Paper Template", "Mẫu giấy"), {ix, y, iw, 18.0f}, 12.0f, thm.text_secondary, true, 0);
+        y += 24.0f;
+
+        const double mid_cy = camera_.scroll_y + (viewport_h_ - canvas_top_y()) * 0.35 / camera_.zoom;
+        const int32_t cur_p = std::max<int32_t>(0, sn_doc_page_index_at_y(engine_, mid_cy));
+        SnPageInfo pi{};
+        sn_doc_get_page_info(engine_, static_cast<size_t>(cur_p), &pi);
+
+        struct PaperCard { uint32_t kind; const char* en; const char* vn; };
+        const PaperCard cards[4] = {
+            {SN_PAPER_GRID,   "Math Grid", "Ô ly Toán"},
+            {SN_PAPER_RULED,  "Ruled",     "Kẻ ngang"},
+            {SN_PAPER_DOTTED, "Dotted",    "Chấm bi"},
+            {SN_PAPER_BLANK,  "Blank",     "Giấy trắng"},
+        };
+        const float cw = (iw - 10.0f) * 0.5f;
+        const float ch = 68.0f;
+        for (int i = 0; i < 4; ++i) {
+            const int row = i / 2;
+            const int col = i % 2;
+            const RectF cr{ix + col * (cw + 10.0f), y + row * (ch + 10.0f), cw, ch};
+            popover_hits_.push_back({cr, kHitPaperTemplate, static_cast<int>(cards[i].kind)});
+            const bool sel = (pi.template_kind == cards[i].kind);
+            r.fill_rounded_rect(cr, 9.0f, sel ? thm.active_tint : thm.grouped_bg);
+            r.stroke_rounded_rect(cr, 9.0f, sel ? thm.accent : thm.divider, sel ? 1.8f : 1.0f);
+
+            // Miniature visual paper preview box
+            const RectF pv{cr.x + 10.0f, cr.y + 8.0f, cr.w - 20.0f, 34.0f};
+            r.fill_rounded_rect(pv, 4.0f, bb ? ColorF::from_rgba8(0x16, 0x18, 0x1D, 255) : ColorF{1, 1, 1, 1});
+            r.stroke_rounded_rect(pv, 4.0f, thm.divider, 0.8f);
+            const ColorF line_c = bb ? ColorF{1, 1, 1, 0.14f} : ColorF{0.72f, 0.78f, 0.86f, 0.75f};
+            if (cards[i].kind == SN_PAPER_GRID) {
+                for (float gx = pv.x + 12.0f; gx < pv.right() - 4.0f; gx += 12.0f) r.draw_line(gx, pv.y + 2, gx, pv.bottom() - 2, line_c, 0.7f);
+                for (float gy = pv.y + 11.0f; gy < pv.bottom() - 3.0f; gy += 11.0f) r.draw_line(pv.x + 2, gy, pv.right() - 2, gy, line_c, 0.7f);
+            } else if (cards[i].kind == SN_PAPER_RULED) {
+                for (float gy = pv.y + 9.0f; gy < pv.bottom() - 3.0f; gy += 8.0f) r.draw_line(pv.x + 4, gy, pv.right() - 4, gy, line_c, 0.8f);
+            } else if (cards[i].kind == SN_PAPER_DOTTED) {
+                for (float gx = pv.x + 10.0f; gx < pv.right() - 4.0f; gx += 11.0f) {
+                    for (float gy = pv.y + 9.0f; gy < pv.bottom() - 4.0f; gy += 9.0f) {
+                        r.fill_circle(gx, gy, 1.1f, line_c);
+                    }
+                }
+            }
+            r.draw_text(vi ? cards[i].vn : cards[i].en, {cr.x, cr.bottom() - 23.0f, cr.w, 20.0f}, 11.6f, sel ? thm.accent : thm.text_primary, sel, 1);
+        }
+        y += ch * 2.0f + 22.0f;
+
+        r.draw_line(ix, y - 4.0f, ix + iw, y - 4.0f, thm.divider, 0.8f, false);
+        const RectF tog_rc{ix, y, iw, 30.0f};
+        popover_hits_.push_back({tog_rc, kHitPaperApplyAllToggle, 0});
+        r.draw_text(tr(vi, "Apply to all pages", "Áp dụng cho tất cả trang"), {ix, y, iw - 52.0f, 30.0f}, 12.2f, thm.text_primary, false, 0);
+        r.draw_toggle_switch({ix + iw - 42.0f, y + 3.0f, 40.0f, 23.0f}, switch_anim_[5], dark_ui);
+    } else if (open_flyout_ == FlyoutKind::InkMode) {
+        begin_card({pill_center_rect_.right() - 196.0f, pop_top, 250.0f, 114.0f});
+        float y = flyout_rect_.y + 8.0f;
+        const float ix = flyout_rect_.x + 8.0f;
+        const float iw = flyout_rect_.w - 16.0f;
+        draw_row({ix, y, iw, 30.0f}, tr(vi, "Freehand (+ Hold-to-Shape)", "Vẽ tự do (+ Giữ nhận diện hình)"), kHitInkMode, SN_INK_MODE_FREEHAND, ts.ink_mode == SN_INK_MODE_FREEHAND); y += 32.0f;
+        draw_row({ix, y, iw, 30.0f}, tr(vi, "Straight Line", "Vẽ đoạn thẳng"), kHitInkMode, SN_INK_MODE_STRAIGHT_LINE, ts.ink_mode == SN_INK_MODE_STRAIGHT_LINE); y += 32.0f;
+        draw_row({ix, y, iw, 30.0f}, tr(vi, "Instant Ink-to-Shape", "Tự động nắn hình học"), kHitInkMode, SN_INK_MODE_INK_TO_SHAPE, ts.ink_mode == SN_INK_MODE_INK_TO_SHAPE);
+    } else if (open_flyout_ == FlyoutKind::SelectMode) {
+        begin_card({pill_center_rect_.right() - 220.0f, pop_top, 290.0f, 128.0f});
+        float y = flyout_rect_.y + 8.0f;
+        const float ix = flyout_rect_.x + 8.0f;
+        const float iw = flyout_rect_.w - 16.0f;
+        draw_row({ix, y, iw, 32.0f}, tr(vi, "Square Select", "Chọn khung vuông"), kHitSelectModeSquare, 0, !select_mode_is_lasso_, false, "S");
+        y += 34.0f;
+        draw_row({ix, y, iw, 32.0f}, tr(vi, "Freehand Lasso", "Chọn khoanh tự do (Lasso)"), kHitSelectModeLasso, 0, select_mode_is_lasso_, false, "L");
+        y += 38.0f;
+        r.draw_line(ix + 6.0f, y - 3.0f, ix + iw - 6.0f, y - 3.0f, thm.divider, 1.0f, false);
+        const RectF mrc{ix, y + 2.0f, iw, 32.0f};
+        popover_hits_.push_back({mrc, kHitSelectMultiToggle, 0});
+        r.draw_text(tr(vi, "Additive Multi-Select (+ Add)", "Chọn gộp nhiều đối tượng"), {mrc.x + 10.0f, mrc.y, mrc.w - 58.0f, mrc.h}, 12.0f, thm.text_primary, false, 0);
+        r.draw_toggle_switch({mrc.right() - 44.0f, mrc.y + 4.5f, 40.0f, 23.0f}, multi_select_additive_mode_ ? 1.0f : 0.0f, dark_ui);
+    } else if (open_flyout_ == FlyoutKind::ShapePicker) {
+        begin_card({pill_center_rect_.right() - 220.0f, pop_top, 316.0f, 362.0f});
+        float y = flyout_rect_.y + 12.0f;
+        const float ix = flyout_rect_.x + 12.0f;
+        const float iw = flyout_rect_.w - 24.0f;
+
+        // Top merged Text Box (T) action card!
+        const RectF trc{ix, y, iw, 38.0f};
+        popover_hits_.push_back({trc, kHitInsertText, 0});
+        const bool text_act = (ts.active_tool == SN_TOOL_TEXT);
+        const bool text_hov = trc.contains(hover_sx_, hover_sy_);
+        r.fill_rounded_rect(trc, 9.0f, text_act ? thm.active_tint : (text_hov ? thm.hover_bg : thm.grouped_bg));
+        r.stroke_rounded_rect(trc, 9.0f, text_act ? thm.accent : thm.divider, text_act ? 1.5f : 0.9f);
+        r.draw_icon(ToolbarIcon::Text, {trc.x + 11.0f, trc.y + 10.0f, 18.0f, 18.0f}, text_act ? thm.accent : thm.text_primary, text_act);
+        r.draw_text(tr(vi, "Text Box", "Hộp văn bản"), {trc.x + 36.0f, trc.y, trc.w - 78.0f, trc.h}, 12.8f, text_act ? thm.accent : thm.text_primary, true, 0);
+        r.draw_text("T", {trc.right() - 32.0f, trc.y, 22.0f, trc.h}, 11.2f, thm.text_secondary, true, 2);
+        y += 46.0f;
+        r.draw_line(ix + 2.0f, y, ix + iw - 2.0f, y, thm.divider, 1.0f, false);
+        y += 10.0f;
+
+        r.draw_text(tr(vi, "STEM & 3D Shapes (G)", "Hình học STEM & 3D (G)"), {ix + 2.0f, y, iw, 18.0f}, 12.0f, thm.text_secondary, true, 0);
+        y += 24.0f;
+
+        struct ShapeItem { uint32_t kind; const char* en; const char* vn; };
+        const ShapeItem items[14] = {
+            {SN_SHAPE_LINE,           "Line",      "Đoạn thẳng"},
+            {SN_SHAPE_ARROW,          "Arrow",     "Mũi tên"},
+            {SN_SHAPE_DOUBLE_ARROW,   "2-Arrow",   "2 đầu"},
+            {SN_SHAPE_RECTANGLE,      "Rect",      "Chữ nhật"},
+            {SN_SHAPE_ELLIPSE,        "Ellipse",   "Hình tròn"},
+            {SN_SHAPE_TRIANGLE_ISO,   "Triangle",  "Tam giác"},
+            {SN_SHAPE_TRIANGLE_RIGHT, "Right Tri", "Vuông"},
+            {SN_SHAPE_DIAMOND,        "Diamond",   "Hình thoi"},
+            {SN_SHAPE_PARALLELOGRAM,  "Parallel",  "Bình hành"},
+            {SN_SHAPE_PENTAGON,       "Pentagon",  "Ngũ giác"},
+            {SN_SHAPE_HEXAGON,        "Hexagon",   "Lục giác"},
+            {SN_SHAPE_AXES_2D,        "Axes 2D",   "Trục Oxy"},
+            {SN_SHAPE_CUBE_3D,        "3D Prism",  "Lập phương"},
+            {SN_SHAPE_PYRAMID_3D,     "Pyramid",   "Hình chóp"},
+        };
+
+        const float gap = 6.0f;
+        const float cw = (iw - gap * 3.0f) / 4.0f;
+        const float ch = 58.0f;
+        for (int i = 0; i < 14; ++i) {
+            const int row = i / 4;
+            const int col = i % 4;
+            const RectF cr{ix + col * (cw + gap), y + row * (ch + gap), cw, ch};
+            popover_hits_.push_back({cr, kHitShapeKind, static_cast<int>(items[i].kind)});
+            const bool sel = (active_shape_kind_ == items[i].kind);
+            const bool hov = cr.contains(hover_sx_, hover_sy_);
+            r.fill_rounded_rect(cr, 8.0f, sel ? thm.active_tint : (hov ? thm.hover_bg : thm.grouped_bg));
+            r.stroke_rounded_rect(cr, 8.0f, sel ? thm.accent : thm.divider, sel ? 1.6f : 0.8f);
+            r.draw_shape_glyph(items[i].kind, {cr.x + 12.0f, cr.y + 4.0f, cr.w - 24.0f, 34.0f}, sel ? thm.accent : thm.text_primary);
+            r.draw_text(vi ? items[i].vn : items[i].en, {cr.x + 2.0f, cr.bottom() - 18.0f, cr.w - 4.0f, 16.0f}, 9.8f, sel ? thm.accent : thm.text_secondary, sel, 1);
+        }
+    } else if (open_flyout_ == FlyoutKind::EraserConfig) {
+        begin_card({pill_center_rect_.right() - 220.0f, pop_top, 268.0f, 232.0f});
+        float y = flyout_rect_.y + 8.0f;
+        const float ix = flyout_rect_.x + 8.0f;
+        const float iw = flyout_rect_.w - 16.0f;
+        draw_row({ix, y, iw, 30.0f}, tr(vi, "Segment Eraser (Small)", "Tẩy đoạn nhỏ"), kHitEraserMode, SN_ERASER_SEGMENT_SMALL, ts.eraser_mode == SN_ERASER_SEGMENT_SMALL); y += 32.0f;
+        draw_row({ix, y, iw, 30.0f}, tr(vi, "Segment Eraser (Medium)", "Tẩy đoạn vừa"), kHitEraserMode, SN_ERASER_SEGMENT_MEDIUM, ts.eraser_mode == SN_ERASER_SEGMENT_MEDIUM); y += 32.0f;
+        draw_row({ix, y, iw, 30.0f}, tr(vi, "Segment Eraser (Large)", "Tẩy đoạn lớn"), kHitEraserMode, SN_ERASER_SEGMENT_LARGE, ts.eraser_mode == SN_ERASER_SEGMENT_LARGE); y += 32.0f;
+        draw_row({ix, y, iw, 30.0f}, tr(vi, "Whole Stroke Eraser", "Tẩy nguyên nét"), kHitEraserMode, SN_ERASER_WHOLE_STROKE, ts.eraser_mode == SN_ERASER_WHOLE_STROKE); y += 38.0f;
+        r.draw_line(ix + 6.0f, y - 3.0f, ix + iw - 6.0f, y - 3.0f, thm.divider, 1.0f, false);
+        const RectF po{ix, y + 3.0f, iw, 32.0f};
+        popover_hits_.push_back({po, kHitEraserPencilOnlyToggle, 0});
+        r.draw_text(tr(vi, "Erase Pencil strokes only", "Chỉ tẩy nét bút chì"), {po.x + 10.0f, po.y, po.w - 58.0f, po.h}, 12.0f, thm.text_primary, false, 0);
+        r.draw_toggle_switch({po.right() - 44.0f, po.y + 4.5f, 40.0f, 23.0f}, switch_anim_[7], dark_ui);
+        y += 36.0f;
+        const RectF btp{ix, y + 3.0f, iw, 32.0f};
+        popover_hits_.push_back({btp, kHitBackToPenToggle, 0});
+        r.draw_text(tr(vi, "Back to pen after erase", "Tự quay lại bút sau khi tẩy"), {btp.x + 10.0f, btp.y, btp.w - 58.0f, btp.h}, 12.0f, thm.text_primary, false, 0);
+        r.draw_toggle_switch({btp.right() - 44.0f, btp.y + 4.5f, 40.0f, 23.0f}, switch_anim_[3], dark_ui);
+    } else if (open_flyout_ == FlyoutKind::Pages) {
+        const size_t n = sn_doc_page_count(engine_);
+        const float list_h = std::min(224.0f, static_cast<float>(n) * 32.0f);
+        begin_card({pill_right_rect_.right() - 234.0f, pop_top, 234.0f, list_h + 54.0f});
+        float y = flyout_rect_.y + 8.0f;
+        const float ix = flyout_rect_.x + 8.0f;
+        const float iw = flyout_rect_.w - 16.0f;
+        const double mid_cy = camera_.scroll_y + (viewport_h_ - canvas_top_y()) * 0.35 / camera_.zoom;
+        const int32_t cur = sn_doc_page_index_at_y(engine_, mid_cy);
+        for (size_t i = 0; i < n && i < 7; ++i) {
+            char lbl[64]{};
+            SnPageInfo pi{};
+            sn_doc_get_page_info(engine_, i, &pi);
+            std::snprintf(lbl, sizeof(lbl), tr(vi, "Page %zu  (%zu strokes)", "Trang %zu  (%zu nét)"), i + 1, pi.stroke_count);
+            draw_row({ix, y, iw, 30.0f}, lbl, kHitPageJump, static_cast<int>(i), static_cast<int32_t>(i) == cur);
+            y += 32.0f;
+        }
+        r.draw_line(ix + 6.0f, y + 2.0f, ix + iw - 6.0f, y + 2.0f, thm.divider, 1.0f, false);
+        draw_row({ix, y + 6.0f, iw, 30.0f}, tr(vi, "+ Add New Page", "+ Thêm trang mới"), kHitPageAdd, 0, false);
+    }
+}
+
+bool SwiftNoteApp::handle_flyout_click(float sx, float sy) {
+    SnToolState ts{};
+    sn_tool_get_state(engine_, &ts);
+
+    // Interactive sliders & HSV color picker inside PenConfig
+    if (open_flyout_ == FlyoutKind::PenConfig) {
+        if (width_slider_rect_.contains(sx, sy)) {
+            dragging_width_slider_ = true;
+            return handle_flyout_drag(sx, sy);
+        }
+        if (pressure_slider_rect_.contains(sx, sy)) {
+            dragging_pressure_slider_ = true;
+            return handle_flyout_drag(sx, sy);
+        }
+        if (color_picker_expanded_) {
+            if (sv_box_rect_.contains(sx, sy)) {
+                dragging_sv_box_ = true;
+                return handle_flyout_drag(sx, sy);
+            }
+            if (hue_bar_rect_.contains(sx, sy)) {
+                dragging_hue_bar_ = true;
+                return handle_flyout_drag(sx, sy);
+            }
+            if (alpha_bar_rect_.contains(sx, sy)) {
+                dragging_alpha_bar_ = true;
+                return handle_flyout_drag(sx, sy);
+            }
+        }
+    }
+
+    // Single-source hit-test across all rendered controls — ZERO coordinate mismatch possible!
+    for (const auto& h : popover_hits_) {
+        if (!h.rect.contains(sx, sy)) continue;
+        switch (h.kind) {
+        case kHitFileNew:
+            open_flyout_ = FlyoutKind::None;
+            action_new_note();
+            return true;
+        case kHitFileOpen:
+            open_flyout_ = FlyoutKind::None;
+            action_open_file();
+            return true;
+        case kHitFileSaveSwnote:
+            open_flyout_ = FlyoutKind::None;
+            action_save_swnote(false);
+            return true;
+        case kHitFileSaveClean:
+            open_flyout_ = FlyoutKind::None;
+            action_save_png_themed(false, false);
+            return true;
+        case kHitFileSaveAsClean:
+            open_flyout_ = FlyoutKind::None;
+            action_save_png_themed(true, false);
+            return true;
+        case kHitFileExportBlackboard:
+            open_flyout_ = FlyoutKind::None;
+            action_save_png_themed(true, true);
+            return true;
+        case kHitFileSaveXopp:
+            open_flyout_ = FlyoutKind::None;
+            action_save_xopp(true);
+            return true;
+        case kHitFileExportPdfClean:
+            open_flyout_ = FlyoutKind::None;
+            action_export_pdf(false);
+            return true;
+        case kHitFileExportPdfBlackboard:
+            open_flyout_ = FlyoutKind::None;
+            action_export_pdf(true);
+            return true;
+        case kHitFilePaste:
+            open_flyout_ = FlyoutKind::None;
+            action_paste_clipboard_image();
+            return true;
+        case kHitFileFocus:
+            action_toggle_focus_mode();
+            return true;
+        case kHitFileClearPage:
+            open_flyout_ = FlyoutKind::None;
+            action_clear_current_page();
+            return true;
+        case kHitRecentOpen: {
+            char pbuf[512]{};
+            if (sn_settings_get_recent_file(engine_, static_cast<size_t>(h.arg), pbuf, sizeof(pbuf)) > 0) {
+                open_flyout_ = FlyoutKind::None;
+                action_open_file_path(pbuf);
+            }
+            return true;
+        }
+        case kHitBrushKind: {
+            SnBrushStyle st{};
+            sn_tool_get_pen_slot(engine_, ts.active_pen_slot, &st);
+            const uint32_t k = static_cast<uint32_t>(h.arg);
+            st.kind = k;
+            if (is_highlighter_kind(k)) {
+                st.color.a = 140;
+                if (st.width < 6.0f) st.width = 16.0f;
+                st.pressure_sensitivity = 0.0f;
+            } else {
+                st.color.a = 255;
+                if (st.width > 8.0f) st.width = 1.2f;
+                if (st.pressure_sensitivity < 0.05f) st.pressure_sensitivity = 0.65f;
+            }
+            if (k == SN_BRUSH_CALLIGRAPHY) st.nib_angle_rad = 0.6981317f;
+            sn_tool_set_pen_slot(engine_, ts.active_pen_slot, st);
+            sync_hsv_from_active_slot();
+            save_settings();
+            return true;
+        }
+        case kHitStrokePattern: {
+            SnBrushStyle st{};
+            sn_tool_get_pen_slot(engine_, ts.active_pen_slot, &st);
+            st.pattern = static_cast<uint32_t>(h.arg);
+            sn_tool_set_pen_slot(engine_, ts.active_pen_slot, st);
+            save_settings();
+            return true;
+        }
+        case kHitWidthPreset: {
+            SnBrushStyle st{};
+            sn_tool_get_pen_slot(engine_, ts.active_pen_slot, &st);
+            st.width = static_cast<float>(h.arg) / 100.0f;
+            sn_tool_set_pen_slot(engine_, ts.active_pen_slot, st);
+            save_settings();
+            return true;
+        }
+        case kHitColorPreset: {
+            SnBrushStyle st{};
+            sn_tool_get_pen_slot(engine_, ts.active_pen_slot, &st);
+            const bool is_hl = is_highlighter_kind(st.kind);
+            st.color = kQuickPalette[h.arg];
+            st.color.a = is_hl ? 140 : 255;
+            sn_tool_set_pen_slot(engine_, ts.active_pen_slot, st);
+            sync_hsv_from_active_slot();
+            save_settings();
+            return true;
+        }
+        case kHitColorCustomToggle:
+            color_picker_expanded_ = !color_picker_expanded_;
+            sync_hsv_from_active_slot();
+            return true;
+        case kHitRemovePenSlot:
+            if (sn_tool_remove_pen_slot(engine_, ts.active_pen_slot)) {
+                layout_toolbar();
+                save_settings();
+                open_flyout_ = FlyoutKind::None;
+                show_toast(tr(is_vi(), "Removed pen slot", "Đã xóa khe bút"), 1300);
+            }
+            return true;
+        case kHitInkMode:
+            sn_tool_set_ink_mode(engine_, static_cast<uint32_t>(h.arg));
+            open_flyout_ = FlyoutKind::None;
+            return true;
+        case kHitEraserMode:
+            sn_tool_set_eraser_mode(engine_, static_cast<uint32_t>(h.arg));
+            sn_tool_set_active(engine_, SN_TOOL_ERASER);
+            save_settings();
+            open_flyout_ = FlyoutKind::None;
+            return true;
+        case kHitBackToPenToggle:
+            sn_tool_set_back_to_pen(engine_, !ts.back_to_pen_after_erase);
+            save_settings();
+            return true;
+        case kHitEraserPencilOnlyToggle:
+            sn_tool_set_eraser_pencil_only(engine_, !ts.eraser_pencil_only);
+            save_settings();
+            show_toast(
+                !ts.eraser_pencil_only
+                    ? tr(is_vi(), "Pencil-Only Eraser ON", "Đã bật chế độ Chỉ tẩy nét bút chì")
+                    : tr(is_vi(), "Erasing all strokes & shapes", "Tẩy tất cả nét & hình học"),
+                1500
+            );
+            return true;
+        case kHitSelectModeSquare:
+            select_mode_is_lasso_ = false;
+            sn_tool_set_active(engine_, SN_TOOL_SELECT);
+            open_flyout_ = FlyoutKind::None;
+            return true;
+        case kHitSelectModeLasso:
+            select_mode_is_lasso_ = true;
+            sn_tool_set_active(engine_, SN_TOOL_LASSO);
+            open_flyout_ = FlyoutKind::None;
+            return true;
+        case kHitSelectMultiToggle:
+            multi_select_additive_mode_ = !multi_select_additive_mode_;
+            return true;
+        case kHitInsertText:
+            sn_tool_set_active(engine_, SN_TOOL_TEXT);
+            open_flyout_ = FlyoutKind::None;
+            return true;
+        case kHitShapeKind:
+            active_shape_kind_ = static_cast<uint32_t>(std::clamp(h.arg, 0, static_cast<int>(SN_SHAPE_KIND_COUNT) - 1));
+            sn_tool_set_active(engine_, SN_TOOL_SHAPE);
+            open_flyout_ = FlyoutKind::None;
+            return true;
+        case kHitPaperTemplate:
+            action_set_paper(static_cast<uint32_t>(h.arg), paper_apply_all_pages_);
+            open_flyout_ = FlyoutKind::None;
+            return true;
+        case kHitPaperApplyAllToggle:
+            paper_apply_all_pages_ = !paper_apply_all_pages_;
+            return true;
+        case kHitPageJump:
+            scroll_to_page_smooth(static_cast<size_t>(h.arg));
+            open_flyout_ = FlyoutKind::None;
+            return true;
+        case kHitPageAdd:
+            open_flyout_ = FlyoutKind::None;
+            action_add_page();
+            return true;
+        default:
+            break;
+        }
+    }
+    return true;
+}
+
+bool SwiftNoteApp::handle_flyout_drag(float sx, float sy) {
+    SnToolState ts{};
+    sn_tool_get_state(engine_, &ts);
+    SnBrushStyle st{};
+    if (!sn_tool_get_pen_slot(engine_, ts.active_pen_slot, &st)) return false;
+
+    if (dragging_width_slider_ && width_slider_rect_.w > 1.0f) {
+        const float t = clamp_f((sx - width_slider_rect_.x) / width_slider_rect_.w, 0.0f, 1.0f);
+        st.width = slider_t_to_width(t, st.kind);
+        sn_tool_set_pen_slot(engine_, ts.active_pen_slot, st);
+        return true;
+    }
+    if (dragging_pressure_slider_ && pressure_slider_rect_.w > 1.0f) {
+        const float t = clamp_f((sx - pressure_slider_rect_.x) / pressure_slider_rect_.w, 0.0f, 1.0f);
+        st.pressure_sensitivity = t;
+        sn_tool_set_pen_slot(engine_, ts.active_pen_slot, st);
+        return true;
+    }
+    if (dragging_sv_box_ && sv_box_rect_.w > 1.0f && sv_box_rect_.h > 1.0f) {
+        hsv_s_ = clamp_f((sx - sv_box_rect_.x) / sv_box_rect_.w, 0.0f, 1.0f);
+        hsv_v_ = 1.0f - clamp_f((sy - sv_box_rect_.y) / sv_box_rect_.h, 0.0f, 1.0f);
+        apply_hsv_to_active_slot();
+        return true;
+    }
+    if (dragging_hue_bar_ && hue_bar_rect_.w > 1.0f) {
+        hsv_h_ = clamp_f((sx - hue_bar_rect_.x) / hue_bar_rect_.w, 0.0f, 0.999f) * 360.0f;
+        apply_hsv_to_active_slot();
+        return true;
+    }
+    if (dragging_alpha_bar_ && alpha_bar_rect_.w > 1.0f) {
+        hsv_a_ = clamp_f((sx - alpha_bar_rect_.x) / alpha_bar_rect_.w, 0.05f, 1.0f);
+        apply_hsv_to_active_slot();
+        return true;
+    }
+    return false;
+}
+
+void SwiftNoteApp::render_scrollbar(IGpuRenderer& r) {
+    const float top = canvas_top_y();
+    const double total_h = sn_doc_total_height(engine_);
+    const double view_h = static_cast<double>(std::max(100.0f, viewport_h_ - top)) / camera_.zoom;
+    if (total_h <= view_h * 0.95) {
+        scrollbar_track_rect_ = {};
+        scrollbar_thumb_rect_ = {};
+        return;
+    }
+    const bool dark_ui = effective_dark_ui();
+    const float top_off = top_chrome_clearance() + 8.0f;
+    const float track_h = std::max(40.0f, viewport_h_ - top_off - 12.0f);
+    scrollbar_track_rect_ = {viewport_w_ - 12.0f, top_off, 8.0f, track_h};
+    const float ratio = clamp_f(static_cast<float>(view_h / total_h), 0.08f, 0.9f);
+    const float thumb_h = std::max(28.0f, track_h * ratio);
+    const float frac = clamp_f(static_cast<float>(camera_.scroll_y / std::max(1.0, total_h - view_h * 0.45)), 0.0f, 1.0f);
+    const float thumb_y = scrollbar_track_rect_.y + (track_h - thumb_h) * frac;
+    scrollbar_thumb_rect_ = {viewport_w_ - 9.0f, thumb_y, 5.0f, thumb_h};
+
+    ColorF col = dark_ui
+        ? (dragging_scrollbar_ ? ColorF{0.78f, 0.82f, 0.90f, 0.78f} : ColorF{0.62f, 0.66f, 0.74f, 0.44f})
+        : (dragging_scrollbar_ ? ColorF{0.25f, 0.28f, 0.34f, 0.82f} : ColorF{0.48f, 0.52f, 0.58f, 0.48f});
+    r.fill_rounded_rect(scrollbar_thumb_rect_, 2.5f, col);
+}
+
+bool SwiftNoteApp::handle_scrollbar_down(float sx, float sy) {
+    if (scrollbar_track_rect_.w > 0.0f && sx >= viewport_w_ - 16.0f && sy > top_chrome_clearance()) {
+        dragging_scrollbar_ = true;
+        return handle_scrollbar_drag(sx, sy);
+    }
+    return false;
+}
+
+bool SwiftNoteApp::handle_scrollbar_drag(float /*sx*/, float sy) {
+    if (scrollbar_track_rect_.h <= 1.0f) return false;
+    const double total_h = sn_doc_total_height(engine_);
+    const double view_h = static_cast<double>(std::max(100.0f, viewport_h_ - canvas_top_y())) / camera_.zoom;
+    const float frac = clamp_f((sy - scrollbar_track_rect_.y) / scrollbar_track_rect_.h, 0.0f, 1.0f);
+    camera_.scroll_y = static_cast<double>(frac) * std::max(0.0, total_h - view_h * 0.45);
+    clamp_camera();
+    sync_window_title();
+    return true;
+}
+
+} // namespace swiftnote

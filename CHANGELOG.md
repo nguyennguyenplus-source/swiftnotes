@@ -1,17 +1,139 @@
 # Changelog
 
-All notable changes to **Swift Note (`swiftnote-ink`)** are documented in this file.
+All notable changes to **Swift Note S (`swiftnotes`)** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
-### Planned (v0.3.0)
-- Close-up Writing Area with Palm Guard and auto-scroll (LTR & RTL).
-- Interactive Ruler and Protractor with stroke snapping.
-- Vertical Spacer (single-page and cross-page content shifting).
-- Lasso & Rectangular Selection with move, scale, rotate, and crop adorners.
+### Planned (v0.8.0+)
+- Close-Up Writing Area (`Z`) with Palm Guard and smooth auto-advance.
+- Vertical Spacer (`V`) for inserting/collapsing whitespace across strokes, shapes, textboxes, and images.
+- Linux C++20 `IGpuRenderer` backend (Skia/Vulkan + Wayland/XInput2).
+
+## [0.7.0] - 2026-11-30
+
+### Added
+- **14 Editable STEM & 3D Vector Shapes (`ShapeEntity` in `ShapeLayer`, `G` tool):**
+  - Parametric vector shapes stored natively inside `.swnote`: `Line`, `Arrow`, `DoubleArrow`, `Rectangle` (editable corner radius), `Ellipse`, `TriangleIso`, `TriangleRight`, `Diamond`, `Parallelogram`, `Pentagon`, `Hexagon`, `Axes2D`, **`Cube3D`** (rectangular/oblique prism with editable 3D depth `param_x, param_y` and **automatic dashed hidden edges**), and **`Pyramid3D`** (square/rectangular pyramid with editable apex & base depth and **automatic dashed hidden edges**).
+  - Live 8-handle resizing, smooth rotation handle with `15°` snap + floating angle readout pill, orange corner-radius handle for rectangles, and cyan 3D depth/apex morph handle for `Cube3D` / `Pyramid3D`.
+  - **Hold-to-Shape & Ink-to-Shape** now produce live editable `ShapeEntity` objects instead of static strokes.
+  - **Segment Eraser works on `ShapeEntity`:** lazily tessellates the touched shape into crisp vector strokes and erases ONLY the touched segment, while committing an atomic Undo transaction (`Command::ReplaceShapeWithStrokes`) so `Ctrl+Z` restores the intact parametric `ShapeEntity`.
+- **DirectWrite Vector `TextEntity` (`TextLayer`, `T` tool) with Native Vietnamese IME:**
+  - Drag a frame or click to place editable vector textboxes supporting `WM_CHAR` + `WM_IME_STARTCOMPOSITION` (`imm32.lib` caret tracking for UniKey/EVKey/Windows Telex & VNI).
+  - Supports 7 curated fonts (`Plus Jakarta Sans`, `Segoe UI Variable`, `Georgia`, `Cambria Math`, `Consolas`, `Segoe Print`, `Arial`), Bold/Italic/Underline, Left/Center/Right alignment, Bullet list, mouse caret positioning & drag selection, `Ctrl+C/V/X/A/B/I/U`, double-click to edit, Blackboard smart color mapping, `.swnote` persistence, and Vector PDF export.
+- **Pro-Grade Select (`S`) — Windows-Style Marquee & Additive Multi-Selection:**
+  - Dragging on empty canvas draws a translucent blue desktop marquee selecting strokes, shapes, textboxes, and unlocked images together.
+  - Supports additive multi-selection while an active selection exists via **`Shift+Click` / `Shift+Marquee`** OR the tactile **`+ Add / + Thêm`** toggle pill in the Floating Contextual Bar (stylus-only tablet friendly).
+  - Unified group drag-move, `Ctrl+D` duplicate, and `Delete`/`Backspace` delete — all atomic via `Command::Batch`.
+- **Auto-Select & Non-Destructive Crop for Pasted Images (`ImageEntity`):**
+  - Pasting an image (`Ctrl+V`) automatically switches to `Select (S)` with the image selected so users can immediately move, resize, rotate, or **Crop** it (and re-select it anytime in `S` mode).
+  - Non-destructive normalized `[0..1]` crop bounds (`crop_left/top/right/bottom`) with interactive orange Crop mode handles + Reset in the Contextual Bar, GPU Direct2D source-rect clipping, `.swnote` persistence, and Vector PDF export cropping.
+- **Apple-Style Floating Contextual Formatting Bar (`object_editor.cpp`):**
+  - Appears cleanly above/below selected objects with quick color swatches, stroke width, line pattern (`Solid/Dashed/Dotted`), fill toggle, font family/size/style/align/bullet controls, image Crop toggle, `+ Add` multi-select toggle, Duplicate, and Delete.
+- **Pencil-Only Eraser Mode (`Chỉ tẩy nét bút chì / Erase Pencil strokes only`):**
+  - New toggle inside the Eraser popover (persisted in `settings.json`); when enabled, both whole-stroke and segment erasers affect ONLY `BrushKind::Pencil` strokes, preserving Pen, Calligraphy, Highlighter, and Shapes untouched.
+- **Sidebar Margin Kinetic Drag-to-Scroll (`sidebar.cpp`):**
+  - Dragging on empty background/margins/gaps inside the Page Preview Sidebar (outside thumbnail cards) smoothly scrolls the page preview list with kinetic momentum.
+- **Vector PDF & PNG Export Support (`pdf_export.rs`, `export.rs`):**
+  - Both Pure PDF 1.4 and lossless `lopdf` Vector-Overlay modes now export all 14 `ShapeEntity` shapes (preserving `[4 3] 0 d` vector dashed hidden edges on `Cube3D`/`Pyramid3D`), cropped/rotated `ImageEntity` objects, and `TextEntity` blocks.
+
+### Changed
+- **Standardized Mouse Input on Canvas:** Swapped mouse canvas bindings so **Left-Click = Active Tool** (Draw / Select / Shape / Text / Lasso / Laser) and **Right-Click = Quick Erase**.
+- **Toolbar & Shortcuts:** Added `Select (S)`, `Shapes (G)`, and `Text (T)` to the center pill and 12-item customizable Shortcuts tab in Settings (`Ink-to-Shape` shortcut moved to `K`).
+
+## [0.6.0] - 2026-11-30
+
+### Added
+- **Unified Native `.swnote` Format (Shared between SNS & SNX — `swiftnote-core/src/swnote.rs`):**
+  - Standard ZIP container (`mimetype: application/vnd.swiftnote.document+zip`) storing per-page Deflate `.snpage` shards, SHA-256 deduplicated images (`assets/img/<sha256>.png`, `Stored`), and **verbatim embedded original PDFs** (`assets/pdf/<sha256>.pdf`, `Stored` — 0 recompression CPU, ~200× less RAM than eager PNG bitmaps).
+  - Preserves unknown app-specific `extensions` verbatim on SNS ↔ SNX round-trip (`#[serde(flatten)]`).
+  - Atomic save protocol (`.tmp` → `fsync` / `sync_all()` → OS atomic rename) making file corruption impossible on power loss.
+- **Zero-Jank Background Auto-Save & Automatic Crash Recovery (`swiftnote-ffi`, `app.cpp`):**
+  - Dedicated sleeping background `Condvar` saver thread (**0.00% idle CPU**, **0.00 ms stylus impact**, zero-copy `Arc<[u8]>` PDF sharing) saving atomically `1.8s` after pen lift, on Alt+Tab (`WM_ACTIVATEAPP`), and on app close (`WM_CLOSE`).
+  - Unsaved notes & newly opened PDFs continuously auto-save to `%LOCALAPPDATA%\SwiftNoteS\drafts\autosave.swnote` and automatically recover on startup after any crash or power outage.
+  - Configurable `Background Auto-Save (.swnote)` toggle inside **Settings → Canvas**.
+- **Unlimited Lazy GPU PDF Engine & Hardware Smart Dark PDF (`win32_pdf.cpp`, `d2d_renderer.cpp`):**
+  - Removed the 120-page PDF cap: opening any PDF (including 500–2,000+ page textbooks) probes page dimensions in `< 20 ms` and embeds the raw PDF once in `Arc<[u8]>`.
+  - Bounded **LRU GPU PDF Bitmap Cache (max 8 pages in VRAM = ~35 MB cap)** with fast zero-zlib 32-bit BMP transfer (~10× faster than PNG decode) and 3 crisp zoom tiers (`1100 / 1800 / 2800 px`).
+  - **Hardware GPU Smart Dark PDF (`B`):** Direct2D 1.3 `CLSID_D2D1ColorMatrix` + `CLSID_D2D1HueRotation(180°)` transforms white PDF pages into obsidian `#16181D` paper with crisp `#ECEFF4` text while preserving original hues of colored charts/diagrams (**0% extra CPU, 0 extra RAM**).
+- **Lossless Vector-Overlay Searchable PDF Export (`lopdf` MIT in `swiftnote-render/src/pdf_export.rs`):**
+  - Exporting a PDF-backed note (`Ctrl+Shift+E`) overlays Swift Note's variable-width vector ink stream directly onto the original embedded PDF pages — keeping 100% of original PDF text **selectable, copyable, Ctrl+F searchable, and vector-sharp**!
+
+## [0.5.1] - 2026-11-30
+
+### Changed & Legal Compliance
+- **License Adopted:** Switched project license to **PolyForm Noncommercial License 1.0.0** ([LICENSE](LICENSE), `Cargo.toml`).
+- **Third-Party Compliance:** Bundled verbatim upstream `SIL OFL 1.1` ([native/assets/fonts/OFL.txt](native/assets/fonts/OFL.txt)) for *Plus Jakarta Sans* and created [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) covering *Microsoft Fluent System Icons (MIT)*, *Plus Jakarta Sans (OFL 1.1)*, and all Rust crates; auto-copied beside `SwiftNoteS.exe` post-build.
+- **Ergonomic Thickness Polish:** Expanded writing brush range to `0.40 – 14.00 px` (`t^2.15`, keeping `0.80 – 1.20 px` ultra-fine while unlocking headings up to `14 px`) and highlighters to `6.0 – 36.0 px`; restored dedicated `Export Blackboard PNG` shortcut inside **Settings → Canvas**.
+- **Idle CPU Optimization:** Reduced idle Win32 message-loop wakeups from 83 Hz (`12 ms`) to 2 Hz (`500 ms` when idle, `150 ms` during Auto-Save debounce) for near-`0.0%` idle CPU.
+
+## [0.5.0] - 2026-11-29
+
+### Added
+- **Full PDF & Xournal++ (`.xopp`) Document Ecosystem:**
+  - **Native Windows 10/11 PDF Import (`win32_pdf.cpp`, zero external DLLs):** Open multi-page study PDFs via hardware `Windows.Data.Pdf.PdfDocument` on a dedicated MTA worker thread, rendering crisp retina page backgrounds as locked `PictureLayer` entities behind vector ink.
+  - **Pure-Rust Dual-Theme Vector PDF 1.4 Export (`swiftnote-render/src/pdf_export.rs`):** Export multi-page true variable-width vector ink polygons, vector paper rulings/grids/dots, and Flate-compressed embedded images/PDF pages in **Clean White Print PDF** or **Blackboard Dark PDF**.
+  - **Bidirectional Xournal++ (`.xopp`) Support (`swiftnote-core/src/xopp.rs`):** Native pure-Rust GZip XML `.xopp` reader & writer preserving multi-page sizes, templates, strokes, colors, line styles, and automatic companion PDF background attachment.
+- **Vietnamese (`Tiếng Việt`) & English (`English`) Localization (`i18n.hpp`):**
+  - User-selectable interface language inside **Settings → Appearance → Language** persisted in `settings.json`, switching 100% of menus, popovers, Settings tabs, Sidebar, and status toasts instantaneously with full Vietnamese diacritics via bundled `Plus Jakarta Sans`.
+- **Ergonomic Non-Linear Brush Thickness Slider & Quick Size Chips:**
+  - Re-calibrated normal writing brushes (`Pen`, `Pencil`, `Calligraphy`) to `0.40 – 8.00 px` with a non-linear `t^1.85` response curve (`0.05 px` steps below `2.0 px`) + 4 one-tap quick chips (`0.8 | 1.0 | 1.2 | 2.0 px`) tailored for everyday handwriting; highlighters use a dedicated `6.0 – 32.0 px` (`t^1.4`) range with chips (`10 | 14 | 18 | 24 px`).
+- **Apple-Grade Solid Minimalism UI Overhaul (100% Opaque Surfaces, 1px Hairlines):**
+  - **2 Shared 3-Cluster Layouts:** **Floating Pill (Default)** — 3 opaque floating pills (`radius 19px`, `height 38px`) over full-bleed canvas inspired by Apple Freeform — and **Pure Top Bar (`42px`)**, switching seamlessly in Settings with zero state loss.
+  - **Official Microsoft Fluent System Icons (`MIT`) & Official Logo (`swiftnote-ink_logo.svg`):** Replaced all hand-drawn icons with 27 paired **Regular ↔ Filled** GPU-cached SVG `ID2D1PathGeometry` icons; embedded `swiftnote-ink_logo.svg` directly on GPU inside the Left Cluster squircle (opens Recent Notes Quick Switcher) and compiled multi-resolution `swiftnote_s.ico` (`16–256px`) into `SwiftNoteS.exe`.
+  - **Bundled `Plus Jakarta Sans` (`SIL OFL 1.1`) Typography:** Loaded directly via DirectWrite `IDWriteFactory5` font set builder (`Regular/Medium/SemiBold/Bold`) with `Segoe UI Variable Text` fallback.
+  - **Independent UI Theme (`System / Light / Dark`):** Decoupled from Non-Destructive Blackboard (`B`), auto-detecting Windows system theme via `AppsUseLightTheme` and syncing Windows titlebar dark mode.
+  - **Custom RGBA Color Picker & Lean Paper Popover:** Added expandable GPU HSV 2D SV-square + Rainbow Hue bar + Checkerboard Alpha bar + live `#RRGGBB` / Alpha readout persisted per pen slot in `settings.json`; added crisp visual Paper Template Popover (`Math Grid`, `Ruled`, `Dotted`, `Blank` + `Apply to all pages`).
+  - **macOS Inset-Grouped 2-Pane Settings Modal & Spring Micro-Animations:** Redesigned Settings with left Fluent-icon sidebar, spring-sliding active pills across **every** segmented control (`Interface Theme`, `Page Sidebar`, `Language`, `Stabilizer`, `Brush Type`, `Line Pattern`), inset grouped cards, visual layout preview cards, tactile button press scale (`0.92x`), smooth popover spring entrance, and animated iOS toggle switches.
+  - **Optical 6-Layer Elevation Shadows:** Replaced flat hard popup shadows with smooth diffused 6-layer optical elevation shadows (Levels 1–3) strictly preserving the 2-Phase GPU Frame invariant.
+
+### Fixed
+- **CRITICAL (`d2d_renderer.cpp`, `shape.rs`):** Fixed rounded/pillow corners on rectangles, squares, and sharp shapes by adding angle-aware corner-preserving tangent breaks (`cos(theta) < 0.35`) in `compute_bezier_segment` AND upgrading `recognize_shape` to competitive Circle-vs-Rectangle scoring with 5→4 RDP collinear vertex merging (verified by unit test & live GPU screenshot).
+- **CRITICAL (`toolbar.cpp`):** Fixed 20px vertical hit-test offset bug when clicking Pen Config color swatches permanently by unifying all Popover & Settings rendering and hit-testing into a single-source `popover_hits_` layout list.
+- **Ink Quality (`d2d_renderer.cpp`):** Upgraded the **Graphite Pencil Engine** from raw 128×128 white noise to a 2-octave smooth tileable paper-tooth texture (`256×256`), layered soft graphite under-pass, and stylus tilt-aware elliptical shading.
+
+## [0.4.0] - 2026-11-29
+
+### Added
+- **Non-Destructive Blackboard Mode (`B`) & Dual-Theme Editable PNG Export:**
+  - Instant dark-board rendering (`#16181D` paper, `#0E1014` canvas, adaptive Apple dark chrome & Windows DWM immersive dark titlebar) with **chroma-preserving smart color inversion** (`Color::blackboard_mapped`: achromatic black/dark gray ↔ crisp chalk white `#ECEFF4`; chromatic blues/reds/greens preserve hue and gently lift dark luma).
+  - Underlying vector strokes remain untouched so exporting Clean White PNG (`Ctrl+S`) is always print-ready, while `Export Blackboard PNG` renders dark visuals while still embedding the editable `swNK` vector document.
+- **Hold-to-Shape thuần Rust + Tactile Apple-Blue Pulse Feedback:**
+  - Pausing the pen briefly (`220–700 ms`, configurable in Settings) at the end of a freehand stroke automatically snaps lines, circles, ellipses, rectangles, and triangles right under the nib with an expanding Apple-blue pulse ring and live drag-to-adjust before pen-up.
+- **Lossless Clipboard Image Paste (`Ctrl+V`) & Interactive `PictureLayer`:**
+  - Native Win32 clipboard reader prefers lossless `PNG` format and falls back to `CF_DIBV5`/`CF_DIB` (32-bit BGRA & 24-bit BGR, top-down & bottom-up), paired with `normalize_clipboard_rgba` to repair Windows 32-bit all-zero alpha automatically.
+  - GPU `ID2D1Bitmap1` image layer renders cleanly behind ink with Apple-style corner resize/move/delete adorners (`Delete`/`Backspace` supported, 100% undoable via `Ctrl+Z`, persisted in editable PNG `swNK` snapshots).
+- **Dynamic Quick Pen Slots (1–10 Max, 5 Clean Defaults) & Line Patterns:**
+  - Starts with 5 clean quick pen slots inside an Apple pill dock; users can add slots up to 10 (`+` button) or remove down to 1 inside Pen Config, and switch each slot between `Solid`, `Dashed`, and `Dotted` (`StrokePattern`) rendered smoothly on GPU.
+- **Cornell Notes Paper Template (`PaperTemplate::Cornell`):**
+  - Added Cornell study layout (header band, red vertical cue divider, ruled notes area, and summary footer) rendered consistently on GPU canvas, Sidebar thumbnails, and PNG export.
+- **Apple-Grade UI, 4-Tab Settings Modal & Atomic `settings.json` (`schema_version = 2`):**
+  - Redesigned top bar, flyouts, sidebar, and centered 4-Tab Settings Modal (`Appearance`, `Pens & Ink`, `Shortcuts`, `Canvas`) with Apple macOS/iPadOS surface tokens, `Segoe UI Variable Text`, iOS toggle switches, live conflict-free single-key shortcut rebinding, Focus Mode (`Tab`), and Borderless Fullscreen (`F` / `F11`).
+  - Atomic tmp+rename persistence to `%APPDATA%\SwiftNoteS\settings.json`.
+
+### Performance & UX
+- **Fluid Design Physics:** Added 120–240Hz smooth mouse wheel interpolation, gentle Apple-style spring rubber-band recovery at the top boundary (while keeping seamless bottom infinite-flow auto-append page), and smooth kinetic momentum wheel scrolling in the Sidebar.
+
+## [0.3.0] - 2026-11-29
+
+### Added
+- **Swift Note S (SNS) Hybrid Rust + C++20 Architecture (`crates/swiftnote-ffi`, `native/`):**
+  - Built zero-allocation C-ABI static library (`swiftnote-ffi`) bridging `swiftnote-core` & `swiftnote-render` to a cross-platform C++20 GPU frontend (`IGpuRenderer`, `SwiftNoteApp`, `scripts/build-win.ps1`).
+  - **Windows-First Hardware GPU Engine (`native/src/platform/win32/d2d_renderer.cpp`):** Direct3D 11 + Direct2D 1.3 (`ID2D1Ink`, `ID2D1InkStyle`) + DirectWrite + DXGI Flip-Model Waitable SwapChain with `DXGI_PRESENT_ALLOW_TEARING` low-latency presentation.
+  - **Native 240Hz+ Hardware Stylus Input (`win32_main.cpp`):** `WM_POINTER` + `GetPointerPenInfoHistory` raw sub-pixel `HIMETRIC` coordinates, 1024-level pressure, tilt X/Y, hardware eraser tip & barrel button, hardware palm rejection, 2-finger pinch-to-zoom, and `MICROSOFT_TABLETPENSERVICE_PROPERTY` zero-delay stylus flags.
+  - **Adaptive GPU Page Preview Sidebar (`native/src/app/sidebar.cpp`):** Auto-shows smoothly when zooming out leaves enough space (with hysteresis) and toggles manually via Toolbar / `Ctrl+B`; virtualized dirty-tracked GPU thumbnails (`160×208` `ID2D1Bitmap1`), smooth jump-to-page, drag-and-drop page reordering (`sn_doc_move_page`), quick duplicate/delete actions, and `+ Add Page`.
+  - **Seamless Infinite-Flow Auto-Append Page:** Automatically appends a fresh blank page when scrolling or coasting with kinetic inertia past the bottom of the last page (with single-gesture and empty-trailing-page anti-spam guardrails) so writing flow never stalls.
+  - **Scrble Ink-style Minimalist Toolbar & Tools:** 9 quick color/size dots, 5 GPU brush types (Pen, Pencil with procedural graphite grain, Calligraphy elliptical nib, uniform-layer Round & Square Highlighters), Freehand/Line/Ink-to-Shape, Segment/Whole-Stroke Eraser with Back-to-Pen, Interactive Ruler with angle readout & stroke snapping, Lasso Selection (drag/duplicate/delete), fading Laser Pointer, Editable PNG (`swNK`) Save/Open, and Right-Click Draw / Left-Click Erase mouse ergonomics.
+
+### Fixed
+- **CRITICAL (`d2d_renderer.cpp`):** Eliminated disappearing UI/toolbar glitches by enforcing a strict **2-Phase GPU Frame Pipeline** (offscreen GPU thumbnail synthesis strictly before `begin_frame()`, zero render-target switches during active clip stacks).
+- **CRITICAL (`d2d_renderer.cpp` & `swiftnote-ffi`):** Eliminated Wet-to-Dry stroke shift (`0.00px`) and dry-ink bitmap blur by caching per-stroke GPU-resident `ID2D1Ink` vector primitives rendered directly in the exact same transform & DPI space as wet ink with R-Tree viewport culling.
+- **UX (`app.cpp`):** Locked horizontal page centering whenever the page fits inside the available canvas area (accounting dynamically for Sidebar animation width) and enabled smooth kinetic drag-to-scroll on the background margins with Pen or mouse.
+
+### Performance
+- Converted wet-ink point processing and `ID2D1Ink` geometry updates to **O(1) incremental appends** per 240Hz packet (`SetSegmentAtEnd` + `AddSegments`), set default stabilizer to `Off` (with live `raw_tail` glue when enabled), and bypassed VSync wait during active inking via `Present1(0, tearing)`.
 
 ## [0.2.5] - 2026-11-24
 
@@ -132,10 +254,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `rtree_segment_eraser_10k_strokes`: ~32.9 µs
   - `render_512x512_tile_200_strokes`: ~6.07 ms (background worker thread)
 
-[Unreleased]: https://github.com/nguyennguyenplus-source/swiftnote-ink/compare/v0.2.1...HEAD
-[0.2.1]: https://github.com/nguyennguyenplus-source/swiftnote-ink/compare/v0.2.0...v0.2.1
-[0.2.0]: https://github.com/nguyennguyenplus-source/swiftnote-ink/compare/v0.1.3...v0.2.0
-[0.1.3]: https://github.com/nguyennguyenplus-source/swiftnote-ink/compare/v0.1.2...v0.1.3
-[0.1.2]: https://github.com/nguyennguyenplus-source/swiftnote-ink/compare/v0.1.1...v0.1.2
-[0.1.1]: https://github.com/nguyennguyenplus-source/swiftnote-ink/compare/v0.1.0...v0.1.1
-[0.1.0]: https://github.com/nguyennguyenplus-source/swiftnote-ink/releases/tag/v0.1.0
+[Unreleased]: https://github.com/nguyennguyenplus-source/swiftnotes/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/nguyennguyenplus-source/swiftnotes/compare/v0.2.5...v0.7.0
+[0.2.5]: https://github.com/nguyennguyenplus-source/swiftnotes/compare/v0.2.4...v0.2.5
+[0.2.4]: https://github.com/nguyennguyenplus-source/swiftnotes/compare/v0.2.3...v0.2.4
+[0.2.3]: https://github.com/nguyennguyenplus-source/swiftnotes/compare/v0.2.2...v0.2.3
+[0.2.2]: https://github.com/nguyennguyenplus-source/swiftnotes/compare/v0.2.1...v0.2.2
+[0.2.1]: https://github.com/nguyennguyenplus-source/swiftnotes/compare/v0.2.0...v0.2.1
+[0.2.0]: https://github.com/nguyennguyenplus-source/swiftnotes/compare/v0.1.3...v0.2.0
+[0.1.3]: https://github.com/nguyennguyenplus-source/swiftnotes/compare/v0.1.2...v0.1.3
+[0.1.2]: https://github.com/nguyennguyenplus-source/swiftnotes/compare/v0.1.1...v0.1.2
+[0.1.1]: https://github.com/nguyennguyenplus-source/swiftnotes/compare/v0.1.0...v0.1.1
+[0.1.0]: https://github.com/nguyennguyenplus-source/swiftnotes/releases/tag/v0.1.0

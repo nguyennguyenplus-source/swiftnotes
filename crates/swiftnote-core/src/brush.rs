@@ -30,6 +30,16 @@ impl Color {
         Self { r, g, b, a }
     }
 
+    #[must_use]
+    pub const fn transparent() -> Self {
+        Self {
+            r: 0,
+            g: 0,
+            b: 0,
+            a: 0,
+        }
+    }
+
     /// Relative luminance heuristic in `[0.0, 1.0]` used to adapt ruled/grid line contrast.
     #[must_use]
     pub fn is_dark(self) -> bool {
@@ -37,6 +47,49 @@ impl Color {
             0.2126 * f64::from(self.r) + 0.7152 * f64::from(self.g) + 0.0722 * f64::from(self.b);
         luma < 110.0
     }
+
+    /// Chroma-preserving Non-Destructive Blackboard color mapping (`chroma <= 28` inverts cleanly
+    /// between black/gray and soft chalk white `#ECEFF4`; chromatic colors preserve hue and lift
+    /// luminance gently when too dark for `#16181D`).
+    #[must_use]
+    pub fn blackboard_mapped(self) -> Self {
+        let max_c = self.r.max(self.g).max(self.b);
+        let min_c = self.r.min(self.g).min(self.b);
+        let chroma = max_c - min_c;
+
+        if chroma <= 28 {
+            // Achromatic ink: map dark ink (#18181B) -> crisp chalk white (#ECEFF4) and vice versa
+            let inv = |v: u8| -> u8 {
+                let t = 1.0 - (f32::from(v) / 255.0);
+                let mapped = 22.0 + t * (240.0 - 22.0);
+                mapped.clamp(22.0, 244.0) as u8
+            };
+            return Self::rgba(inv(self.r), inv(self.g), inv(self.b), self.a);
+        }
+
+        // Chromatic ink: preserve exact hue, boost lightness if perceived luma is too dark on #16181D
+        let luma =
+            0.2126 * f32::from(self.r) + 0.7152 * f32::from(self.g) + 0.0722 * f32::from(self.b);
+        if luma >= 105.0 {
+            return self;
+        }
+        let target_luma = 128.0_f32;
+        let boost = ((target_luma - luma) / (255.0 - luma).max(1.0)).clamp(0.0, 0.55);
+        let lift = |v: u8| -> u8 {
+            let fv = f32::from(v);
+            (fv + (255.0 - fv) * boost).clamp(0.0, 255.0) as u8
+        };
+        Self::rgba(lift(self.r), lift(self.g), lift(self.b), self.a)
+    }
+}
+
+/// Stroke line pattern (Solid, Dashed, Dotted).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum StrokePattern {
+    #[default]
+    Solid,
+    Dashed,
+    Dotted,
 }
 
 /// Brush tip types mirroring Scrble Ink v6.8.6.0 (`PenPen`, `PenPencil`, `PenCalligraphy`,
@@ -71,6 +124,9 @@ pub struct BrushStyle {
     pub width: f32,
     /// Pressure sensitivity in `[0.0, 1.0]` (`0.0` = uniform width).
     pub pressure_sensitivity: f32,
+    /// Stroke pattern (`Solid`, `Dashed`, `Dotted`).
+    #[serde(default)]
+    pub pattern: StrokePattern,
 }
 
 impl BrushStyle {
@@ -94,7 +150,14 @@ impl BrushStyle {
             color,
             width: safe_width,
             pressure_sensitivity: safe_sens,
+            pattern: StrokePattern::Solid,
         }
+    }
+
+    #[must_use]
+    pub const fn with_pattern(mut self, pattern: StrokePattern) -> Self {
+        self.pattern = pattern;
+        self
     }
 
     /// Maximum half-width used to inflate bounding boxes conservatively so tilted pencils,
@@ -176,13 +239,14 @@ pub enum InputMode {
     TouchOrMouse,
 }
 
-/// Procedural crisp paper backgrounds available in Phase 1.
+/// Procedural crisp paper backgrounds available in Swift Note S.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub enum PaperTemplate {
     Blank,
     Ruled { spacing_px: f64 },
     MathGrid { spacing_px: f64 },
     Dotted { spacing_px: f64 },
+    Cornell { spacing_px: f64 },
 }
 
 impl Default for PaperTemplate {

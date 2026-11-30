@@ -1,18 +1,39 @@
-# Swift Note (`swiftnote-ink`) — Project Guidelines (AGENTS.md)
+# Swift Note S (`swiftnote-ink` / SNS) — Project Guidelines (AGENTS.md)
 
-> Curated project rules synthesized from `affaan-m/ecc` (Rust rules & reviewer checklist), `multica-ai/andrej-karpathy-skills`, and `obra/superpowers` for building **Swift Note (SwiftNote)** — a Linux-native, low-latency handwriting and note-taking application in **Rust + GTK4**.
+> Curated project rules synthesized from `affaan-m/ecc` (Rust rules & reviewer checklist), `multica-ai/andrej-karpathy-skills`, and `obra/superpowers` for building **Swift Note S (SNS)** — a high-performance, ultra-low-latency handwriting and note-taking application in **Hybrid Rust + C++20 (Windows-first GPU Direct2D 1.3, Linux-ready)**.
 
 ---
 
 ## 1. Project Context & Architecture Boundaries
 
-- **App Name:** Swift Note (`SwiftNote`)
-- **Repository:** `https://github.com/nguyennguyenplus-source/swiftnote-ink`
-- **License:** `GPL-3.0-or-later` (preserve `LICENSE` untouched).
-- **Target OS:** Linux (Zorin OS 18.1 Core / Ubuntu 24.04 LTS / GNOME, supporting both Wayland `zwp_tablet_v2` and X11 XInput2).
-- **Tech Stack:** Rust + GTK4 (`gtk4-rs`, Libadwaita) + Tiled 2D rendering (`tiny-skia` + background worker pool, extensible to `wgpu`/`vello`).
-- **Quality Bar:** Feature parity and ink latency/rendering performance must be **equal to or better than Scrble Ink v6.8.6.0**.
-- **Crate Separation:** Keep the document/ink/geometry/storage engine (`swiftnote-core`) and 2D renderer (`swiftnote-render`) strictly OS-independent, and isolate GTK4 / Linux portal / Wayland-X11 integration in `swiftnote-gtk`. This keeps core logic fast to unit-test and benchmark headlessly (`cargo test`, `cargo bench`).
+- **App Name:** Swift Note S (`SNS` / binary `SwiftNoteS.exe` on Windows)
+- **Repository:** `https://github.com/nguyennguyenplus-source/swiftnotes`
+- **License:** `PolyForm-Noncommercial-1.0.0` (preserve `LICENSE`, `THIRD_PARTY_NOTICES.md`, and `native/assets/fonts/OFL.txt` untouched).
+- **North Star Principle:** Ultra-smooth, simple & effective, lightweight, minimal RAM & idle CPU footprint (`0%` idle CPU, bounded LRU GPU/PDF caches, background zero-jank `.swnote` Auto-Save).
+- **Unified Native Document Format:** `.swnote` (ZIP container shared between SNS & SNX, embedding original PDFs verbatim via `Store` + per-page compressed `.snpage` vector shards + content-addressed assets + unknown-field round-trip preservation).
+- **Target OS:** **Windows-first** (Win32 Per-Monitor DPI v2, `WM_POINTER` 240Hz+ raw `HIMETRIC` stylus input, Direct3D 11 + Direct2D 1.3 `ID2D1Ink` + DirectWrite + DXGI Flip-Model Waitable/Tearing SwapChain), designed cleanly for **Linux** (cross-platform C++20 `IGpuRenderer` & `SwiftNoteApp` controller ready for Skia/Vulkan + Wayland/X11; legacy `swiftnote-gtk` preserved).
+- **Tech Stack:**
+  - **Rust Core (`crates/swiftnote-core`, `crates/swiftnote-ffi`, `crates/swiftnote-render`):** OS-independent document model, multi-page sheets, `rstar` R-Tree spatial index, cusp-preserving stabilizer, segment/stroke eraser, lasso selection, Ink-to-Shape, undo/redo, editable PNG (`swNK`) persistence, exposed via zero-alloc C-ABI `staticlib` (`swiftnote-ffi`).
+  - **C++20 GPU Frontend (`native/`):** Cross-platform editor controller (`src/app/`) + platform GPU/input backends (`src/platform/win32/`, future `src/platform/linux/`).
+- **Quality Bar:** Ink smoothness, visual sharpness, input-to-photon latency, and architectural efficiency MUST be **equal to or better than Scrble Ink (SI) v6.8.6.0** — never patch symptoms with hacky workarounds.
+- **2-Phase GPU Frame Invariant (MANDATORY):** Never call `EndDraw()` or switch D2D render targets inside `begin_frame() .. end_frame()`. All offscreen thumbnail/cache updates MUST run in Phase 1 strictly before `begin_frame()`. Wet Ink and Dry Ink MUST share the exact same Bezier math, DPI, and transform space (`0.00px` wet-to-dry shift, vector-sharp at 25%–800% zoom).
+- **C++20 Build Bar:** `native/` MUST compile cleanly with MSVC `/W4` (zero warnings) via `scripts/build-win.ps1 -Test` and link `target/release/swiftnote_ffi.lib`.
+
+### 1.1 Language Division & Ecosystem Guardrails (MANDATORY)
+
+- **Rust Core & Render (`swiftnote-core`, `swiftnote-render`):** Own 100% of document models, geometry/spatial algorithms, new interactive session state machines, atomic persistence (`.swnote`, `.xopp`, PNG `swNK`), and PDF export (lossless overlay + TrueType `CIDFontType2` / `ToUnicode` Unicode fonts). Write new business/session logic in `swiftnote-core` so it is directly unit/property-testable in pure Rust.
+- **Rust FFI (`swiftnote-ffi`) — Thin, Modular C-ABI Adapter:**
+  - Keep `swiftnote-ffi` split by domain (`types`, `autosave`, `guard`, `engine`, `settings_doc`, `inking`, `selection`, `objects`, `persistence`) and avoid adding new business logic directly in FFI; prefer compact command/struct APIs over proliferating single-field setters.
+  - Pure modules (`types.rs`, `autosave.rs`) MUST remain zero-`unsafe`; do NOT re-introduce crate-wide `#![allow(unsafe_code)]`.
+  - Every `extern "C"` entrypoint MUST stay wrapped in `ffi_guard` (`catch_unwind`). **NEVER set `panic = "abort"` in `[profile.release]`** (unwinding is required to prevent UB across the FFI boundary).
+  - Any `#[repr(C)]` struct or C-ABI signature change MUST update `native/include/swiftnote_ffi.h`, `SnAbiLayout`, and bump `SN_ABI_VERSION`, verified by `SwiftNoteS_Tests.exe`.
+- **C++20 Native Frontend (`native/`):** Focus strictly on C++20's strengths — 240Hz+ stylus input (`WM_POINTER`), Direct3D 11 / Direct2D 1.3 `ID2D1Ink` (Windows) and future Skia/Vulkan (Linux Milestone 2), OS bridges (`C++/WinRT Windows.Data.Pdf`, `IFileOpenDialog`/`IFileSaveDialog`, rotating diagnostics log & lazy `dbghelp.dll` minidump), and minimal custom UI chrome (`src/app/`).
+  - Never use `<filesystem>` for UTF-8 Windows paths inside `src/app/` (use UTF-16 Win32 `PlatformHost` helpers).
+  - Keep `app.manifest` (`PerMonitorV2`, `longPathAware`, `UTF-8`) and `app.rc` (`VS_VERSION_INFO`) synced with `CMakeLists.txt` (`PROJECT_VERSION`).
+- **Lean Ecosystem & Footprint Guardrail:**
+  - Keep `swiftnote-render` feature-gated (`tile-cache` / `rayon` disabled for `swiftnote-ffi`, enabled only for `swiftnote-gtk`) so `SwiftNoteS.exe` carries zero dead CPU-tile/threadpool weight.
+  - Prefer zero-dependency pure-Rust crates (`zlib-rs`, `ttf-parser`) and lazy on-disk assets (`fonts/`) to keep the Windows portable bundle ultra-lean (~1.5–2 MB ZIP, zero external runtime DLLs, `0%` idle CPU).
+  - Before release, verify `.\scripts\package-win.ps1` passes (version sync check between `Cargo.toml` & `native/CMakeLists.txt`, full build, `SwiftNoteS_Tests.exe`, portable ZIP + `.sha256`).
 
 ---
 
@@ -62,22 +83,22 @@
 
 ## 5. Git Workflow, Semantic Versioning & Release Management (MANDATORY)
 
-Every commit, version bump, and push to `https://github.com/nguyennguyenplus-source/swiftnote-ink` MUST follow these rules without exception:
+Every commit, version bump, and push to `https://github.com/nguyennguyenplus-source/swiftnotes` MUST follow these rules without exception:
 
 1. **Conventional Commits:**
    - Format: `<type>(<optional-scope>): <concise imperative summary>`
    - Allowed types: `feat`, `fix`, `perf`, `refactor`, `test`, `docs`, `chore`, `build`, `ci`.
-   - Scopes: `core`, `render`, `gtk`, `workspace`, `release`, `scripts`, `docs`.
+   - Scopes: `core`, `ffi`, `render`, `native`, `win32`, `gtk`, `workspace`, `release`, `scripts`, `docs`.
    - Keep commits atomic and logical — never dump unrelated changes into one vague commit like `"update"` or `"wip"`.
-2. **Semantic Versioning (`MAJOR.MINOR.PATCH` in `[workspace.package].version`):**
+2. **Semantic Versioning (`MAJOR.MINOR.PATCH` synchronized across `[workspace.package].version` in `Cargo.toml` AND `project(SwiftNoteS VERSION X.Y.Z)` in `native/CMakeLists.txt`):**
    - Pre-1.0 development (`0.MINOR.PATCH`):
-     - Bump **`MINOR`** (`0.1.0` → `0.2.0` → `0.3.0` → ...) when completing a major feature phase or breaking core/file-format change.
-     - Bump **`PATCH`** (`0.1.0` → `0.1.1`) for bug fixes, performance improvements, or small UI polish.
-   - Bump to **`1.0.0`** when full Scrble Ink feature parity & stable open file format are reached.
-   - All workspace crates inherit `version.workspace = true` so versions stay strictly synchronized.
-3. **Changelog Discipline (`CHANGELOG.md`):**
+     - Bump **`MINOR`** (`0.2.5` → `0.3.0` → `0.4.0` → ...) when completing a major feature phase or architectural/file-format milestone.
+     - Bump **`PATCH`** (`0.3.0` → `0.3.1`) for bug fixes, latency/performance improvements, or focused UX polish.
+   - Bump to **`1.0.0`** when full Scrble Ink parity & Windows + Linux production readiness are reached.
+   - Every Rust crate inherits `version.workspace = true` AND `native/CMakeLists.txt` MUST match `Cargo.toml` identically on every release.
+3. **Changelog & Spec Discipline (`CHANGELOG.md` + Architecture Spec):**
    - Follow [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) (`[Unreleased]` at top, plus dated `[X.Y.Z] - YYYY-MM-DD` sections with `Added`, `Changed`, `Fixed`, `Performance`, `Removed`).
-   - Update `CHANGELOG.md` whenever shipping a feature, fix, or version bump — never let code ship without changelog traceability.
+   - Update `CHANGELOG.md` and keep architecture specs synchronized whenever shipping a feature, fix, or version bump — never let code ship without changelog & version traceability.
 4. **Tagging & Pushing Discipline:**
    - Every version bump MUST have an **annotated Git tag** matching the exact workspace version: `git tag -a vX.Y.Z -m "Release vX.Y.Z: <summary>"`.
    - Before every push to `origin`:

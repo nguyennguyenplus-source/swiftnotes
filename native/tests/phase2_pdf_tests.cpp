@@ -1,0 +1,496 @@
+#include "platform/win32/win32_diag.hpp"
+#include "platform/win32/win32_pdf.hpp"
+#include "swiftnote/app.hpp"
+
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <objbase.h>
+
+#include <climits>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <string>
+#include <type_traits>
+#include <vector>
+
+static_assert(std::is_standard_layout_v<SnRect>, "SnRect must be standard-layout for C-ABI");
+static_assert(std::is_standard_layout_v<SnColor>, "SnColor must be standard-layout for C-ABI");
+static_assert(std::is_standard_layout_v<SnBrushStyle>, "SnBrushStyle must be standard-layout for C-ABI");
+static_assert(std::is_standard_layout_v<SnInputSample>, "SnInputSample must be standard-layout for C-ABI");
+static_assert(std::is_standard_layout_v<SnStrokePoint>, "SnStrokePoint must be standard-layout for C-ABI");
+static_assert(std::is_standard_layout_v<SnStrokeView>, "SnStrokeView must be standard-layout for C-ABI");
+static_assert(std::is_standard_layout_v<SnImageView>, "SnImageView must be standard-layout for C-ABI");
+static_assert(std::is_standard_layout_v<SnShapeEdge>, "SnShapeEdge must be standard-layout for C-ABI");
+static_assert(std::is_standard_layout_v<SnShapeView>, "SnShapeView must be standard-layout for C-ABI");
+static_assert(std::is_standard_layout_v<SnTextView>, "SnTextView must be standard-layout for C-ABI");
+static_assert(std::is_standard_layout_v<SnSelectionInfo>, "SnSelectionInfo must be standard-layout for C-ABI");
+static_assert(std::is_standard_layout_v<SnPageInfo>, "SnPageInfo must be standard-layout for C-ABI");
+static_assert(std::is_standard_layout_v<SnToolState>, "SnToolState must be standard-layout for C-ABI");
+static_assert(std::is_standard_layout_v<SnShortcuts>, "SnShortcuts must be standard-layout for C-ABI");
+static_assert(std::is_standard_layout_v<SnCommitResult>, "SnCommitResult must be standard-layout for C-ABI");
+static_assert(std::is_standard_layout_v<SnEraseResult>, "SnEraseResult must be standard-layout for C-ABI");
+static_assert(std::is_standard_layout_v<SnDirtyResult>, "SnDirtyResult must be standard-layout for C-ABI");
+static_assert(std::is_standard_layout_v<SnPoint2D>, "SnPoint2D must be standard-layout for C-ABI");
+static_assert(std::is_standard_layout_v<SnAbiLayout>, "SnAbiLayout must be standard-layout for C-ABI");
+
+namespace {
+
+int g_failures = 0;
+
+#define CHECK(cond, msg)                                                      \
+    do {                                                                      \
+        if (!(cond)) {                                                        \
+            std::fprintf(stderr, "[FAIL] %s:%d: %s\n", __FILE__, __LINE__, msg); \
+            ++g_failures;                                                     \
+        }                                                                     \
+    } while (0)
+
+void write_u16(std::vector<uint8_t>& buf, size_t off, uint16_t v) {
+    buf[off + 0] = static_cast<uint8_t>(v & 0xFFu);
+    buf[off + 1] = static_cast<uint8_t>((v >> 8) & 0xFFu);
+}
+
+void write_u32(std::vector<uint8_t>& buf, size_t off, uint32_t v) {
+    buf[off + 0] = static_cast<uint8_t>(v & 0xFFu);
+    buf[off + 1] = static_cast<uint8_t>((v >> 8) & 0xFFu);
+    buf[off + 2] = static_cast<uint8_t>((v >> 16) & 0xFFu);
+    buf[off + 3] = static_cast<uint8_t>((v >> 24) & 0xFFu);
+}
+
+std::wstring utf8_to_wide_test(const std::string& s) {
+    if (s.empty()) return {};
+    int n = MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), nullptr, 0);
+    std::wstring w(static_cast<size_t>(n), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), w.data(), n);
+    return w;
+}
+
+std::string wide_to_utf8_test(const std::wstring& w) {
+    if (w.empty()) return {};
+    int n = WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()), nullptr, 0, nullptr, nullptr);
+    std::string s(static_cast<size_t>(n), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()), s.data(), n, nullptr, nullptr);
+    return s;
+}
+
+std::string build_minimal_valid_pdf() {
+    // Valid PDF 1.4 with 1 A4 page (595 x 842 pt) and proper xref table.
+    std::string pdf = "%PDF-1.4\n";
+    size_t off1 = pdf.size();
+    pdf += "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n";
+    size_t off2 = pdf.size();
+    pdf += "2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n";
+    size_t off3 = pdf.size();
+    pdf += "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] >>\nendobj\n";
+    size_t xref = pdf.size();
+    char tail[256]{};
+    std::snprintf(
+        tail,
+        sizeof(tail),
+        "xref\n0 4\n"
+        "0000000000 65535 f \n"
+        "%010zu 00000 n \n"
+        "%010zu 00000 n \n"
+        "%010zu 00000 n \n"
+        "trailer\n<< /Size 4 /Root 1 0 R >>\nstartxref\n%zu\n%%%%EOF\n",
+        off1,
+        off2,
+        off3,
+        xref
+    );
+    pdf += tail;
+    return pdf;
+}
+
+bool write_file_utf8(const std::string& path_utf8, const void* data, size_t len) {
+    const std::wstring wpath = utf8_to_wide_test(path_utf8);
+    HANDLE h = CreateFileW(wpath.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    DWORD written = 0;
+    BOOL ok = WriteFile(h, data, static_cast<DWORD>(len), &written, nullptr);
+    CloseHandle(h);
+    return ok && written == len;
+}
+
+void test_bmp_unpacker_guards() {
+    using namespace swiftnote;
+    uint32_t w = 0, h = 0;
+    std::vector<uint8_t> bgra;
+
+    // 1. Guard against INT32_MIN height (no signed overflow UB)
+    std::vector<uint8_t> bad_min_h(70, 0);
+    bad_min_h[0] = 'B';
+    bad_min_h[1] = 'M';
+    write_u32(bad_min_h, 10, 54);
+    write_u32(bad_min_h, 18, 2);
+    write_u32(bad_min_h, 22, static_cast<uint32_t>(INT32_MIN));
+    write_u16(bad_min_h, 28, 32);
+    write_u32(bad_min_h, 30, BI_RGB);
+    CHECK(!unpack_win32_bmp_to_bgra(bad_min_h, w, h, bgra), "INT32_MIN height must be rejected");
+
+    // 2. Reject unsupported RLE compression
+    std::vector<uint8_t> bad_rle(70, 0);
+    bad_rle[0] = 'B';
+    bad_rle[1] = 'M';
+    write_u32(bad_rle, 10, 54);
+    write_u32(bad_rle, 18, 2);
+    write_u32(bad_rle, 22, 2);
+    write_u16(bad_rle, 28, 32);
+    write_u32(bad_rle, 30, BI_RLE8);
+    CHECK(!unpack_win32_bmp_to_bgra(bad_rle, w, h, bgra), "BI_RLE8 compression must be rejected");
+
+    // 3. Valid 2x2 top-down 32-bit BGRA BMP
+    std::vector<uint8_t> ok_bmp(54 + 16, 0);
+    ok_bmp[0] = 'B';
+    ok_bmp[1] = 'M';
+    write_u32(ok_bmp, 10, 54);
+    write_u32(ok_bmp, 18, 2);
+    write_u32(ok_bmp, 22, static_cast<uint32_t>(-2)); // top-down
+    write_u16(ok_bmp, 28, 32);
+    write_u32(ok_bmp, 30, BI_RGB);
+    ok_bmp[54] = 0x11;
+    ok_bmp[55] = 0x22;
+    ok_bmp[56] = 0x33;
+    ok_bmp[57] = 0x00;
+    CHECK(unpack_win32_bmp_to_bgra(ok_bmp, w, h, bgra), "Valid 32-bit BMP must unpack");
+    CHECK(w == 2 && h == 2 && bgra.size() == 16, "Unpacked dimensions must be 2x2");
+    CHECK(bgra[0] == 0x11 && bgra[1] == 0x22 && bgra[2] == 0x33 && bgra[3] == 0xFF, "Alpha must be forced opaque");
+}
+
+void test_win32_pdf_vietnamese_path_and_errors() {
+    using namespace swiftnote;
+
+    wchar_t tmp_dir_w[MAX_PATH]{};
+    DWORD n = GetTempPathW(MAX_PATH, tmp_dir_w);
+    CHECK(n > 0 && n < MAX_PATH, "GetTempPathW succeeds");
+
+    const std::wstring vi_dir_w = std::wstring(tmp_dir_w, n) + L"SwiftNoteS_Tiếng_Việt_Test";
+    CreateDirectoryW(vi_dir_w.c_str(), nullptr);
+    const std::string vi_dir_utf8 = wide_to_utf8_test(vi_dir_w);
+
+    // 1. Valid PDF inside a Vietnamese UTF-8 path
+    const std::string good_pdf_path = vi_dir_utf8 + "\\Bài giảng Toán học.pdf";
+    const std::string pdf_data = build_minimal_valid_pdf();
+    CHECK(write_file_utf8(good_pdf_path, pdf_data.data(), pdf_data.size()), "Write valid PDF to Vietnamese path");
+
+    PdfProbeResult probe = probe_win32_pdf_file(good_pdf_path);
+    CHECK(probe.error.empty(), "Valid PDF probe must have empty error");
+    CHECK(probe.pages.size() == 1, "Valid PDF probe must return 1 page");
+    CHECK(probe.pdf_bytes.size() == pdf_data.size(), "Probe must return exact raw PDF bytes");
+    if (probe.pages.size() == 1) {
+        CHECK(probe.pages[0].width_pt > 590.0 && probe.pages[0].width_pt < 600.0, "Page width ~595pt");
+        CHECK(probe.pages[0].height_pt > 838.0 && probe.pages[0].height_pt < 846.0, "Page height ~842pt");
+    }
+
+    uint32_t rw = 0, rh = 0;
+    std::vector<uint8_t> bgra;
+    std::string render_err;
+    const bool rendered = render_win32_pdf_page_bgra(
+        "test-sha-vi",
+        probe.pdf_bytes.data(),
+        probe.pdf_bytes.size(),
+        0,
+        400,
+        rw,
+        rh,
+        bgra,
+        &render_err
+    );
+    CHECK(rendered && rw > 0 && rh > 0 && bgra.size() == static_cast<size_t>(rw) * rh * 4u,
+          "WinRT PDF page render must produce BGRA pixels");
+
+    // 2. Corrupt PDF must return clear error string (NEVER silent!)
+    const std::string corrupt_pdf_path = vi_dir_utf8 + "\\Hỏng.pdf";
+    const char* garbage = "this is definitely not a valid PDF document bytes 1234567890";
+    CHECK(write_file_utf8(corrupt_pdf_path, garbage, std::strlen(garbage)), "Write corrupt PDF");
+    PdfProbeResult bad_probe = probe_win32_pdf_file(corrupt_pdf_path);
+    CHECK(bad_probe.pages.empty(), "Corrupt PDF must yield 0 pages");
+    CHECK(!bad_probe.error.empty(), "Corrupt PDF must populate diagnostic error string");
+
+    // 3. Missing file must return clear error string (NEVER silent!)
+    PdfProbeResult missing = probe_win32_pdf_file(vi_dir_utf8 + "\\Không tồn tại.pdf");
+    CHECK(missing.pages.empty(), "Missing PDF must yield 0 pages");
+    CHECK(!missing.error.empty(), "Missing PDF must populate diagnostic error string");
+
+    // Cleanup
+    DeleteFileW(utf8_to_wide_test(good_pdf_path).c_str());
+    DeleteFileW(utf8_to_wide_test(corrupt_pdf_path).c_str());
+    RemoveDirectoryW(vi_dir_w.c_str());
+}
+
+void test_app_open_corrupt_pdf_preserves_current_document() {
+    using namespace swiftnote;
+    PlatformHost host{};
+    host.now_ms = []() -> uint64_t { return 1000; };
+    host.file_exists = [](const std::string&) { return false; };
+    host.remove_file = [](const std::string&) { return true; };
+    host.probe_pdf_file = [](const std::string&) {
+        PdfProbeResult r{};
+        r.error = "PDF is password-protected (0x80070056)";
+        return r;
+    };
+
+    SwiftNoteApp app(std::move(host));
+    SnEngine* eng = app.engine();
+    CHECK(eng != nullptr, "SwiftNoteApp creates engine");
+    CHECK(sn_doc_add_page(eng) == 1, "Add 2nd page before attempting corrupt PDF open");
+    CHECK(sn_doc_page_count(eng) == 2, "Current doc has 2 pages");
+
+    // Attempt to open a failing PDF: MUST NOT wipe the currently open 2-page document!
+    app.open_startup_file("C:\\fake\\locked.pdf");
+    CHECK(sn_doc_page_count(eng) == 2, "Failed PDF open must preserve existing 2-page document untouched");
+
+    // True 0% idle CPU: when completely idle (no animation, no toast, no autosave pending),
+    // next_idle_wait_ms() must return INFINITE (0xFFFFFFFF) for 0 wakeups/sec!
+    // Clear the error toast by advancing mock clock past toast duration.
+    // (For a brand new idle app with no toast, wait_ms is immediately INFINITE.)
+    PlatformHost idle_host{};
+    idle_host.now_ms = []() -> uint64_t { return 5000; };
+    idle_host.file_exists = [](const std::string&) { return false; };
+    idle_host.remove_file = [](const std::string&) { return true; };
+    SwiftNoteApp idle_app(std::move(idle_host));
+    CHECK(idle_app.next_idle_wait_ms() == 0xFFFFFFFFu, "Idle app must sleep INFINITE for 0% idle CPU");
+}
+
+void test_async_pdf_worker_non_blocking() {
+    using namespace swiftnote;
+    const std::string pdf_data = build_minimal_valid_pdf();
+    request_win32_pdf_page_async(
+        "async-sha-test",
+        reinterpret_cast<const uint8_t*>(pdf_data.data()),
+        pdf_data.size(),
+        0,
+        360,
+        nullptr,
+        0
+    );
+
+    std::vector<PdfAsyncPageResult> results;
+    for (int attempt = 0; attempt < 200 && results.empty(); ++attempt) {
+        Sleep(10);
+        drain_win32_pdf_async_results(results);
+    }
+    CHECK(results.size() == 1, "Async PDF worker must deliver 1 completed page");
+    if (!results.empty()) {
+        CHECK(results[0].ok, "Async PDF render must succeed");
+        CHECK(results[0].w > 0 && results[0].h > 0, "Async PDF render dimensions must be positive");
+        CHECK(results[0].bgra.size() == static_cast<size_t>(results[0].w) * results[0].h * 4u,
+              "Async PDF BGRA buffer size must match w*h*4");
+    }
+}
+
+void test_ffi_abi_layout_contract() {
+    CHECK(sn_abi_version() == SN_ABI_VERSION, "Rust sn_abi_version() must match C header SN_ABI_VERSION");
+
+    SnAbiLayout rust{};
+    sn_abi_layout(&rust);
+    CHECK(rust.abi_version == SN_ABI_VERSION, "SnAbiLayout.abi_version matches header");
+    CHECK(rust.struct_count == 18u, "SnAbiLayout covers all 18 repr(C) FFI structs");
+    CHECK(rust.sz_rect == sizeof(SnRect), "sizeof(SnRect) matches Rust");
+    CHECK(rust.sz_color == sizeof(SnColor), "sizeof(SnColor) matches Rust");
+    CHECK(rust.sz_brush_style == sizeof(SnBrushStyle), "sizeof(SnBrushStyle) matches Rust");
+    CHECK(rust.sz_input_sample == sizeof(SnInputSample), "sizeof(SnInputSample) matches Rust");
+    CHECK(rust.sz_stroke_point == sizeof(SnStrokePoint), "sizeof(SnStrokePoint) matches Rust");
+    CHECK(rust.sz_stroke_view == sizeof(SnStrokeView), "sizeof(SnStrokeView) matches Rust");
+    CHECK(rust.sz_image_view == sizeof(SnImageView), "sizeof(SnImageView) matches Rust");
+    CHECK(rust.sz_shape_edge == sizeof(SnShapeEdge), "sizeof(SnShapeEdge) matches Rust");
+    CHECK(rust.sz_shape_view == sizeof(SnShapeView), "sizeof(SnShapeView) matches Rust");
+    CHECK(rust.sz_text_view == sizeof(SnTextView), "sizeof(SnTextView) matches Rust");
+    CHECK(rust.sz_selection_info == sizeof(SnSelectionInfo), "sizeof(SnSelectionInfo) matches Rust");
+    CHECK(rust.sz_page_info == sizeof(SnPageInfo), "sizeof(SnPageInfo) matches Rust");
+    CHECK(rust.sz_tool_state == sizeof(SnToolState), "sizeof(SnToolState) matches Rust");
+    CHECK(rust.sz_shortcuts == sizeof(SnShortcuts), "sizeof(SnShortcuts) matches Rust");
+    CHECK(rust.sz_commit_result == sizeof(SnCommitResult), "sizeof(SnCommitResult) matches Rust");
+    CHECK(rust.sz_erase_result == sizeof(SnEraseResult), "sizeof(SnEraseResult) matches Rust");
+    CHECK(rust.sz_dirty_result == sizeof(SnDirtyResult), "sizeof(SnDirtyResult) matches Rust");
+    CHECK(rust.sz_point_2d == sizeof(SnPoint2D), "sizeof(SnPoint2D) matches Rust");
+}
+
+void test_app_controller_inking_undo_and_text_idle_cadence() {
+    using namespace swiftnote;
+    uint64_t mock_clock = 10000;
+    PlatformHost host{};
+    host.now_ms = [&mock_clock]() -> uint64_t { return mock_clock; };
+    host.file_exists = [](const std::string&) { return false; };
+    host.remove_file = [](const std::string&) { return true; };
+
+    SwiftNoteApp app(std::move(host));
+    app.on_resize(1280.0f, 800.0f);
+    CHECK(app.next_idle_wait_ms() == 0xFFFFFFFFu, "Freshly resized idle app must sleep INFINITE");
+
+    // 1. Simulate a 240Hz-style stylus stroke across the canvas
+    PointerPacket p0{};
+    p0.pointer_id = 7;
+    p0.device = PointerDevice::Pen;
+    p0.screen_x = 520.0f;
+    p0.screen_y = 260.0f;
+    p0.pressure = 0.55f;
+    p0.timestamp_ms = mock_clock;
+    app.on_pointer_down(p0);
+    CHECK(app.is_active_inking(), "Stylus down on canvas must enter active inking");
+
+    std::vector<PointerPacket> batch;
+    for (int i = 1; i <= 6; ++i) {
+        mock_clock += 4;
+        PointerPacket pt = p0;
+        pt.screen_x = 520.0f + static_cast<float>(i) * 18.0f;
+        pt.screen_y = 260.0f + static_cast<float>(i) * 9.0f;
+        pt.pressure = 0.6f;
+        pt.timestamp_ms = mock_clock;
+        batch.push_back(pt);
+    }
+    app.on_pointer_move_batch(batch.data(), batch.size());
+
+    mock_clock += 4;
+    PointerPacket p_up = batch.back();
+    p_up.timestamp_ms = mock_clock;
+    app.on_pointer_up(p_up);
+    CHECK(!app.is_active_inking(), "Stylus up must finish active inking");
+
+    SnPageInfo pinfo{};
+    CHECK(sn_doc_get_page_info(app.engine(), 0, &pinfo), "Page 0 info available");
+    CHECK(pinfo.stroke_count == 1u, "Stylus stroke committed to page 0");
+
+    SnToolState ts{};
+    sn_tool_get_state(app.engine(), &ts);
+    CHECK(ts.dirty && ts.can_undo, "Committed stroke marks doc dirty and undoable");
+
+    // 2. Undo (Ctrl+Z) & Redo (Ctrl+Y)
+    app.on_key_down('Z', true, false, false);
+    CHECK(sn_doc_get_page_info(app.engine(), 0, &pinfo) && pinfo.stroke_count == 0u,
+          "Ctrl+Z must undo committed stroke");
+    sn_tool_get_state(app.engine(), &ts);
+    CHECK(ts.can_redo, "Undo enables redo");
+
+    app.on_key_down('Y', true, false, false);
+    CHECK(sn_doc_get_page_info(app.engine(), 0, &pinfo) && pinfo.stroke_count == 1u,
+          "Ctrl+Y must redo committed stroke");
+
+    // 3. TextBox edit mode: Vietnamese UTF-32 input + low-power caret blink cadence
+    sn_tool_set_active(app.engine(), SN_TOOL_TEXT);
+    PointerPacket tclick{};
+    tclick.pointer_id = 1;
+    tclick.device = PointerDevice::Mouse;
+    tclick.screen_x = 640.0f;
+    tclick.screen_y = 320.0f;
+    tclick.timestamp_ms = mock_clock + 20;
+    app.on_pointer_down(tclick);
+    app.on_pointer_up(tclick);
+    CHECK(app.is_editing_text(), "Clicking canvas with Text tool enters text editing");
+    const uint32_t text_wait = app.next_idle_wait_ms();
+    CHECK(text_wait > 16u && text_wait <= 530u,
+          "Text edit mode must use low-power caret blink cadence (not 60Hz busy spin)");
+
+    app.on_text_char(0x0110u); // 'Đ'
+    app.on_text_char(0x1EC1u); // 'ề'
+    app.on_key_down(VK_ESCAPE, false, false, false);
+    CHECK(!app.is_editing_text(), "Escape exits text edit mode cleanly");
+
+    app.flush_autosave_now(true);
+}
+
+void test_win32_diagnostics_rotation_and_logging() {
+    using namespace swiftnote;
+    wchar_t tmp_dir_w[MAX_PATH]{};
+    const DWORD n = GetTempPathW(MAX_PATH, tmp_dir_w);
+    CHECK(n > 0 && n < MAX_PATH, "GetTempPathW succeeds for diagnostics test");
+
+    const std::wstring base_dir = std::wstring(tmp_dir_w, n) + L"SwiftNoteS_Nhật_Ký_Test";
+    const std::wstring logs_dir = base_dir + L"\\logs";
+    const std::wstring crashes_dir = base_dir + L"\\crashes";
+
+    // Clean any leftover files from an earlier interrupted run
+    DeleteFileW((logs_dir + L"\\swiftnote.log").c_str());
+    DeleteFileW((logs_dir + L"\\swiftnote.1.log").c_str());
+    DeleteFileW((logs_dir + L"\\swiftnote.2.log").c_str());
+    DeleteFileW((logs_dir + L"\\swiftnote.3.log").c_str());
+
+    init_win32_diagnostics(base_dir, 384ull, false);
+    CHECK(!get_win32_log_path().empty(), "Diagnostics log path initialized");
+
+    for (int i = 0; i < 14; ++i) {
+        log_win32_diag(
+            (i % 2 == 0) ? DiagLevel::Info : DiagLevel::Error,
+            "DIAG_TEST",
+            "Bản ghi kiểm thử tiếng Việt #" + std::to_string(i) + " — Swift Note S rotation check"
+        );
+    }
+    shutdown_win32_diagnostics();
+
+    const auto file_exists_w = [](const std::wstring& p) {
+        const DWORD a = GetFileAttributesW(p.c_str());
+        return a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY) == 0;
+    };
+
+    const std::wstring log0 = logs_dir + L"\\swiftnote.log";
+    const std::wstring log1 = logs_dir + L"\\swiftnote.1.log";
+    const std::wstring log2 = logs_dir + L"\\swiftnote.2.log";
+    const std::wstring log3 = logs_dir + L"\\swiftnote.3.log";
+
+    CHECK(file_exists_w(log0), "Active swiftnote.log must exist");
+    CHECK(file_exists_w(log1), "Rotated swiftnote.1.log must exist");
+    CHECK(file_exists_w(log2), "Rotated swiftnote.2.log must exist");
+    CHECK(!file_exists_w(log3), "Rotation must stay bounded (no swiftnote.3.log)");
+
+    // Read active log and verify UTF-8 Vietnamese payload + subsystem tag
+    HANDLE h = CreateFileW(log0.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    CHECK(h != INVALID_HANDLE_VALUE, "Open active swiftnote.log for verification");
+    if (h != INVALID_HANDLE_VALUE) {
+        std::string content(4096, '\0');
+        DWORD read = 0;
+        if (ReadFile(h, content.data(), static_cast<DWORD>(content.size()), &read, nullptr)) {
+            content.resize(read);
+        } else {
+            content.clear();
+        }
+        CloseHandle(h);
+        CHECK(content.find("[DIAG_TEST]") != std::string::npos, "Log line includes subsystem tag");
+        CHECK(content.find("tiếng Việt") != std::string::npos, "Log line preserves UTF-8 Vietnamese text");
+    }
+
+    DeleteFileW(log0.c_str());
+    DeleteFileW(log1.c_str());
+    DeleteFileW(log2.c_str());
+    RemoveDirectoryW(logs_dir.c_str());
+    RemoveDirectoryW(crashes_dir.c_str());
+    RemoveDirectoryW(base_dir.c_str());
+}
+
+} // namespace
+
+int main() {
+    std::setvbuf(stdout, nullptr, _IONBF, 0);
+    std::setvbuf(stderr, nullptr, _IONBF, 0);
+    std::printf("[INFO] Running SwiftNoteS_Tests...\n");
+    CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    test_ffi_abi_layout_contract();
+    std::printf("[INFO] 1/7 ABI layout OK\n");
+    test_bmp_unpacker_guards();
+    std::printf("[INFO] 2/7 BMP unpacker OK\n");
+    test_win32_pdf_vietnamese_path_and_errors();
+    std::printf("[INFO] 3/7 Win32 PDF Vietnamese OK\n");
+    test_app_open_corrupt_pdf_preserves_current_document();
+    std::printf("[INFO] 4/7 Corrupt PDF preserve OK\n");
+    test_async_pdf_worker_non_blocking();
+    std::printf("[INFO] 5/7 Async PDF worker OK\n");
+    test_app_controller_inking_undo_and_text_idle_cadence();
+    std::printf("[INFO] 6/7 App controller OK\n");
+    test_win32_diagnostics_rotation_and_logging();
+    std::printf("[INFO] 7/7 Diagnostics rotation OK\n");
+    swiftnote::clear_win32_pdf_cache();
+    swiftnote::shutdown_win32_pdf_worker();
+    CoUninitialize();
+
+    if (g_failures == 0) {
+        std::printf("[PASS] All Phase 2-5.5 Win32/PDF/UTF-8/ABI/Controller/Diag C++ tests passed!\n");
+        return 0;
+    }
+    std::fprintf(stderr, "[FAIL] %d assertion(s) failed.\n", g_failures);
+    return 1;
+}

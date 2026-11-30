@@ -1,10 +1,41 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use crate::{
-    CanvasPoint, Color, CoreError, PagePoint, PaperTemplate, Rect, Stroke, StrokeId, StrokeIndex,
+    CanvasPoint, Color, CoreError, ImageEntity, ImageId, PagePoint, PaperTemplate, Rect,
+    ShapeEntity, ShapeId, Stroke, StrokeId, StrokeIndex, TextEntity, TextId,
 };
+
+/// Embedded raw PDF file stored once per document (content-addressed by SHA-256, zero-copy `Arc`).
+#[derive(Debug, Clone)]
+pub struct PdfAsset {
+    pub sha256: String,
+    pub filename: String,
+    pub bytes: Arc<[u8]>,
+}
+
+/// Lightweight pointer on a `Page` referencing a specific 0-based page inside an embedded `PdfAsset`.
+/// Keeps RAM tiny even on 1,000-page textbooks by avoiding eager PNG rasterization!
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PdfPageRef {
+    pub asset_sha256: String,
+    pub page_index: u32,
+}
+
+/// Computes lowercase hex SHA-256 digest of a byte slice.
+#[must_use]
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    let digest = Sha256::digest(bytes);
+    let mut out = String::with_capacity(64);
+    for b in digest {
+        use std::fmt::Write as _;
+        let _ = write!(out, "{b:02x}");
+    }
+    out
+}
 
 /// Unique identifier for a page within a document.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -39,10 +70,19 @@ pub struct Page {
     pub background: Color,
     pub template: PaperTemplate,
     pub show_border_lines: bool,
+    pub pdf_bg: Option<PdfPageRef>,
+    /// Preserves app-specific extensions verbatim on SNS <-> SNX `.swnote` round-trip.
+    pub extensions: BTreeMap<String, serde_json::Value>,
     stroke_order: Vec<StrokeId>,
     strokes: HashMap<StrokeId, Stroke>,
     pub index: StrokeIndex,
     next_stroke_id: u64,
+    images: Vec<ImageEntity>,
+    next_image_id: u64,
+    shapes: Vec<ShapeEntity>,
+    next_shape_id: u64,
+    texts: Vec<TextEntity>,
+    next_text_id: u64,
 }
 
 impl Page {
@@ -54,11 +94,124 @@ impl Page {
             background: Color::WHITE,
             template: PaperTemplate::default(),
             show_border_lines: true,
+            pdf_bg: None,
+            extensions: BTreeMap::new(),
             stroke_order: Vec::new(),
             strokes: HashMap::new(),
             index: StrokeIndex::new(),
             next_stroke_id: 1,
+            images: Vec::new(),
+            next_image_id: 1,
+            shapes: Vec::new(),
+            next_shape_id: 1,
+            texts: Vec::new(),
+            next_text_id: 1,
         }
+    }
+
+    #[must_use]
+    pub fn alloc_shape_id(&mut self) -> ShapeId {
+        let id = ShapeId(self.next_shape_id);
+        self.next_shape_id += 1;
+        id
+    }
+
+    #[must_use]
+    pub fn shapes(&self) -> &[ShapeEntity] {
+        &self.shapes
+    }
+
+    #[must_use]
+    pub fn get_shape(&self, id: ShapeId) -> Option<&ShapeEntity> {
+        self.shapes.iter().find(|s| s.id == id)
+    }
+
+    pub fn insert_shape(&mut self, shape: ShapeEntity) -> Rect {
+        let bounds = shape.bounds();
+        if shape.id.0 >= self.next_shape_id {
+            self.next_shape_id = shape.id.0 + 1;
+        }
+        if let Some(slot) = self.shapes.iter_mut().find(|s| s.id == shape.id) {
+            *slot = shape;
+        } else {
+            self.shapes.push(shape);
+        }
+        bounds
+    }
+
+    pub fn remove_shape(&mut self, id: ShapeId) -> Option<ShapeEntity> {
+        let pos = self.shapes.iter().position(|s| s.id == id)?;
+        Some(self.shapes.remove(pos))
+    }
+
+    #[must_use]
+    pub fn alloc_text_id(&mut self) -> TextId {
+        let id = TextId(self.next_text_id);
+        self.next_text_id += 1;
+        id
+    }
+
+    #[must_use]
+    pub fn texts(&self) -> &[TextEntity] {
+        &self.texts
+    }
+
+    #[must_use]
+    pub fn get_text(&self, id: TextId) -> Option<&TextEntity> {
+        self.texts.iter().find(|t| t.id == id)
+    }
+
+    pub fn insert_text(&mut self, text: TextEntity) -> Rect {
+        let bounds = text.bounds();
+        if text.id.0 >= self.next_text_id {
+            self.next_text_id = text.id.0 + 1;
+        }
+        if let Some(slot) = self.texts.iter_mut().find(|t| t.id == text.id) {
+            *slot = text;
+        } else {
+            self.texts.push(text);
+        }
+        bounds
+    }
+
+    pub fn remove_text(&mut self, id: TextId) -> Option<TextEntity> {
+        let pos = self.texts.iter().position(|t| t.id == id)?;
+        Some(self.texts.remove(pos))
+    }
+
+    #[must_use]
+    pub fn alloc_image_id(&mut self) -> ImageId {
+        let id = ImageId(self.next_image_id);
+        self.next_image_id += 1;
+        id
+    }
+
+    #[must_use]
+    pub fn images(&self) -> &[ImageEntity] {
+        &self.images
+    }
+
+    #[must_use]
+    pub fn get_image(&self, id: ImageId) -> Option<&ImageEntity> {
+        self.images.iter().find(|img| img.id == id)
+    }
+
+    pub fn insert_image(&mut self, image: ImageEntity) -> Rect {
+        let bounds = image.bounds();
+        if image.id.0 >= self.next_image_id {
+            self.next_image_id = image.id.0 + 1;
+        }
+        if let Some(slot) = self.images.iter_mut().find(|i| i.id == image.id) {
+            *slot = image;
+        } else {
+            self.images.push(image);
+        }
+        bounds
+    }
+
+    pub fn remove_image(&mut self, id: ImageId) -> Option<ImageEntity> {
+        let pos = self.images.iter().position(|img| img.id == id)?;
+        Some(self.images.remove(pos))
     }
 
     #[must_use]
@@ -131,11 +284,14 @@ impl Page {
     }
 }
 
-/// Vertically stacked multi-page document (mirroring Scrble Ink's `_PagesVerticalStack`).
+/// Vertically stacked multi-page document with shared `.swnote` PDF asset vault.
 #[derive(Debug, Clone)]
 pub struct Document {
     pub title: String,
     pub page_gap: f64,
+    pub pdf_assets: BTreeMap<String, PdfAsset>,
+    /// Preserves app-specific document extensions verbatim on SNS <-> SNX `.swnote` round-trip.
+    pub extensions: BTreeMap<String, serde_json::Value>,
     pages: Vec<Page>,
     next_page_id: u64,
 }
@@ -155,6 +311,8 @@ impl Document {
         Self {
             title: title.into(),
             page_gap: Self::DEFAULT_PAGE_GAP,
+            pdf_assets: BTreeMap::new(),
+            extensions: BTreeMap::new(),
             pages: vec![first_page],
             next_page_id: 2,
         }
@@ -173,9 +331,29 @@ impl Document {
             } else {
                 Self::DEFAULT_PAGE_GAP
             },
+            pdf_assets: BTreeMap::new(),
+            extensions: BTreeMap::new(),
             pages,
             next_page_id: max_id + 1,
         }
+    }
+
+    /// Embeds a raw PDF binary once (deduplicated by SHA-256) and returns its hex SHA-256 key.
+    pub fn embed_pdf_asset(&mut self, filename: impl Into<String>, bytes: Vec<u8>) -> String {
+        let hash = sha256_hex(&bytes);
+        self.pdf_assets
+            .entry(hash.clone())
+            .or_insert_with(|| PdfAsset {
+                sha256: hash.clone(),
+                filename: filename.into(),
+                bytes: Arc::from(bytes.into_boxed_slice()),
+            });
+        hash
+    }
+
+    #[must_use]
+    pub fn pdf_asset(&self, sha256: &str) -> Option<&PdfAsset> {
+        self.pdf_assets.get(sha256)
     }
 
     #[must_use]
@@ -211,6 +389,59 @@ impl Document {
         page.id = id;
         self.pages.push(page);
         id
+    }
+
+    /// Duplicates the page at `page_index`, inserting the copy right after it while preserving
+    /// the document's shared `pdf_assets` vault and `extensions`.
+    pub fn duplicate_page(&mut self, page_index: usize) -> Option<(usize, PageId)> {
+        let src = self.pages.get(page_index)?.clone();
+        let new_id = PageId(self.next_page_id);
+        self.next_page_id += 1;
+
+        let mut dup = Page::new(new_id, src.size);
+        dup.background = src.background;
+        dup.template = src.template;
+        dup.show_border_lines = src.show_border_lines;
+        dup.pdf_bg = src.pdf_bg.clone();
+        dup.extensions = src.extensions.clone();
+        for s in src.strokes_in_order() {
+            let _ = dup.insert_stroke(s.clone());
+        }
+        for img in src.images() {
+            let _ = dup.insert_image(img.clone());
+        }
+        for sh in src.shapes() {
+            let _ = dup.insert_shape(sh.clone());
+        }
+        for tx in src.texts() {
+            let _ = dup.insert_text(tx.clone());
+        }
+
+        let insert_at = page_index + 1;
+        self.pages.insert(insert_at, dup);
+        Some((insert_at, new_id))
+    }
+
+    /// Moves a page from `from_index` to `to_index` in-place while preserving `pdf_assets`
+    /// and `extensions`.
+    pub fn move_page(&mut self, from_index: usize, to_index: usize) -> bool {
+        let len = self.pages.len();
+        if from_index >= len || to_index >= len || from_index == to_index {
+            return false;
+        }
+        let moved = self.pages.remove(from_index);
+        self.pages.insert(to_index, moved);
+        true
+    }
+
+    /// Deletes the page at `page_index` (keeping at least 1 page) while preserving `pdf_assets`
+    /// and `extensions`.
+    pub fn delete_page(&mut self, page_index: usize) -> Option<PageId> {
+        if self.pages.len() <= 1 || page_index >= self.pages.len() {
+            return None;
+        }
+        let removed = self.pages.remove(page_index);
+        Some(removed.id)
     }
 
     /// Computes `(origin_x, origin_y)` of each page in continuous canvas space.
@@ -290,5 +521,80 @@ impl Document {
             y += page.size.height + self.page_gap;
         }
         out
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pdf_vault_and_extensions_survive_page_duplicate_move_delete() {
+        let mut doc = Document::new("Linear Algebra");
+        doc.extensions
+            .insert("snx".to_string(), serde_json::json!({"pinned": true}));
+        let pdf_bytes = b"%PDF-1.4\n1 0 obj <<>> endobj\n%%EOF\n".to_vec();
+        let sha = doc.embed_pdf_asset("algebra.pdf", pdf_bytes.clone());
+
+        let p0_id = doc.pages()[0].id;
+        {
+            let p0 = doc.page_mut(p0_id).unwrap();
+            p0.pdf_bg = Some(PdfPageRef {
+                asset_sha256: sha.clone(),
+                page_index: 0,
+            });
+            p0.extensions
+                .insert("snx_page".to_string(), serde_json::json!({"tag": "ch1"}));
+        }
+
+        let (dup_idx, dup_id) = doc.duplicate_page(0).expect("duplicate succeeds");
+        assert_eq!(dup_idx, 1);
+        assert_eq!(doc.pages().len(), 2);
+        assert_eq!(
+            doc.pdf_asset(&sha).unwrap().bytes.as_ref(),
+            pdf_bytes.as_slice()
+        );
+        assert_eq!(
+            doc.extensions.get("snx"),
+            Some(&serde_json::json!({"pinned": true}))
+        );
+        assert_eq!(
+            doc.page(dup_id)
+                .unwrap()
+                .pdf_bg
+                .as_ref()
+                .unwrap()
+                .asset_sha256,
+            sha
+        );
+        assert!(doc
+            .page(dup_id)
+            .unwrap()
+            .extensions
+            .contains_key("snx_page"));
+
+        assert!(doc.move_page(1, 0));
+        assert_eq!(doc.pages()[0].id, dup_id);
+        assert_eq!(
+            doc.pdf_asset(&sha).unwrap().bytes.as_ref(),
+            pdf_bytes.as_slice()
+        );
+        assert_eq!(
+            doc.extensions.get("snx"),
+            Some(&serde_json::json!({"pinned": true}))
+        );
+
+        assert_eq!(doc.delete_page(0), Some(dup_id));
+        assert_eq!(doc.pages().len(), 1);
+        assert_eq!(
+            doc.pdf_asset(&sha).unwrap().bytes.as_ref(),
+            pdf_bytes.as_slice()
+        );
+        assert_eq!(
+            doc.extensions.get("snx"),
+            Some(&serde_json::json!({"pinned": true}))
+        );
+        assert!(doc.delete_page(0).is_none());
     }
 }

@@ -1,0 +1,458 @@
+#pragma once
+
+#include <algorithm>
+#include <array>
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "swiftnote/renderer.hpp"
+#include "swiftnote/types.hpp"
+
+namespace swiftnote {
+
+enum class FlyoutKind : uint8_t {
+    None = 0,
+    RecentNotes,
+    MainMenu,
+    PenConfig,
+    InkMode,
+    SelectMode,
+    EraserConfig,
+    ShapePicker,
+    PaperConfig,
+    Settings,
+    Pages,
+};
+
+enum class SettingsTab : uint8_t {
+    Appearance = 0,
+    PensInk = 1,
+    Shortcuts = 2,
+    Canvas = 3,
+};
+
+enum class SidebarMode : uint8_t {
+    Auto = 0,
+    ForceOpen,
+    ForceClosed,
+};
+
+enum class ImageHandle : uint8_t {
+    None = 0,
+    Body,
+    TopLeft,
+    Top,
+    TopRight,
+    Right,
+    BottomRight,
+    Bottom,
+    BottomLeft,
+    Left,
+    Rotate,
+    CornerRadius,
+    Param3D,
+    DeleteBtn,
+};
+
+struct ToolbarHitItem {
+    RectF rect;
+    int   action_id = 0;
+};
+
+// Single-source-of-truth popover/modal control rect (render & click share exact coordinates!)
+struct UiHitTarget {
+    RectF rect;
+    int   kind = 0;
+    int   arg = 0;
+};
+
+// Apple-Grade Solid Minimalism Theme Tokens (100% Opaque Solid Surfaces, 0% Glassmorphism)
+struct UiTheme {
+    bool   dark = false;
+    ColorF bar_bg;
+    ColorF bar_border;
+    ColorF card_bg;
+    ColorF card_border;
+    ColorF grouped_bg;
+    ColorF sidebar_bg;
+    ColorF hover_bg;
+    ColorF active_tint;
+    ColorF accent;
+    ColorF accent_hover;
+    ColorF text_primary;
+    ColorF text_secondary;
+    ColorF text_disabled;
+    ColorF divider;
+    ColorF segment_bg;
+    ColorF segment_pill;
+    ColorF danger;
+    ColorF canvas_bg;
+    ColorF logo_bg;
+    ColorF logo_fg;
+};
+
+[[nodiscard]] UiTheme make_ui_theme(bool dark) noexcept;
+
+class SwiftNoteApp {
+public:
+    static constexpr float kPureTopBarHeight = 42.0f;
+    static constexpr float kFloatingPillTop = 10.0f;
+    static constexpr float kFloatingPillHeight = 38.0f;
+    static constexpr float kFloatingPillRadius = 19.0f;
+    static constexpr float kSidebarFullWidth = 208.0f;
+
+    explicit SwiftNoteApp(PlatformHost host);
+    ~SwiftNoteApp();
+
+    SwiftNoteApp(const SwiftNoteApp&) = delete;
+    SwiftNoteApp& operator=(const SwiftNoteApp&) = delete;
+
+    void attach_renderer(IGpuRenderer* renderer);
+    [[nodiscard]] SnEngine* engine() noexcept { return engine_; }
+    void open_startup_file(const std::string& path) { action_open_file_path(path); }
+    void on_resize(float dip_w, float dip_h);
+
+    // High-frequency pointer input (batched for 240Hz+ WM_POINTER pen history).
+    void on_pointer_down(const PointerPacket& pkt);
+    void on_pointer_move_batch(const PointerPacket* pkts, size_t count);
+    void on_pointer_up(const PointerPacket& pkt);
+    void on_pointer_cancel(uint32_t pointer_id);
+    void on_pen_proximity(bool in_proximity);
+    void on_hover_move(float screen_x, float screen_y);
+
+    // Mouse wheel (canvas smooth scroll/zoom OR sidebar kinetic scroll).
+    void on_mouse_wheel(float screen_x, float screen_y, float delta_y, bool ctrl, bool shift);
+
+    // Keyboard shortcuts (customizable single-key + standard Ctrl combos + live rebind).
+    void on_key_down(uint32_t vk_or_key, bool ctrl, bool shift, bool alt);
+    void on_key_up(uint32_t vk_or_key);
+    void on_text_char(uint32_t codepoint);
+    void on_double_click(float screen_x, float screen_y);
+    [[nodiscard]] bool is_editing_text() const noexcept { return text_edit_active_ || ctx_size_editing_; }
+
+    // Frame tick & render (strict 2-phase GPU pipeline).
+    void render_frame();
+    void tick_background_tasks();
+    void flush_autosave_now(bool wait_for_disk);
+    [[nodiscard]] bool     needs_autosave_tick() const noexcept;
+    [[nodiscard]] bool     needs_continuous_animation() const noexcept;
+    [[nodiscard]] uint32_t next_idle_wait_ms() const noexcept;
+    [[nodiscard]] bool     is_active_inking() const noexcept;
+
+private:
+    [[nodiscard]] bool  is_floating_pill() const noexcept;
+    [[nodiscard]] float top_chrome_clearance() const noexcept;
+    [[nodiscard]] float canvas_top_y() const noexcept;
+    [[nodiscard]] float canvas_left() const noexcept { return focus_mode_ ? 0.0f : sidebar_visual_w_; }
+    [[nodiscard]] float canvas_width() const noexcept { return std::max(120.0f, viewport_w_ - canvas_left()); }
+    [[nodiscard]] bool  is_blackboard() const noexcept;
+    [[nodiscard]] bool  effective_dark_ui() const noexcept;
+    [[nodiscard]] bool  is_vi() const noexcept;
+
+    void load_settings();
+    void save_settings() const;
+    void sync_titlebar_theme() const;
+    void open_flyout(FlyoutKind kind);
+    void show_toast(std::string text, uint64_t duration_ms = 2000);
+    void sync_window_title();
+    void clamp_camera(bool allow_top_rubber_band = false);
+    void fit_width_initially();
+    void tick_animations(uint64_t now_ms);
+    void update_sidebar_target();
+    bool maybe_auto_append_page(double desired_scroll_y, double velocity_y, uint64_t now_ms);
+    bool point_in_toolbar_chrome(float sx, float sy) const noexcept;
+
+    // 3-Cluster Apple Toolbar & Popovers (toolbar.cpp)
+    void layout_toolbar();
+    void render_toolbar(IGpuRenderer& r);
+    void render_flyout(IGpuRenderer& r);
+    void render_canvas_overlays(IGpuRenderer& r);
+    void render_scrollbar(IGpuRenderer& r);
+
+    bool handle_toolbar_click(float sx, float sy, bool right_click);
+    bool handle_flyout_click(float sx, float sy);
+    bool handle_flyout_drag(float sx, float sy);
+    bool handle_scrollbar_down(float sx, float sy);
+    bool handle_scrollbar_drag(float sx, float sy);
+    void sync_hsv_from_active_slot();
+    void apply_hsv_to_active_slot();
+
+    // macOS Inset-Grouped 4-Tab Settings Modal (settings_modal.cpp)
+    void render_settings_modal(IGpuRenderer& r);
+    bool handle_settings_modal_click(float sx, float sy);
+    bool handle_settings_modal_drag(float sx, float sy);
+    bool handle_settings_rebind_key(uint32_t vk);
+
+    // Adaptive GPU Page Preview Sidebar (sidebar.cpp)
+    void prepare_sidebar_thumbnails();
+    void render_sidebar(IGpuRenderer& r);
+    bool handle_sidebar_down(float sx, float sy);
+    bool handle_sidebar_move(float sx, float sy);
+    bool handle_sidebar_up(float sx, float sy);
+    bool handle_sidebar_wheel(float delta_y);
+    void clamp_sidebar_scroll();
+    void scroll_to_page_smooth(size_t page_index);
+    [[nodiscard]] RectF sidebar_card_rect(size_t index) const noexcept;
+    [[nodiscard]] RectF sidebar_add_btn_rect() const noexcept;
+
+    // PictureLayer / ShapeLayer / TextLayer unified Object Editor (object_editor.cpp)
+    bool hit_test_selected_image_adorner(float sx, float sy, ImageHandle& out_handle) const;
+    void render_image_adorner(IGpuRenderer& r);
+    void render_object_editor_overlays(IGpuRenderer& r);
+    void render_contextual_bar(IGpuRenderer& r);
+    bool handle_contextual_bar_click(float sx, float sy);
+    bool handle_object_pointer_down(const PointerPacket& pkt, double cx, double cy);
+    bool handle_object_pointer_move(const PointerPacket& pkt, double cx, double cy);
+    bool handle_object_pointer_up(const PointerPacket& pkt);
+    bool handle_text_edit_key(uint32_t key, bool ctrl, bool shift);
+    void begin_text_edit(int32_t page_index, uint64_t text_id, bool place_caret_end);
+    void finish_text_edit(bool commit_undo);
+    void sync_text_edit_layout();
+    void commit_ctx_size_edit();
+
+    // Ruler snapping & interaction.
+    bool hit_test_ruler(double cx, double cy, bool& on_rotate_handle) const;
+    void snap_to_ruler_if_near(double& cx, double& cy) const;
+
+    // Document & view actions (.swnote, PDF, Xournal++ .xopp, Editable PNG).
+    void action_new_note();
+    void action_save_swnote(bool save_as);
+    void action_save_png(bool save_as);
+    void action_save_png_themed(bool save_as, bool blackboard_export);
+    void action_save_xopp(bool save_as);
+    void action_export_pdf(bool blackboard_export);
+    void action_open_file();
+    void action_open_file_path(const std::string& path);
+    void clear_recovery_draft();
+    void sync_autosave_revisions();
+    void action_paste_clipboard_image();
+    void action_undo();
+    void action_redo();
+    void action_add_page();
+    void action_duplicate_page(size_t page_index);
+    void action_delete_page(size_t page_index);
+    void action_clear_current_page();
+    void action_set_paper(uint32_t template_kind, bool apply_all_pages);
+    void action_toggle_sidebar();
+    void action_toggle_blackboard();
+    void action_toggle_focus_mode();
+    void action_toggle_fullscreen();
+
+    SnEngine*     engine_ = nullptr;
+    IGpuRenderer* renderer_ = nullptr;
+    PlatformHost  host_;
+    Camera        camera_;
+    RulerState    ruler_;
+    std::string   settings_path_;
+    std::string   draft_path_;
+    uint64_t      autosave_seen_rev_ = 0;
+    uint64_t      autosave_change_ms_ = 0;
+    uint64_t      autosave_queued_rev_ = 0;
+    uint64_t      autosave_completed_rev_ = 0;
+    uint64_t      autosave_failed_rev_ = 0;
+    uint64_t      autosave_retry_after_ms_ = 0;
+    uint64_t      last_caret_blink_phase_ = 0;
+
+    float viewport_w_ = 1366.0f;
+    float viewport_h_ = 820.0f;
+    bool  initial_fit_done_ = false;
+    bool  focus_mode_ = false;
+    bool  paper_apply_all_pages_ = true;
+
+    // 3-Cluster Floating Pill background rects (used in FloatingPill mode)
+    RectF pill_left_rect_{};
+    RectF pill_center_rect_{};
+    RectF pill_right_rect_{};
+
+    // Spring Micro-Animation State (iOS/macOS tactile motion)
+    float flyout_anim_ = 1.0f;         // 0 -> 1 spring open entrance
+    int   pressed_action_ = 0;         // currently depressed toolbar action
+    float press_scale_ = 1.0f;         // 1.0 -> 0.92 tactile press depression
+    float settings_tab_anim_ = 0.0f;   // smooth sliding sidebar selection pill
+    // Animated iOS switch positions [0]=blackboard, [1]=focus, [2]=hold_shape, [3]=back_to_pen, [4]=palm_rej, [5]=paper_all, [6]=auto_save, [7]=eraser_pencil_only
+    std::array<float, 8> switch_anim_{0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 1.0f, 1.0f, 0.0f};
+    // Smooth sliding segmented-control pills [0]=theme, [1]=sidebar, [2]=lang, [3]=stabilizer, [4]=brush_kind, [5]=pattern
+    std::array<float, 6> seg_anim_{0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
+
+    // Custom RGBA Color Picker state (inside PenConfig popover)
+    bool  color_picker_expanded_ = false;
+    float hsv_h_ = 211.0f; // [0..360]
+    float hsv_s_ = 1.0f;   // [0..1]
+    float hsv_v_ = 1.0f;   // [0..1]
+    float hsv_a_ = 1.0f;   // [0..1]
+    bool  dragging_sv_box_ = false;
+    bool  dragging_hue_bar_ = false;
+    bool  dragging_alpha_bar_ = false;
+    RectF sv_box_rect_{};
+    RectF hue_bar_rect_{};
+    RectF alpha_bar_rect_{};
+
+    // Adaptive Sidebar state + kinetic wheel velocity
+    SidebarMode sidebar_mode_ = SidebarMode::Auto;
+    bool        sidebar_auto_open_ = false;
+    float       sidebar_target_w_ = 0.0f;
+    float       sidebar_visual_w_ = 0.0f;
+    float       sidebar_scroll_y_ = 0.0f;
+    float       sidebar_vel_y_ = 0.0f;
+    int32_t     sidebar_pressed_idx_ = -1;
+    bool        sidebar_dragging_ = false;
+    float       sidebar_drag_start_y_ = 0.0f;
+    float       sidebar_drag_cur_y_ = 0.0f;
+    int32_t     sidebar_drop_target_ = -1;
+    bool        sidebar_bg_panning_ = false;
+    float       sidebar_pan_last_y_ = 0.0f;
+    uint64_t    sidebar_pan_last_ms_ = 0;
+
+    // Fluid Physics: smooth wheel, kinetic scroll, top spring rubber-band & infinite flow
+    uint64_t last_tick_ms_ = 0;
+    double   scroll_vel_x_ = 0.0;
+    double   scroll_vel_y_ = 0.0;
+    uint64_t pan_last_time_ms_ = 0;
+    bool     smooth_scroll_active_ = false;
+    double   smooth_scroll_target_y_ = 0.0;
+    bool     wheel_smooth_active_ = false;
+    double   wheel_target_y_ = 0.0;
+    bool     auto_appended_this_gesture_ = false;
+    uint64_t last_auto_append_ms_ = 0;
+    uint64_t last_wheel_ms_ = 0;
+
+    // Hold-to-Shape dwell detector & Apple-blue haptic-feel pulse ring
+    bool     dwell_armed_ = false;
+    bool     hold_shape_locked_ = false;
+    float    dwell_anchor_sx_ = 0.0f;
+    float    dwell_anchor_sy_ = 0.0f;
+    uint64_t dwell_since_ms_ = 0;
+    float    shape_pulse_sx_ = 0.0f;
+    float    shape_pulse_sy_ = 0.0f;
+    uint64_t shape_pulse_start_ms_ = 0;
+    uint64_t shape_pulse_until_ms_ = 0;
+
+    // PictureLayer / ShapeLayer / TextLayer interactive transform & crop state
+    ImageHandle active_img_handle_ = ImageHandle::None;
+    int32_t     active_img_page_ = -1;
+    SnImageView active_img_start_{};
+    double      img_drag_start_cx_ = 0.0;
+    double      img_drag_start_cy_ = 0.0;
+    bool        image_crop_mode_ = false;
+
+    // Unified Select (S) Marquee, Additive Multi-Select, 14-Shape Creator (G) & TextBox Editor (T)
+    bool        multi_select_additive_mode_ = false;
+    bool        marquee_active_ = false;
+    double      marquee_start_cx_ = 0.0;
+    double      marquee_start_cy_ = 0.0;
+    double      marquee_cur_cx_ = 0.0;
+    double      marquee_cur_cy_ = 0.0;
+
+    uint32_t    active_shape_kind_ = SN_SHAPE_CUBE_3D;
+    SnColor     shape_stroke_color_{0x18, 0x18, 0x1B, 255};
+    SnColor     shape_fill_color_{0, 0, 0, 0};
+    float       shape_stroke_width_ = 2.0f;
+    uint32_t    shape_pattern_ = SN_PATTERN_SOLID;
+    float       shape_opacity_ = 1.0f;
+
+    bool        shape_creating_ = false;
+    int32_t     shape_create_page_ = -1;
+    double      shape_create_start_px_ = 0.0;
+    double      shape_create_start_py_ = 0.0;
+    SnShapeView shape_create_preview_{};
+
+    ImageHandle active_obj_handle_ = ImageHandle::None;
+    uint32_t    active_obj_kind_ = SN_SEL_NONE;
+    int32_t     active_obj_page_ = -1;
+    SnShapeView active_shape_start_{};
+    SnTextView  active_text_start_{};
+    double      obj_drag_start_cx_ = 0.0;
+    double      obj_drag_start_cy_ = 0.0;
+    double      obj_rotate_start_angle_ = 0.0;
+
+    bool        text_creating_ = false;
+    int32_t     text_create_page_ = -1;
+    double      text_create_start_px_ = 0.0;
+    double      text_create_start_py_ = 0.0;
+    double      text_create_cur_px_ = 0.0;
+    double      text_create_cur_py_ = 0.0;
+
+    bool                text_edit_active_ = false;
+    int32_t             text_edit_page_ = -1;
+    uint64_t            text_edit_id_ = 0;
+    std::string         text_edit_initial_;
+    std::string         text_edit_buf_;
+    std::string         text_edit_font_ = "Plus Jakarta Sans";
+    size_t              text_edit_caret_ = 0;
+    size_t              text_edit_anchor_ = 0;
+    RectF               text_edit_caret_local_{6.0f, 6.0f, 1.8f, 20.0f};
+    std::vector<RectF>  text_edit_sel_rects_;
+    uint64_t            text_caret_reset_ms_ = 0;
+
+    RectF                    ctx_bar_rect_{};
+    std::vector<UiHitTarget> ctx_bar_hits_;
+    bool                     ctx_font_picker_open_ = false;
+    RectF                    ctx_font_picker_rect_{};
+    std::vector<UiHitTarget> ctx_font_picker_hits_;
+    bool                     ctx_size_editing_ = false;
+    std::string              ctx_size_buf_;
+    bool                     select_mode_is_lasso_ = false;
+    SnRect                   group_start_bounds_{};
+    double                   group_anchor_px_ = 0.0;
+    double                   group_anchor_py_ = 0.0;
+    double                   group_cur_angle_rad_ = 0.0;
+
+    // Active interaction state
+    bool     pen_in_proximity_ = false;
+    bool     shift_held_ = false;
+    bool     space_held_ = false;
+    bool     panning_ = false;
+    bool     dragging_scrollbar_ = false;
+    bool     dragging_width_slider_ = false;
+    bool     dragging_pressure_slider_ = false;
+    bool     dragging_dwell_slider_ = false;
+    bool     active_drawing_ = false;
+    bool     active_erasing_ = false;
+    bool     active_erasing_whole_ = false;
+    bool     active_lasso_ = false;
+    bool     active_selection_drag_ = false;
+    bool     active_laser_ = false;
+    uint32_t active_pointer_id_ = 0;
+
+    float pan_last_sx_ = 0.0f;
+    float pan_last_sy_ = 0.0f;
+    float hover_sx_ = -1000.0f;
+    float hover_sy_ = -1000.0f;
+    int   hovered_action_ = 0;
+
+    // 2-finger touch gesture tracking
+    struct TouchTrack {
+        uint32_t id = 0;
+        float    sx = 0.0f;
+        float    sy = 0.0f;
+    };
+    std::vector<TouchTrack> active_touches_;
+    float                   prev_pinch_dist_ = 0.0f;
+    Vec2                    prev_pinch_mid_{};
+
+    // Laser trail & status toast
+    std::vector<LaserPoint> laser_trail_;
+    std::string             current_file_path_;
+    std::string             toast_text_;
+    uint64_t                toast_until_ms_ = 0;
+
+    // UI & Settings Modal state (single-source hit targets!)
+    FlyoutKind                  open_flyout_ = FlyoutKind::None;
+    SettingsTab                 settings_tab_ = SettingsTab::Appearance;
+    int32_t                     rebinding_shortcut_idx_ = -1;
+    std::vector<ToolbarHitItem> toolbar_items_;
+    std::vector<UiHitTarget>    popover_hits_;
+    RectF                       flyout_rect_{};
+    RectF                       width_slider_rect_{};
+    RectF                       pressure_slider_rect_{};
+    RectF                       dwell_slider_rect_{};
+    RectF                       scrollbar_track_rect_{};
+    RectF                       scrollbar_thumb_rect_{};
+
+    // Pre-allocated scratch buffer for zero-alloc batched FFI input
+    std::vector<SnInputSample> input_scratch_;
+};
+
+} // namespace swiftnote
