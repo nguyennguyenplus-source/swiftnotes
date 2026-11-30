@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Changelog & Release Notes
+    url: https://github.com/nguyennguyenplus-source/swiftnotes/blob/main/CHANGELOG.md
+    about: Check whether a bug was already fixed or a feature was recently added.
+  - name: Security Policy
+    url: https://github.com/nguyennguyenplus-source/swiftnotes/blob/main/SECURITY.md
+    about: Report security vulnerabilities privately instead of opening a public issue.

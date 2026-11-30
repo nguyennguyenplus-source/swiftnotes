@@ -1,0 +1,28 @@
+name: Feature Request
+description: Suggest a new tool, workflow improvement, or paper template for Swift Note S.
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem or workflow need does this solve?
+      description: Describe how you take notes and what feels missing or slow today.
+    validations:
+      required: true
+
+  - type: textarea
+    id: solution
+    attributes:
+      label: Proposed Solution
+      description: How would you like this feature to work in Swift Note S?
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives or References (Optional)
+      description: Any examples from Scrble Ink, GoodNotes, OneNote, or Xournal++ that illustrate what you mean.
+    validations:
+      required: false

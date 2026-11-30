@@ -1,0 +1,77 @@
+name: Bug Report
+description: Report a crash, rendering glitch, stylus issue, or unexpected behavior in Swift Note S.
+title: "[Bug]: "
+labels: ["bug", "triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for helping improve **Swift Note S**! Please fill out the details below so we can reproduce and fix the issue quickly.
+
+  - type: input
+    id: version
+    attributes:
+      label: Swift Note S Version
+      description: Check Settings -> About or the release ZIP filename.
+      placeholder: "e.g. v0.7.0"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating System
+      options:
+        - Windows 11 (64-bit)
+        - Windows 10 (64-bit)
+        - Linux (Ubuntu / Zorin / Wayland)
+        - Linux (X11)
+        - Other
+    validations:
+      required: true
+
+  - type: input
+    id: input-device
+    attributes:
+      label: Stylus / Input Device
+      description: Which pen, tablet, or mouse are you using?
+      placeholder: "e.g. Surface Slim Pen 2, Wacom Intuos, Huion, Mouse"
+    validations:
+      required: false
+
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: A clear and concise description of the bug.
+    validations:
+      required: true
+
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to Reproduce
+      placeholder: |
+        1. Open Swift Note S and create a new note
+        2. Select tool '...'
+        3. Draw / click '...'
+        4. Observe '...'
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected Behavior
+      description: What did you expect to happen instead?
+    validations:
+      required: false
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Diagnostics Log / Screenshots (Optional)
+      description: On Windows, logs are saved in `%LOCALAPPDATA%\SwiftNoteS\logs\`. Paste relevant lines or drag-and-drop screenshots here.
+      render: text
+    validations:
+      required: false
