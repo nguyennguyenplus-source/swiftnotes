@@ -1,6 +1,10 @@
 <div align="center">
 
-<img src="docs/images/logo.svg" alt="Swift note" width="120">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/logo-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="docs/images/logo.svg">
+  <img src="docs/images/logo.svg" alt="Swift note" width="112">
+</picture>
 
 # Swift note
 
@@ -15,7 +19,7 @@ A fast, lightweight, completely free handwriting and note-taking app for student
 
 [Download](#download) · [Features](#features) · [Shortcuts](#keyboard-shortcuts) · [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [FAQ](#faq)
 
-<img src="docs/images/hero.png" alt="Swift Note S main window" width="900">
+<img src="docs/images/hero.png" alt="Swift note main window" width="900">
 
 </div>
 
