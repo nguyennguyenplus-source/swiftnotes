@@ -2,8 +2,10 @@
 #include "platform/linux/linux_renderer.hpp"
 #include "swiftnote/app.hpp"
 
+#include <gdk/gdkkeysyms.h>
 #include <gtk/gtk.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
