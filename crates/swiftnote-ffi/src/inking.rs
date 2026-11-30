@@ -802,30 +802,115 @@ pub extern "C" fn sn_spacer_shift(
         if !y_threshold.is_finite() || !delta_y.is_finite() || delta_y.abs() < 0.5 {
             return SnDirtyResult::default();
         }
-        let Some((page_id, removed)) = eng.doc.pages().get(page_index).map(|p| {
-            let hits: Vec<Stroke> = p
-                .strokes_in_order()
-                .filter(|s| s.bounds.min_y >= y_threshold)
-                .cloned()
-                .collect();
-            (p.id, hits)
-        }) else {
+        let Some(page) = eng.doc.pages().get(page_index) else {
             return SnDirtyResult::default();
         };
-        if removed.is_empty() {
+        let page_id = page.id;
+
+        let removed_strokes: Vec<Stroke> = page
+            .strokes_in_order()
+            .filter(|s| s.bounds.min_y >= y_threshold)
+            .cloned()
+            .collect();
+        let shapes_below: Vec<swiftnote_core::ShapeEntity> = page
+            .shapes()
+            .iter()
+            .filter(|sh| sh.y >= y_threshold)
+            .cloned()
+            .collect();
+        let texts_below: Vec<swiftnote_core::TextEntity> = page
+            .texts()
+            .iter()
+            .filter(|t| t.y >= y_threshold)
+            .cloned()
+            .collect();
+        let images_below: Vec<swiftnote_core::ImageEntity> = page
+            .images()
+            .iter()
+            .filter(|img| !img.locked && img.y >= y_threshold)
+            .cloned()
+            .collect();
+
+        if removed_strokes.is_empty()
+            && shapes_below.is_empty()
+            && texts_below.is_empty()
+            && images_below.is_empty()
+        {
             return SnDirtyResult::default();
         }
-        let mut added = removed.clone();
-        for s in &mut added {
-            for pt in &mut s.points {
-                pt.pos.y += delta_y;
+
+        // Clamp upward collapse so no shifted item ever flies above the top edge (y >= 8.0).
+        let mut effective_dy = delta_y;
+        if effective_dy < 0.0 {
+            let mut min_top = f64::INFINITY;
+            for s in &removed_strokes {
+                min_top = min_top.min(s.bounds.min_y);
             }
-            s.recompute_bounds();
+            for sh in &shapes_below {
+                min_top = min_top.min(sh.y);
+            }
+            for t in &texts_below {
+                min_top = min_top.min(t.y);
+            }
+            for img in &images_below {
+                min_top = min_top.min(img.y);
+            }
+            if min_top.is_finite() {
+                let min_allowed_dy = (8.0 - min_top).min(0.0);
+                effective_dy = effective_dy.max(min_allowed_dy);
+            }
+            if effective_dy.abs() < 0.5 {
+                return SnDirtyResult::default();
+            }
         }
-        let cmd = Command::ReplaceStrokes {
-            page_id,
-            removed,
-            added,
+
+        let mut cmds: Vec<Command> = Vec::new();
+        if !removed_strokes.is_empty() {
+            let mut added = removed_strokes.clone();
+            for s in &mut added {
+                for pt in &mut s.points {
+                    pt.pos.y += effective_dy;
+                }
+                s.recompute_bounds();
+            }
+            cmds.push(Command::ReplaceStrokes {
+                page_id,
+                removed: removed_strokes,
+                added,
+            });
+        }
+        for sh in shapes_below {
+            let mut after = sh.clone();
+            after.y += effective_dy;
+            cmds.push(Command::UpsertShape {
+                page_id,
+                before: Some(sh),
+                after,
+            });
+        }
+        for t in texts_below {
+            let mut after = t.clone();
+            after.y += effective_dy;
+            cmds.push(Command::UpsertText {
+                page_id,
+                before: Some(t),
+                after,
+            });
+        }
+        for img in images_below {
+            let mut after = img.clone();
+            after.y += effective_dy;
+            cmds.push(Command::UpdateImage {
+                page_id,
+                before: img,
+                after,
+            });
+        }
+
+        let cmd = if cmds.len() == 1 {
+            cmds.remove(0)
+        } else {
+            Command::Batch(cmds)
         };
         match eng.undo.apply(&mut eng.doc, cmd) {
             Ok(reg) => eng.dirty_from_region(reg),

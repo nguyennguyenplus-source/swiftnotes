@@ -151,6 +151,7 @@ pub struct SnEngine {
     pub(crate) last_saved_fp: Option<FileFingerprint>,
     pub(crate) cloud_folders_cache: Vec<CloudFolderInfo>,
     pub(crate) library_cache: Vec<LibraryEntry>,
+    pub(crate) outline_cache: Vec<(String, usize, u8)>,
     pub(crate) smoother: StrokeSmoother,
     pub(crate) wet: Option<ActiveWetStroke>,
     pub(crate) eraser: Option<ActiveEraserSession>,
@@ -213,6 +214,7 @@ impl SnEngine {
             last_saved_fp: None,
             cloud_folders_cache: Vec::new(),
             library_cache: Vec::new(),
+            outline_cache: Vec::new(),
             smoother: StrokeSmoother::from_preset(defaults.stabilizer),
             wet: None,
             eraser: None,
@@ -323,6 +325,7 @@ impl SnEngine {
         self.vault_session = None;
         self.last_saved_path = None;
         self.last_saved_fp = None;
+        self.outline_cache.clear();
         self.undo = UndoStack::new(250);
         self.wet = None;
         self.eraser = None;

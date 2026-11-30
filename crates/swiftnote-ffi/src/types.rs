@@ -10,7 +10,7 @@ use swiftnote_core::{
 
 /// Monotonically incremented whenever any `#[repr(C)]` struct layout or `extern "C"` signature
 /// changes across the Rust ↔ C++20 boundary.
-pub const SN_ABI_VERSION: u32 = 2;
+pub const SN_ABI_VERSION: u32 = 3;
 
 /// Exact byte-size table of all `#[repr(C)]` FFI structs exposed across `swiftnote_ffi.h`.
 /// Verified at runtime by C++ tests (`SwiftNoteS_Tests`) to catch silent struct/padding drift.
@@ -39,6 +39,7 @@ pub struct SnAbiLayout {
     pub sz_point_2d: usize,
     pub sz_vault_settings: usize,
     pub sz_library_entry: usize,
+    pub sz_outline_item: usize,
 }
 
 impl SnAbiLayout {
@@ -46,7 +47,7 @@ impl SnAbiLayout {
         use std::mem::size_of;
         Self {
             abi_version: SN_ABI_VERSION,
-            struct_count: 20,
+            struct_count: 21,
             sz_rect: size_of::<SnRect>(),
             sz_color: size_of::<SnColor>(),
             sz_brush_style: size_of::<SnBrushStyle>(),
@@ -67,8 +68,16 @@ impl SnAbiLayout {
             sz_point_2d: size_of::<SnPoint2D>(),
             sz_vault_settings: size_of::<SnVaultSettings>(),
             sz_library_entry: size_of::<SnLibraryEntry>(),
+            sz_outline_item: size_of::<SnOutlineItem>(),
         }
     }
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SnOutlineItem {
+    pub page_index: usize,
+    pub depth: u8,
 }
 
 pub const SN_CLOUD_LOCAL: u32 = 0;
@@ -119,6 +128,8 @@ pub const SN_PAPER_RULED: u32 = 1;
 pub const SN_PAPER_GRID: u32 = 2;
 pub const SN_PAPER_DOTTED: u32 = 3;
 pub const SN_PAPER_CORNELL: u32 = 4;
+pub const SN_PAPER_ISOMETRIC: u32 = 5;
+pub const SN_PAPER_MUSIC: u32 = 6;
 
 pub const SN_TOOL_PEN: u32 = 0;
 pub const SN_TOOL_ERASER: u32 = 1;
@@ -127,6 +138,7 @@ pub const SN_TOOL_LASER: u32 = 3;
 pub const SN_TOOL_SELECT: u32 = 4;
 pub const SN_TOOL_SHAPE: u32 = 5;
 pub const SN_TOOL_TEXT: u32 = 6;
+pub const SN_TOOL_SPACER: u32 = 7;
 
 pub const SN_SEL_NONE: u32 = 0;
 pub const SN_SEL_STROKE: u32 = 1;
@@ -453,6 +465,7 @@ pub struct SnShortcuts {
     pub text: u8,
     pub ink_mode: u8,
     pub ruler: u8,
+    pub spacer: u8,
     pub laser: u8,
     pub blackboard: u8,
     pub add_page: u8,
@@ -471,6 +484,7 @@ impl From<ShortcutSettings> for SnShortcuts {
             text: s.text,
             ink_mode: s.ink_mode,
             ruler: s.ruler,
+            spacer: s.spacer,
             laser: s.laser,
             blackboard: s.blackboard,
             add_page: s.add_page,
@@ -491,6 +505,7 @@ impl From<SnShortcuts> for ShortcutSettings {
             text: s.text,
             ink_mode: s.ink_mode,
             ruler: s.ruler,
+            spacer: s.spacer,
             laser: s.laser,
             blackboard: s.blackboard,
             add_page: s.add_page,
@@ -559,6 +574,8 @@ pub(crate) fn decode_paper_template(kind: u32, spacing: f64) -> PaperTemplate {
         SN_PAPER_RULED => PaperTemplate::Ruled { spacing_px: sp },
         SN_PAPER_DOTTED => PaperTemplate::Dotted { spacing_px: sp },
         SN_PAPER_CORNELL => PaperTemplate::Cornell { spacing_px: sp },
+        SN_PAPER_ISOMETRIC => PaperTemplate::Isometric { spacing_px: sp },
+        SN_PAPER_MUSIC => PaperTemplate::MusicStaves { spacing_px: sp },
         _ => PaperTemplate::MathGrid { spacing_px: sp },
     }
 }
@@ -570,6 +587,8 @@ pub(crate) fn encode_paper_template(t: PaperTemplate) -> (u32, f64) {
         PaperTemplate::MathGrid { spacing_px } => (SN_PAPER_GRID, spacing_px),
         PaperTemplate::Dotted { spacing_px } => (SN_PAPER_DOTTED, spacing_px),
         PaperTemplate::Cornell { spacing_px } => (SN_PAPER_CORNELL, spacing_px),
+        PaperTemplate::Isometric { spacing_px } => (SN_PAPER_ISOMETRIC, spacing_px),
+        PaperTemplate::MusicStaves { spacing_px } => (SN_PAPER_MUSIC, spacing_px),
     }
 }
 

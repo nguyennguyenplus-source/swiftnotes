@@ -17,9 +17,9 @@ use swiftnote_core::{
 use crate::engine::SnEngine;
 use crate::guard::{cstr_to_str, ffi_guard};
 use crate::types::{
-    SnLibraryEntry, SnVaultSettings, SN_CLOUD_CUSTOM, SN_CLOUD_GOOGLE_DRIVE, SN_CLOUD_LOCAL,
-    SN_CLOUD_ONEDRIVE, SN_LIB_DOC_PDF, SN_LIB_DOC_SWNOTE, SN_LIB_DOC_XOPP, SN_LIB_FILTER_ENCRYPTED,
-    SN_LIB_FILTER_PDF, SN_LIB_FILTER_PINNED,
+    SnLibraryEntry, SnOutlineItem, SnVaultSettings, SN_CLOUD_CUSTOM, SN_CLOUD_GOOGLE_DRIVE,
+    SN_CLOUD_LOCAL, SN_CLOUD_ONEDRIVE, SN_LIB_DOC_PDF, SN_LIB_DOC_SWNOTE, SN_LIB_DOC_XOPP,
+    SN_LIB_FILTER_ENCRYPTED, SN_LIB_FILTER_PDF, SN_LIB_FILTER_PINNED,
 };
 
 fn effective_vault_path(eng: &SnEngine) -> PathBuf {
@@ -429,5 +429,73 @@ pub extern "C" fn sn_doc_lock_and_close(engine: *mut SnEngine) {
             }
         }
         eng.replace_document(blank);
+    })
+}
+
+/// Extracts Table of Contents / Outline bookmarks from all embedded PDFs referenced by pages
+/// and maps each bookmark's source PDF page index to the live document page index.
+#[no_mangle]
+pub extern "C" fn sn_doc_refresh_outline(engine: *mut SnEngine) -> usize {
+    ffi_guard(|| {
+        // SAFETY: C-ABI caller passes a valid aligned pointer (or null, checked immediately).
+        let Some(eng) = (unsafe { engine.as_mut() }) else {
+            return 0;
+        };
+        eng.outline_cache.clear();
+
+        // Collect unique referenced PDF SHA-256 assets in first-appearance order
+        let mut seen_shas: Vec<String> = Vec::new();
+        for p in eng.doc.pages() {
+            if let Some(ref pref) = p.pdf_bg {
+                if !seen_shas.contains(&pref.asset_sha256) {
+                    seen_shas.push(pref.asset_sha256.clone());
+                }
+            }
+        }
+
+        for sha in &seen_shas {
+            let Some(asset) = eng.doc.pdf_asset(sha) else {
+                continue;
+            };
+            let entries = swiftnote_render::extract_pdf_outline(&asset.bytes);
+            for entry in entries {
+                if let Some(doc_page_idx) = eng.doc.pages().iter().position(|p| {
+                    p.pdf_bg.as_ref().is_some_and(|r| {
+                        r.asset_sha256 == *sha && r.page_index == entry.pdf_page_index
+                    })
+                }) {
+                    eng.outline_cache
+                        .push((entry.title, doc_page_idx, entry.depth));
+                }
+            }
+        }
+        eng.outline_cache.len()
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn sn_doc_get_outline_item(
+    engine: *const SnEngine,
+    index: usize,
+    out_item: *mut SnOutlineItem,
+    out_title: *mut c_char,
+    title_cap: usize,
+) -> bool {
+    ffi_guard(|| {
+        // SAFETY: C-ABI caller passes valid pointers (or null, checked immediately).
+        let Some(eng) = (unsafe { engine.as_ref() }) else {
+            return false;
+        };
+        let Some((title, page_idx, depth)) = eng.outline_cache.get(index) else {
+            return false;
+        };
+        if let Some(out) = unsafe { out_item.as_mut() } {
+            *out = SnOutlineItem {
+                page_index: *page_idx,
+                depth: *depth,
+            };
+        }
+        SnEngine::copy_str_to_c(title, out_title, title_cap);
+        true
     })
 }

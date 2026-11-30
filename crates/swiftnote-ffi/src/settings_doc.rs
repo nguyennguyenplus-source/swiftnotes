@@ -19,7 +19,7 @@ use crate::types::{
     SN_INK_MODE_INK_TO_SHAPE, SN_INK_MODE_STRAIGHT_LINE, SN_LANG_EN, SN_LANG_VI,
     SN_LAYOUT_FLOATING_PILL, SN_LAYOUT_PURE_TOP_BAR, SN_THEME_DARK, SN_THEME_LIGHT,
     SN_THEME_SYSTEM, SN_TOOL_ERASER, SN_TOOL_LASER, SN_TOOL_LASSO, SN_TOOL_PEN, SN_TOOL_SELECT,
-    SN_TOOL_SHAPE, SN_TOOL_TEXT,
+    SN_TOOL_SHAPE, SN_TOOL_SPACER, SN_TOOL_TEXT,
 };
 
 #[no_mangle]
@@ -696,6 +696,7 @@ pub extern "C" fn sn_tool_set_active(engine: *mut SnEngine, tool_kind: u32) {
             SN_TOOL_SELECT => SN_TOOL_SELECT,
             SN_TOOL_SHAPE => SN_TOOL_SHAPE,
             SN_TOOL_TEXT => SN_TOOL_TEXT,
+            SN_TOOL_SPACER => SN_TOOL_SPACER,
             _ => SN_TOOL_PEN,
         };
         if eng.active_tool != SN_TOOL_LASSO && eng.active_tool != SN_TOOL_SELECT {

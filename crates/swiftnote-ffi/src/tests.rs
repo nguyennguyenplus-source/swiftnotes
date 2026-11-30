@@ -590,11 +590,114 @@ fn ffi_abi_version_and_layout_match_rust_sizes() {
     sn_abi_layout(&mut layout);
     assert_eq!(layout, SnAbiLayout::current());
     assert_eq!(layout.abi_version, SN_ABI_VERSION);
-    assert_eq!(layout.struct_count, 20);
+    assert_eq!(layout.struct_count, 21);
     assert!(layout.sz_rect > 0);
     assert!(layout.sz_tool_state > 0);
     assert!(layout.sz_vault_settings > 0);
     assert!(layout.sz_library_entry > 0);
+    assert!(layout.sz_outline_item > 0);
+}
+
+#[test]
+fn ffi_v085_multi_entity_spacer_and_new_paper_templates() {
+    let eng = sn_engine_new();
+    assert!(!eng.is_null());
+
+    // 1. Isometric & Music paper templates roundtrip cleanly with custom spacing
+    let white = SnColor {
+        r: 255,
+        g: 255,
+        b: 255,
+        a: 255,
+    };
+    sn_doc_set_page_paper(eng, 0, SN_PAPER_ISOMETRIC, 42.0, white);
+    let mut pi = SnPageInfo::default();
+    assert!(sn_doc_get_page_info(eng, 0, &mut pi));
+    assert_eq!(pi.template_kind, SN_PAPER_ISOMETRIC);
+    assert!((pi.template_spacing - 42.0).abs() < 1e-6);
+
+    sn_doc_set_page_paper(eng, 0, SN_PAPER_MUSIC, 28.0, white);
+    assert!(sn_doc_get_page_info(eng, 0, &mut pi));
+    assert_eq!(pi.template_kind, SN_PAPER_MUSIC);
+    assert!((pi.template_spacing - 28.0).abs() < 1e-6);
+
+    // 2. Add a Shape, TextBox, and unlocked Image below y = 180
+    let shape_id = sn_shape_create(
+        eng,
+        0,
+        SnShapeView {
+            kind: ShapeKind::Rectangle as u32,
+            x: 120.0,
+            y: 220.0,
+            width: 100.0,
+            height: 60.0,
+            stroke_color: SnColor {
+                r: 0,
+                g: 0,
+                b: 0,
+                a: 255,
+            },
+            stroke_width: 2.0,
+            opacity: 1.0,
+            ..Default::default()
+        },
+        false,
+    );
+    assert!(shape_id > 0);
+
+    let font = std::ffi::CString::new("Plus Jakarta Sans").unwrap();
+    let text_id = sn_text_create(
+        eng,
+        0,
+        120.0,
+        320.0,
+        200.0,
+        40.0,
+        SnColor {
+            r: 0,
+            g: 0,
+            b: 0,
+            a: 255,
+        },
+        font.as_ptr(),
+        18.0,
+    );
+    assert!(text_id > 0);
+
+    let rgba = [200u8; 4 * 4 * 4];
+    let img_id = sn_image_paste_rgba(eng, 0, 120.0, 420.0, 4, 4, rgba.as_ptr(), rgba.len());
+    assert!(img_id > 0);
+    let mut iv_before = SnImageView::default();
+    assert!(sn_page_get_image(eng, 0, 0, &mut iv_before));
+    let orig_img_y = iv_before.y;
+
+    // 3. Apply Vertical Spacer shift (+80 px below y = 200) -> all 3 entities move down together!
+    let dr = sn_spacer_shift(eng, 0, 200.0, 80.0);
+    assert!(dr.changed);
+
+    let mut sv = SnShapeView::default();
+    assert!(sn_page_get_shape_by_id(eng, 0, shape_id, &mut sv));
+    assert!((sv.y - 300.0).abs() < 1e-3);
+
+    let mut tv = SnTextView::default();
+    assert!(sn_page_get_text_by_id(eng, 0, text_id, &mut tv));
+    assert!((tv.y - 400.0).abs() < 1e-3);
+
+    let mut iv = SnImageView::default();
+    assert!(sn_page_get_image(eng, 0, 0, &mut iv));
+    assert!((iv.y - (orig_img_y + 80.0)).abs() < 1e-3);
+
+    // 4. Single Ctrl+Z atomically restores ALL shifted layers!
+    let undo_res = sn_undo(eng);
+    assert!(undo_res.changed);
+    assert!(sn_page_get_shape_by_id(eng, 0, shape_id, &mut sv));
+    assert!((sv.y - 220.0).abs() < 1e-3);
+    assert!(sn_page_get_text_by_id(eng, 0, text_id, &mut tv));
+    assert!((tv.y - 320.0).abs() < 1e-3);
+    assert!(sn_page_get_image(eng, 0, 0, &mut iv));
+    assert!((iv.y - orig_img_y).abs() < 1e-3);
+
+    sn_engine_free(eng);
 }
 
 #[test]

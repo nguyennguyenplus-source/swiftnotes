@@ -11,7 +11,7 @@ extern "C" {
 typedef struct SnEngine SnEngine;
 
 /* Monotonic ABI contract version checked against `sn_abi_version()` */
-#define SN_ABI_VERSION 2u
+#define SN_ABI_VERSION 3u
 
 /* Brush kind constants */
 #define SN_BRUSH_PEN                0u
@@ -26,11 +26,13 @@ typedef struct SnEngine SnEngine;
 #define SN_PATTERN_DOTTED 2u
 
 /* Paper template constants */
-#define SN_PAPER_BLANK   0u
-#define SN_PAPER_RULED   1u
-#define SN_PAPER_GRID    2u
-#define SN_PAPER_DOTTED  3u
-#define SN_PAPER_CORNELL 4u
+#define SN_PAPER_BLANK     0u
+#define SN_PAPER_RULED     1u
+#define SN_PAPER_GRID      2u
+#define SN_PAPER_DOTTED    3u
+#define SN_PAPER_CORNELL   4u
+#define SN_PAPER_ISOMETRIC 5u
+#define SN_PAPER_MUSIC     6u
 
 /* Active tool constants */
 #define SN_TOOL_PEN    0u
@@ -40,6 +42,7 @@ typedef struct SnEngine SnEngine;
 #define SN_TOOL_SELECT 4u
 #define SN_TOOL_SHAPE  5u
 #define SN_TOOL_TEXT   6u
+#define SN_TOOL_SPACER 7u
 
 /* Shape kind constants (14 STEM + 3D Shapes) */
 #define SN_SHAPE_LINE           0u
@@ -288,6 +291,7 @@ typedef struct SnShortcuts {
     uint8_t text;
     uint8_t ink_mode;
     uint8_t ruler;
+    uint8_t spacer;
     uint8_t laser;
     uint8_t blackboard;
     uint8_t add_page;
@@ -335,6 +339,11 @@ typedef struct SnLibraryEntry {
     uint64_t file_size_bytes;
 } SnLibraryEntry;
 
+typedef struct SnOutlineItem {
+    size_t  page_index;
+    uint8_t depth;
+} SnOutlineItem;
+
 typedef struct SnAbiLayout {
     uint32_t abi_version;
     uint32_t struct_count;
@@ -358,6 +367,7 @@ typedef struct SnAbiLayout {
     size_t   sz_point_2d;
     size_t   sz_vault_settings;
     size_t   sz_library_entry;
+    size_t   sz_outline_item;
 } SnAbiLayout;
 
 typedef void (*SnStrokeCallback)(const SnStrokeView* stroke, void* user_data);
@@ -573,6 +583,8 @@ bool   sn_doc_disable_encryption(SnEngine* engine);
 bool   sn_doc_load_swnote_passphrase(SnEngine* engine, const char* path_utf8, const char* passphrase_utf8);
 bool   sn_doc_load_swnote_recovery(SnEngine* engine, const char* path_utf8, const char* recovery_key_utf8);
 void   sn_doc_lock_and_close(SnEngine* engine);
+size_t sn_doc_refresh_outline(SnEngine* engine);
+bool   sn_doc_get_outline_item(const SnEngine* engine, size_t index, SnOutlineItem* out_item, char* out_title, size_t title_cap);
 bool   sn_doc_embed_pdf_file(SnEngine* engine, const char* pdf_path_utf8, char* out_sha256, size_t sha_cap);
 bool   sn_doc_embed_pdf_bytes(SnEngine* engine, const char* filename_utf8, const uint8_t* pdf_bytes, size_t pdf_len, char* out_sha256, size_t sha_cap);
 bool   sn_doc_append_lazy_pdf_page(SnEngine* engine, size_t page_index, const char* pdf_sha256, uint32_t pdf_page_index, double pdf_w_pt, double pdf_h_pt);
