@@ -188,6 +188,62 @@ pub fn draw_paper(
                 pixmap.stroke_path(&path, &mp, &thin_stroke, transform, None);
             }
         }
+        PaperTemplate::Isometric { spacing_px } => {
+            let step = spacing_px.max(12.0);
+            let cos30 = 0.866_025_403_784_438_6_f64;
+            let tan30 = 0.577_350_269_189_625_7_f64;
+            let dx = step * cos30;
+            let mut pb = PathBuilder::new();
+
+            // 1. Vertical lines
+            let mut x = ((clip_min_x / dx).floor().max(1.0)) * dx;
+            while x <= clip_max_x && x < page.size.width {
+                pb.move_to(x as f32, clip_min_y as f32);
+                pb.line_to(x as f32, clip_max_y as f32);
+                x += dx;
+            }
+            // 2. +30 deg & -30 deg diagonal lines across page width
+            let w = page.size.width;
+            let h = page.size.height;
+            let dy_span = w * tan30;
+            let mut y0 = -dy_span;
+            while y0 <= h + dy_span {
+                pb.move_to(0.0, y0 as f32);
+                pb.line_to(w as f32, (y0 + dy_span) as f32);
+                pb.move_to(0.0, y0 as f32);
+                pb.line_to(w as f32, (y0 - dy_span) as f32);
+                y0 += step;
+            }
+            if let Some(path) = pb.finish() {
+                pixmap.stroke_path(&path, &line_paint, &thin_stroke, transform, None);
+            }
+        }
+        PaperTemplate::MusicStaves { spacing_px } => {
+            let step = spacing_px.max(12.0);
+            let line_gap = (step * 0.30).clamp(5.0, 14.0);
+            let staff_h = line_gap * 4.0;
+            let staff_stride = staff_h + (step * 1.65).max(38.0);
+            let margin_x = (page.size.width * 0.065).clamp(24.0, 72.0);
+            let x0 = margin_x.max(clip_min_x);
+            let x1 = (page.size.width - margin_x).min(clip_max_x);
+            if x1 > x0 {
+                let mut pb = PathBuilder::new();
+                let mut top_y = (step * 1.8).max(48.0);
+                while top_y + staff_h <= page.size.height - 28.0 {
+                    if top_y + staff_h >= clip_min_y && top_y <= clip_max_y {
+                        for k in 0..5 {
+                            let ly = top_y + f64::from(k) * line_gap;
+                            pb.move_to(x0 as f32, ly as f32);
+                            pb.line_to(x1 as f32, ly as f32);
+                        }
+                    }
+                    top_y += staff_stride;
+                }
+                if let Some(path) = pb.finish() {
+                    pixmap.stroke_path(&path, &line_paint, &thin_stroke, transform, None);
+                }
+            }
+        }
     }
 
     if page.show_border_lines {

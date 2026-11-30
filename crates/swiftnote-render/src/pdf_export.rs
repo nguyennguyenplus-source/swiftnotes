@@ -744,6 +744,53 @@ fn write_paper_bg_and_template_ops(
                 "q 0.85 0.35 0.38 RG 1.0 w {cue_x:.2} {foot_y:.2} m {cue_x:.2} {head_y:.2} l S 0 {head_y:.2} m {w_pt:.2} {head_y:.2} l S 0 {foot_y:.2} m {w_pt:.2} {foot_y:.2} l S Q"
             );
         }
+        PaperTemplate::Isometric { spacing_px } => {
+            let step = (spacing_px * PX_TO_PT).max(10.0);
+            let cos30 = 0.866_025_403_784_438_6_f64;
+            let tan30 = 0.577_350_269_189_625_7_f64;
+            let dx = step * cos30;
+            let dy_span = w_pt * tan30;
+            let _ = writeln!(
+                ops,
+                "q 0 0 {w_pt:.2} {h_pt:.2} re W n {lr:.4} {lg:.4} {lb:.4} RG 0.5 w"
+            );
+            let mut x = dx;
+            while x < w_pt {
+                let _ = writeln!(ops, "{x:.2} 0 m {x:.2} {h_pt:.2} l S");
+                x += dx;
+            }
+            let mut y0 = -dy_span;
+            while y0 <= h_pt + dy_span {
+                let py0 = h_pt - y0;
+                let py_down = h_pt - (y0 + dy_span);
+                let py_up = h_pt - (y0 - dy_span);
+                let _ = writeln!(ops, "0 {py0:.2} m {w_pt:.2} {py_down:.2} l S");
+                let _ = writeln!(ops, "0 {py0:.2} m {w_pt:.2} {py_up:.2} l S");
+                y0 += step;
+            }
+            ops.push_str("Q\n");
+        }
+        PaperTemplate::MusicStaves { spacing_px } => {
+            let step = (spacing_px * PX_TO_PT).max(10.0);
+            let line_gap = (step * 0.30).clamp(4.0, 11.0);
+            let staff_h = line_gap * 4.0;
+            let staff_stride = staff_h + (step * 1.65).max(28.0);
+            let margin_x = (w_pt * 0.065).clamp(18.0, 52.0);
+            let _ = writeln!(ops, "q {lr:.4} {lg:.4} {lb:.4} RG 0.6 w");
+            let mut top_y = (step * 1.8).max(36.0);
+            while top_y + staff_h <= h_pt - 20.0 {
+                for k in 0..5 {
+                    let py = h_pt - (top_y + f64::from(k) * line_gap);
+                    let _ = writeln!(
+                        ops,
+                        "{margin_x:.2} {py:.2} m {:.2} {py:.2} l S",
+                        w_pt - margin_x
+                    );
+                }
+                top_y += staff_stride;
+            }
+            ops.push_str("Q\n");
+        }
     }
 }
 

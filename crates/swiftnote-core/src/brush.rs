@@ -239,7 +239,7 @@ pub enum InputMode {
     TouchOrMouse,
 }
 
-/// Procedural crisp paper backgrounds available in Swift Note S.
+/// Procedural crisp paper backgrounds available in Swift note.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub enum PaperTemplate {
     Blank,
@@ -247,6 +247,8 @@ pub enum PaperTemplate {
     MathGrid { spacing_px: f64 },
     Dotted { spacing_px: f64 },
     Cornell { spacing_px: f64 },
+    Isometric { spacing_px: f64 },
+    MusicStaves { spacing_px: f64 },
 }
 
 impl Default for PaperTemplate {

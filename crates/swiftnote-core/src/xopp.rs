@@ -337,8 +337,10 @@ pub fn serialize_xopp_xml(doc: &Document) -> String {
         let _ = writeln!(xml, "<page width=\"{w_pt:.2}\" height=\"{h_pt:.2}\">");
 
         let style = match page.template {
-            PaperTemplate::MathGrid { .. } => "graph",
-            PaperTemplate::Ruled { .. } | PaperTemplate::Cornell { .. } => "ruled",
+            PaperTemplate::MathGrid { .. } | PaperTemplate::Isometric { .. } => "graph",
+            PaperTemplate::Ruled { .. }
+            | PaperTemplate::Cornell { .. }
+            | PaperTemplate::MusicStaves { .. } => "ruled",
             PaperTemplate::Dotted { .. } => "dotted",
             PaperTemplate::Blank => "plain",
         };
