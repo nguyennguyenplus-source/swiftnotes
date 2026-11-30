@@ -7,10 +7,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Planned (v0.9.0+)
-- Linux C++20 `IGpuRenderer` backend (Skia/Vulkan + Wayland `zwp_tablet_v2` / XInput2).
-- PDF text highlighting, Split-View bi-directional excerpts, and Offline LaTeX (`LaTeXEntity`).
-- Audio Sync-to-Ink (Opus) & Direct Cloud Delta Sync API (Google Drive / OneDrive / WebDAV).
+### Planned (v0.9.2+)
+- Skia/Vulkan GPU acceleration upgrade for Linux `IGpuRenderer`.
+- Audio Sync-to-Ink (Opus) with live ink playback highlight.
+- PDF Text Selection & Highlighting, Split-View bi-directional excerpts, and Offline LaTeX (`LaTeXEntity`).
+
+## [0.9.0] - 2026-11-30
+
+### Added
+- **Linux Native C++20 Backend (`native/src/platform/linux/` — GTK4 + Cairo + Pango + Poppler-GLib):**
+  - Full native Linux port reusing 100% of the shared C++20 `SwiftNoteApp` controller (`app.cpp`, `object_editor.cpp`, `toolbar.cpp`, `settings_modal.cpp`, `sidebar.cpp`) and `swiftnote-ffi` staticlib.
+  - **`LinuxRenderer` (`IGpuRenderer`):** Cairo + Pango + Fontconfig (auto-loading bundled `Plus Jakarta Sans` & `Patrick Hand`), 2-phase offscreen thumbnail sync, Poppler-GLib async lazy PDF rendering with bounded LRU cache + Smart Dark Blackboard inversion, Microsoft Fluent SVG icons & calligraphy logo, all 7 paper templates, 14 shapes, and Pro Ruler/Protractor.
+  - **Thin GTK4 Host (`linux_main.cpp`):** `GtkGestureStylus` with 240Hz+ Wayland `zwp_tablet_v2` / XInput2 backlog draining & hardware eraser-tip detection, `GtkIMMulticontext` for native Vietnamese Fcitx5/IBus typing, `GtkFileDialog` (XDG Portal), `GdkClipboard` (UTF-8 + PNG), XDG config/state paths, and `0%` idle CPU timer cadence.
+  - Added `./scripts/build-linux.sh`, Linux CMake targets (`SwiftNoteS` + `SwiftNoteS_Tests`), headless Linux platform tests (`native/tests/linux_platform_tests.cpp`), and automated Ubuntu 24.04 CI + Release packaging (`tar.gz` + `.sha256`).
+- **Custom Pressure Curve Gamma (`0.40 – 2.20`):**
+  - Shared `effective_radius_with_gamma` across Wet Ink & Dry Ink (`0.00px` wet-to-dry shift) with a live slider and miniature real-time curve preview inside **Settings → Pens & Ink**.
+- **Nib Prediction (Zero-Lag Wet Preview):**
+  - Toggleable damped-velocity 1–2 frame extrapolation applied strictly on the wet ink render buffer (never mutating committed stroke points) for ultra-responsive stylus feel.
+- **Scribble-to-Erase Gesture:**
+  - Opt-in zig-zag scratch-out detector (`swiftnote-core/src/gesture.rs`) that atomically erases underlying strokes in a single Undo step while safely ignoring normal handwriting and blank paper.
+- **In-Document Search (`Ctrl+F`):**
+  - Pure-Rust Vietnamese accent-insensitive search (`swiftnote-render/src/pdf_search.rs`) scanning both `TextEntity` boxes and embedded PDF pages, paired with a floating Apple-style Find Bar (`prev/next`, hit counter `3 / 12`, snippet preview, smooth scroll to page).
+- **Laser Pointer 2 Modes (`P`):**
+  - Added **Spotlight Mode** (circular teaching dim cutout with warm luminous halo) alongside classic fading **Trail Mode** — toggleable directly by clicking the active Laser button or in **Settings → Pens & Ink**.
+
+### Changed
+- **C-ABI Contract:** Bumped `SN_ABI_VERSION` to `4` (`23` layout-verified `#[repr(C)]` structs) adding `SnInkPrefs`, `SnSearchHit`, `sn_ink_prefs_get/set`, and `sn_doc_search/sn_doc_search_get_hit`.
 
 ## [0.8.5] - 2026-11-30
 

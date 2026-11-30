@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(SwiftNoteS VERSION 0.8.5 LANGUAGES CXX)
+project(SwiftNoteS VERSION 0.9.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -127,6 +127,95 @@ if(WIN32)
         runtimeobject
         windowsapp
     )
+elseif(UNIX AND NOT APPLE)
+    find_package(PkgConfig REQUIRED)
+    pkg_check_modules(GTK4 REQUIRED IMPORTED_TARGET gtk4)
+    pkg_check_modules(CAIRO REQUIRED IMPORTED_TARGET cairo)
+    pkg_check_modules(PANGOCAIRO REQUIRED IMPORTED_TARGET pangocairo)
+    pkg_check_modules(FONTCONFIG REQUIRED IMPORTED_TARGET fontconfig)
+    pkg_check_modules(POPPLER_GLIB REQUIRED IMPORTED_TARGET poppler-glib)
+
+    list(APPEND SWIFTNOTE_APP_CORE_SOURCES
+        src/platform/linux/linux_pdf.cpp
+        src/platform/linux/linux_renderer.cpp
+    )
+
+    add_library(swiftnote_app_core OBJECT ${SWIFTNOTE_APP_CORE_SOURCES})
+    target_compile_definitions(swiftnote_app_core PRIVATE
+        SN_VERSION_STR="${PROJECT_VERSION}"
+    )
+    target_compile_options(swiftnote_app_core PRIVATE -Wall -Wextra -O2)
+    target_include_directories(swiftnote_app_core PUBLIC
+        "${CMAKE_CURRENT_SOURCE_DIR}/include"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src"
+        "${CMAKE_CURRENT_SOURCE_DIR}/assets"
+    )
+    target_link_libraries(swiftnote_app_core PUBLIC
+        PkgConfig::CAIRO
+        PkgConfig::PANGOCAIRO
+        PkgConfig::FONTCONFIG
+        PkgConfig::POPPLER_GLIB
+    )
+
+    add_executable(SwiftNoteS
+        $<TARGET_OBJECTS:swiftnote_app_core>
+        src/platform/linux/linux_main.cpp
+    )
+    add_custom_command(TARGET SwiftNoteS POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_directory
+            "${CMAKE_CURRENT_SOURCE_DIR}/assets/fonts"
+            "$<TARGET_FILE_DIR:SwiftNoteS>/fonts"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${CMAKE_CURRENT_SOURCE_DIR}/../LICENSE"
+            "$<TARGET_FILE_DIR:SwiftNoteS>/LICENSE"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${CMAKE_CURRENT_SOURCE_DIR}/../THIRD_PARTY_NOTICES.md"
+            "$<TARGET_FILE_DIR:SwiftNoteS>/THIRD_PARTY_NOTICES.md"
+    )
+    target_compile_definitions(SwiftNoteS PRIVATE
+        SN_VERSION_MAJOR=${PROJECT_VERSION_MAJOR}
+        SN_VERSION_MINOR=${PROJECT_VERSION_MINOR}
+        SN_VERSION_PATCH=${PROJECT_VERSION_PATCH}
+        SN_VERSION_STR="${PROJECT_VERSION}"
+    )
+    target_compile_options(SwiftNoteS PRIVATE -Wall -Wextra -O2)
+    target_include_directories(SwiftNoteS PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/include"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src"
+        "${CMAKE_CURRENT_SOURCE_DIR}/assets"
+    )
+    target_link_libraries(SwiftNoteS PRIVATE
+        "${RUST_LIB_DIR}/libswiftnote_ffi.a"
+        PkgConfig::GTK4
+        PkgConfig::CAIRO
+        PkgConfig::PANGOCAIRO
+        PkgConfig::FONTCONFIG
+        PkgConfig::POPPLER_GLIB
+        pthread
+        dl
+        m
+    )
+
+    add_executable(SwiftNoteS_Tests
+        $<TARGET_OBJECTS:swiftnote_app_core>
+        tests/linux_platform_tests.cpp
+    )
+    target_compile_options(SwiftNoteS_Tests PRIVATE -Wall -Wextra -O2)
+    target_include_directories(SwiftNoteS_Tests PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/include"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src"
+        "${CMAKE_CURRENT_SOURCE_DIR}/assets"
+    )
+    target_link_libraries(SwiftNoteS_Tests PRIVATE
+        "${RUST_LIB_DIR}/libswiftnote_ffi.a"
+        PkgConfig::CAIRO
+        PkgConfig::PANGOCAIRO
+        PkgConfig::FONTCONFIG
+        PkgConfig::POPPLER_GLIB
+        pthread
+        dl
+        m
+    )
 else()
-    message(FATAL_ERROR "Linux C++ platform backend (Skia/Vulkan + Wayland/X11) is queued for Milestone 2.")
+    message(FATAL_ERROR "Unsupported platform for SwiftNoteS native frontend.")
 endif()

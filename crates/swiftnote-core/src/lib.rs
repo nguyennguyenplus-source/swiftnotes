@@ -7,6 +7,7 @@ pub mod document;
 pub mod entities;
 pub mod eraser;
 pub mod error;
+pub mod gesture;
 pub mod history;
 pub mod library;
 pub mod media;
@@ -35,6 +36,7 @@ pub use eraser::{
     split_stroke_by_capsule, stroke_hits_capsule, EraseDelta,
 };
 pub use error::CoreError;
+pub use gesture::detect_scribble_gesture;
 pub use history::{Command, DirtyRegion, UndoStack};
 pub use library::{
     default_local_vault_dir, detect_cloud_folders, fold_vietnamese_ascii, matches_vietnamese_query,
@@ -55,8 +57,8 @@ pub use storage::{
     PNG_VECTOR_CHUNK_TYPE,
 };
 pub use stroke::{
-    compute_bounds, effective_radius, StabilizerPreset, Stroke, StrokeId, StrokeOutlineBuilder,
-    StrokePoint, StrokeSmoother,
+    compute_bounds, effective_radius, effective_radius_with_gamma, StabilizerPreset, Stroke,
+    StrokeId, StrokeOutlineBuilder, StrokePoint, StrokeSmoother,
 };
 pub use swnote::{
     is_swnote_encrypted, load_swnote, load_swnote_with_passphrase, load_swnote_with_recovery_key,

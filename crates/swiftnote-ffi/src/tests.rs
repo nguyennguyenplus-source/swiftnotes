@@ -590,12 +590,14 @@ fn ffi_abi_version_and_layout_match_rust_sizes() {
     sn_abi_layout(&mut layout);
     assert_eq!(layout, SnAbiLayout::current());
     assert_eq!(layout.abi_version, SN_ABI_VERSION);
-    assert_eq!(layout.struct_count, 21);
+    assert_eq!(layout.struct_count, 23);
     assert!(layout.sz_rect > 0);
     assert!(layout.sz_tool_state > 0);
     assert!(layout.sz_vault_settings > 0);
     assert!(layout.sz_library_entry > 0);
     assert!(layout.sz_outline_item > 0);
+    assert!(layout.sz_ink_prefs > 0);
+    assert!(layout.sz_search_hit > 0);
 }
 
 #[test]
@@ -776,5 +778,161 @@ fn ffi_v08_e2ee_vault_library_and_autosave_roundtrip() {
     assert!(sn_doc_is_encrypted(eng));
 
     let _ = std::fs::remove_dir_all(&vault_dir);
+    sn_engine_free(eng);
+}
+
+#[test]
+fn ffi_v090_ink_prefs_prediction_scribble_erase_and_search() {
+    let eng = sn_engine_new();
+    assert!(!eng.is_null());
+
+    // 1. ABI v4 layout check
+    let mut layout = SnAbiLayout::default();
+    sn_abi_layout(&mut layout);
+    assert_eq!(layout.abi_version, 4);
+    assert_eq!(layout.struct_count, 23);
+    assert_eq!(layout.sz_ink_prefs, std::mem::size_of::<SnInkPrefs>());
+    assert_eq!(layout.sz_search_hit, std::mem::size_of::<SnSearchHit>());
+
+    // 2. Ink prefs roundtrip + gamma clamping
+    let mut prefs = SnInkPrefs::default();
+    sn_ink_prefs_get(eng, &mut prefs);
+    assert!(prefs.nib_prediction_enabled);
+    assert!(!prefs.scribble_erase_enabled);
+    assert!(!prefs.laser_spotlight);
+    assert!((prefs.pressure_gamma - 1.0).abs() < 1e-4);
+
+    prefs.scribble_erase_enabled = true;
+    prefs.laser_spotlight = true;
+    prefs.pressure_gamma = 1.65;
+    sn_ink_prefs_set(eng, prefs);
+
+    let mut prefs2 = SnInkPrefs::default();
+    sn_ink_prefs_get(eng, &mut prefs2);
+    assert!(prefs2.scribble_erase_enabled);
+    assert!(prefs2.laser_spotlight);
+    assert!((prefs2.pressure_gamma - 1.65).abs() < 1e-4);
+
+    // 3. Draw a base stroke, verify Nib Prediction extends wet view without mutating committed points
+    let mut p0 = SnInputSample {
+        canvas_x: 100.0,
+        canvas_y: 120.0,
+        pressure: 0.6,
+        tilt_x: 0.0,
+        tilt_y: 0.0,
+        timestamp_ms: 1000,
+    };
+    assert_eq!(sn_ink_begin(eng, p0, false), 0);
+    let mut samples = Vec::new();
+    for i in 1..=8 {
+        samples.push(SnInputSample {
+            canvas_x: 100.0 + (i as f64) * 14.0,
+            canvas_y: 120.0,
+            pressure: 0.6,
+            tilt_x: 0.0,
+            tilt_y: 0.0,
+            timestamp_ms: 1000 + (i as u64) * 8,
+        });
+    }
+    assert!(sn_ink_push_samples(
+        eng,
+        samples.as_ptr(),
+        samples.len(),
+        false
+    ));
+    let mut wet_view = SnStrokeView {
+        id: 0,
+        style: SnBrushStyle::default(),
+        bounds: SnRect::default(),
+        points: std::ptr::null(),
+        point_count: 0,
+        selected: false,
+    };
+    let mut wet_pidx = -1;
+    assert!(sn_ink_get_wet(eng, &mut wet_pidx, &mut wet_view));
+    assert!(wet_view.point_count >= 2);
+    let commit = sn_ink_end(eng, false);
+    assert!(commit.committed);
+    assert!(commit.stroke_id > 0);
+    let page_strokes = |e: *const SnEngine| {
+        let mut pinfo = SnPageInfo::default();
+        assert!(sn_doc_get_page_info(e, 0, &mut pinfo));
+        pinfo.stroke_count
+    };
+    assert_eq!(page_strokes(eng), 1);
+
+    // 4. Scribble-to-Erase zig-zag over that stroke erases it atomically (1 Undo step)!
+    sn_tool_set_stabilizer(eng, SN_STABILIZER_NONE);
+    p0.canvas_x = 110.0;
+    p0.canvas_y = 115.0;
+    p0.timestamp_ms = 2000;
+    assert_eq!(sn_ink_begin(eng, p0, false), 0);
+    let mut zig = Vec::new();
+    for i in 1..=28 {
+        let dir = if i % 2 == 0 { 1.0 } else { -1.0 };
+        zig.push(SnInputSample {
+            canvas_x: 150.0 + dir * 32.0,
+            canvas_y: 112.0 + (i as f64) * 0.8,
+            pressure: 0.65,
+            tilt_x: 0.0,
+            tilt_y: 0.0,
+            timestamp_ms: 2000 + (i as u64) * 12,
+        });
+    }
+    assert!(sn_ink_push_samples(eng, zig.as_ptr(), zig.len(), false));
+    let scribble_res = sn_ink_end(eng, false);
+    assert!(scribble_res.committed);
+    assert_eq!(
+        scribble_res.stroke_id, 0,
+        "scribble erase commits stroke_id=0"
+    );
+    assert_eq!(page_strokes(eng), 0, "target stroke must be erased");
+
+    // Undo restores the erased stroke in a single step!
+    let undo_res = sn_undo(eng);
+    assert!(undo_res.changed);
+    assert_eq!(page_strokes(eng), 1);
+
+    // 5. In-Document Vietnamese accent-insensitive search finds TextEntity
+    let font = std::ffi::CString::new("Plus Jakarta Sans").unwrap();
+    let tid = sn_text_create(
+        eng,
+        0,
+        80.0,
+        80.0,
+        260.0,
+        40.0,
+        SnColor {
+            r: 0,
+            g: 0,
+            b: 0,
+            a: 255,
+        },
+        font.as_ptr(),
+        18.0,
+    );
+    assert!(tid > 0);
+    let txt = std::ffi::CString::new("Định lý Pythagoras và giải tích").unwrap();
+    assert!(sn_text_set_content(eng, 0, tid, txt.as_ptr(), 40.0, true));
+
+    let q = std::ffi::CString::new("giai tich").unwrap();
+    assert_eq!(sn_doc_search(eng, q.as_ptr()), 1);
+    let mut hit = SnSearchHit::default();
+    let mut snip_buf = [0 as c_char; 128];
+    assert!(sn_doc_search_get_hit(
+        eng,
+        0,
+        &mut hit,
+        snip_buf.as_mut_ptr(),
+        snip_buf.len()
+    ));
+    assert_eq!(hit.page_index, 0);
+    assert_eq!(hit.entity_id, tid);
+    assert!(!hit.is_pdf);
+    let snip = unsafe { CStr::from_ptr(snip_buf.as_ptr()) }
+        .to_str()
+        .unwrap();
+    assert!(snip.contains("giải tích"));
+
     sn_engine_free(eng);
 }

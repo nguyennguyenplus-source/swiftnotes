@@ -57,16 +57,22 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install GTK4 4.14, Libadwaita 1.5 & Xvfb
+      - name: Install GTK4 4.14, Libadwaita 1.5, Poppler, Cairo, Pango, CMake & Xvfb
         run: |
           sudo apt-get update
           sudo apt-get install -y \
             build-essential \
+            cmake \
+            ninja-build \
             pkg-config \
             libgtk-4-dev \
             libadwaita-1-dev \
+            libcairo2-dev \
+            libpango1.0-dev \
+            libfontconfig-dev \
+            libpoppler-glib-dev \
             xvfb
-          pkg-config --modversion gtk4 libadwaita-1
+          pkg-config --modversion gtk4 libadwaita-1 poppler-glib cairo pangocairo
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -110,5 +116,10 @@ jobs:
       - name: Run full workspace unit, property & stress tests
         run: xvfb-run -a cargo test --workspace
 
-      - name: Build release binary (swiftnote)
+      - name: Build & Test Linux Native C++20 SwiftNoteS (GTK4 + Cairo + Poppler)
+        run: |
+          chmod +x ./scripts/build-linux.sh
+          xvfb-run -a ./scripts/build-linux.sh --test
+
+      - name: Build legacy Rust GTK4 binary (swiftnote)
         run: cargo build --release -p swiftnote-gtk --bin swiftnote

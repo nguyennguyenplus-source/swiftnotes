@@ -684,10 +684,25 @@ bool SwiftNoteApp::handle_toolbar_click(float sx, float sy, bool right_click) {
                 ruler_.center_y = camera_.scroll_y + (viewport_h_ - canvas_top_y()) * 0.45 / camera_.zoom;
             }
             return true;
-        case kActLaser:
+        case kActLaser: {
             open_flyout_ = FlyoutKind::None;
-            sn_tool_set_active(engine_, SN_TOOL_LASER);
+            if (ts.active_tool == SN_TOOL_LASER) {
+                SnInkPrefs ip{};
+                sn_ink_prefs_get(engine_, &ip);
+                ip.laser_spotlight = !ip.laser_spotlight;
+                sn_ink_prefs_set(engine_, ip);
+                save_settings();
+                show_toast(
+                    ip.laser_spotlight
+                        ? tr(is_vi(), "Laser: Spotlight Mode", "Laser: Chế độ Đèn rọi")
+                        : tr(is_vi(), "Laser: Trail Mode", "Laser: Chế độ Vệt sáng"),
+                    1500
+                );
+            } else {
+                sn_tool_set_active(engine_, SN_TOOL_LASER);
+            }
             return true;
+        }
         case kActUndo:
             open_flyout_ = FlyoutKind::None;
             action_undo();

@@ -4,13 +4,13 @@
 use std::ffi::{c_char, c_void};
 
 use swiftnote_core::{
-    effective_radius, BrushKind, BrushStyle, CanvasPoint, Color, EraserMode, EraserSize,
+    effective_radius_with_gamma, BrushKind, BrushStyle, CanvasPoint, Color, EraserMode, EraserSize,
     PaperTemplate, Rect, ShortcutSettings, StabilizerPreset, StrokePattern, StrokePoint,
 };
 
 /// Monotonically incremented whenever any `#[repr(C)]` struct layout or `extern "C"` signature
 /// changes across the Rust ↔ C++20 boundary.
-pub const SN_ABI_VERSION: u32 = 3;
+pub const SN_ABI_VERSION: u32 = 4;
 
 /// Exact byte-size table of all `#[repr(C)]` FFI structs exposed across `swiftnote_ffi.h`.
 /// Verified at runtime by C++ tests (`SwiftNoteS_Tests`) to catch silent struct/padding drift.
@@ -40,6 +40,8 @@ pub struct SnAbiLayout {
     pub sz_vault_settings: usize,
     pub sz_library_entry: usize,
     pub sz_outline_item: usize,
+    pub sz_ink_prefs: usize,
+    pub sz_search_hit: usize,
 }
 
 impl SnAbiLayout {
@@ -47,7 +49,7 @@ impl SnAbiLayout {
         use std::mem::size_of;
         Self {
             abi_version: SN_ABI_VERSION,
-            struct_count: 21,
+            struct_count: 23,
             sz_rect: size_of::<SnRect>(),
             sz_color: size_of::<SnColor>(),
             sz_brush_style: size_of::<SnBrushStyle>(),
@@ -69,8 +71,27 @@ impl SnAbiLayout {
             sz_vault_settings: size_of::<SnVaultSettings>(),
             sz_library_entry: size_of::<SnLibraryEntry>(),
             sz_outline_item: size_of::<SnOutlineItem>(),
+            sz_ink_prefs: size_of::<SnInkPrefs>(),
+            sz_search_hit: size_of::<SnSearchHit>(),
         }
     }
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct SnInkPrefs {
+    pub nib_prediction_enabled: bool,
+    pub scribble_erase_enabled: bool,
+    pub laser_spotlight: bool,
+    pub pressure_gamma: f32,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SnSearchHit {
+    pub page_index: usize,
+    pub entity_id: u64,
+    pub is_pdf: bool,
 }
 
 #[repr(C)]
@@ -633,6 +654,7 @@ pub(crate) fn make_render_point(
     curr: StrokePoint,
     next: Option<StrokePoint>,
     style: BrushStyle,
+    pressure_gamma: f32,
 ) -> SnStrokePoint {
     let a = prev.map_or(curr.pos, |p| p.pos);
     let b = next.map_or(curr.pos, |p| p.pos);
@@ -641,7 +663,7 @@ pub(crate) fn make_render_point(
     } else {
         (1.0, 0.0)
     };
-    let radius = effective_radius(style, curr, dx, dy) as f32;
+    let radius = effective_radius_with_gamma(style, curr, dx, dy, pressure_gamma) as f32;
     SnStrokePoint {
         x: curr.pos.x as f32,
         y: curr.pos.y as f32,
@@ -655,6 +677,7 @@ pub(crate) fn make_render_point(
 pub(crate) fn fill_render_points(
     points: &[StrokePoint],
     style: BrushStyle,
+    pressure_gamma: f32,
     out: &mut Vec<SnStrokePoint>,
 ) {
     out.clear();
@@ -663,7 +686,7 @@ pub(crate) fn fill_render_points(
     for (i, pt) in points.iter().enumerate() {
         let prev = if i > 0 { Some(points[i - 1]) } else { None };
         let next = if i + 1 < n { Some(points[i + 1]) } else { None };
-        out.push(make_render_point(prev, *pt, next, style));
+        out.push(make_render_point(prev, *pt, next, style, pressure_gamma));
     }
 }
 

@@ -17,9 +17,9 @@ use swiftnote_core::{
 use crate::engine::SnEngine;
 use crate::guard::{cstr_to_str, ffi_guard};
 use crate::types::{
-    SnLibraryEntry, SnOutlineItem, SnVaultSettings, SN_CLOUD_CUSTOM, SN_CLOUD_GOOGLE_DRIVE,
-    SN_CLOUD_LOCAL, SN_CLOUD_ONEDRIVE, SN_LIB_DOC_PDF, SN_LIB_DOC_SWNOTE, SN_LIB_DOC_XOPP,
-    SN_LIB_FILTER_ENCRYPTED, SN_LIB_FILTER_PDF, SN_LIB_FILTER_PINNED,
+    SnInkPrefs, SnLibraryEntry, SnOutlineItem, SnSearchHit, SnVaultSettings, SN_CLOUD_CUSTOM,
+    SN_CLOUD_GOOGLE_DRIVE, SN_CLOUD_LOCAL, SN_CLOUD_ONEDRIVE, SN_LIB_DOC_PDF, SN_LIB_DOC_SWNOTE,
+    SN_LIB_DOC_XOPP, SN_LIB_FILTER_ENCRYPTED, SN_LIB_FILTER_PDF, SN_LIB_FILTER_PINNED,
 };
 
 fn effective_vault_path(eng: &SnEngine) -> PathBuf {
@@ -496,6 +496,90 @@ pub extern "C" fn sn_doc_get_outline_item(
             };
         }
         SnEngine::copy_str_to_c(title, out_title, title_cap);
+        true
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn sn_ink_prefs_get(engine: *const SnEngine, out_prefs: *mut SnInkPrefs) {
+    ffi_guard(|| {
+        // SAFETY: C-ABI caller passes valid pointers (or null, checked immediately).
+        let (Some(eng), Some(out)) = (unsafe { engine.as_ref() }, unsafe { out_prefs.as_mut() })
+        else {
+            return;
+        };
+        *out = SnInkPrefs {
+            nib_prediction_enabled: eng.nib_prediction_enabled,
+            scribble_erase_enabled: eng.scribble_erase_enabled,
+            laser_spotlight: eng.laser_spotlight,
+            pressure_gamma: eng.pressure_gamma,
+        };
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn sn_ink_prefs_set(engine: *mut SnEngine, prefs: SnInkPrefs) {
+    ffi_guard(|| {
+        // SAFETY: C-ABI caller passes a valid aligned pointer (or null, checked immediately).
+        let Some(eng) = (unsafe { engine.as_mut() }) else {
+            return;
+        };
+        let new_gamma = if prefs.pressure_gamma.is_finite() {
+            prefs.pressure_gamma.clamp(0.4, 2.2)
+        } else {
+            1.0
+        };
+        let gamma_changed = (eng.pressure_gamma - new_gamma).abs() > 1e-4;
+        eng.nib_prediction_enabled = prefs.nib_prediction_enabled;
+        eng.scribble_erase_enabled = prefs.scribble_erase_enabled;
+        eng.laser_spotlight = prefs.laser_spotlight;
+        eng.pressure_gamma = new_gamma;
+        if gamma_changed {
+            let pids: Vec<_> = eng.doc.pages().iter().map(|p| p.id).collect();
+            for pid in pids {
+                eng.bump_page_gen(pid);
+            }
+        }
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn sn_doc_search(engine: *mut SnEngine, query_utf8: *const c_char) -> usize {
+    ffi_guard(|| {
+        // SAFETY: C-ABI caller passes a valid aligned pointer (or null, checked immediately).
+        let Some(eng) = (unsafe { engine.as_mut() }) else {
+            return 0;
+        };
+        let query = cstr_to_str(query_utf8).unwrap_or("");
+        eng.search_hits_cache = swiftnote_render::search_document(&eng.doc, query, 200);
+        eng.search_hits_cache.len()
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn sn_doc_search_get_hit(
+    engine: *const SnEngine,
+    index: usize,
+    out_hit: *mut SnSearchHit,
+    out_snippet: *mut c_char,
+    snippet_cap: usize,
+) -> bool {
+    ffi_guard(|| {
+        // SAFETY: C-ABI caller passes valid pointers (or null, checked immediately).
+        let Some(eng) = (unsafe { engine.as_ref() }) else {
+            return false;
+        };
+        let Some(hit) = eng.search_hits_cache.get(index) else {
+            return false;
+        };
+        if let Some(out) = unsafe { out_hit.as_mut() } {
+            *out = SnSearchHit {
+                page_index: hit.page_index,
+                entity_id: hit.entity_id,
+                is_pdf: hit.is_pdf,
+            };
+        }
+        SnEngine::copy_str_to_c(&hit.snippet, out_snippet, snippet_cap);
         true
     })
 }

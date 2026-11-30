@@ -141,7 +141,7 @@ public:
     void on_double_click(float screen_x, float screen_y);
     void on_window_minimized();
     [[nodiscard]] bool is_editing_text() const noexcept {
-        return text_edit_active_ || ctx_size_editing_ ||
+        return text_edit_active_ || ctx_size_editing_ || find_bar_open_ ||
                open_flyout_ == FlyoutKind::RecentNotes ||
                open_flyout_ == FlyoutKind::SecurityModal;
     }
@@ -209,6 +209,16 @@ private:
     void refresh_library_cache();
     bool handle_library_key(uint32_t vk, bool ctrl);
     void handle_library_char(uint32_t codepoint);
+
+    // Floating In-Document Find Bar (Ctrl+F — Vietnamese accent-insensitive across TextBoxes & PDFs)
+    void open_find_bar();
+    void close_find_bar();
+    void run_document_search(bool jump_to_first);
+    void jump_to_find_hit(int delta);
+    void render_find_bar(IGpuRenderer& r);
+    bool handle_find_bar_click(float sx, float sy);
+    bool handle_find_bar_key(uint32_t vk, bool ctrl, bool shift);
+    void handle_find_bar_char(uint32_t codepoint);
 
     // Adaptive GPU Page Preview Sidebar (sidebar.cpp)
     void prepare_sidebar_thumbnails();
@@ -298,8 +308,8 @@ private:
     int   pressed_action_ = 0;         // currently depressed toolbar action
     float press_scale_ = 1.0f;         // 1.0 -> 0.92 tactile press depression
     float settings_tab_anim_ = 0.0f;   // smooth sliding sidebar selection pill
-    // Animated iOS switch positions [0]=blackboard, [1]=focus, [2]=hold_shape, [3]=back_to_pen, [4]=palm_rej, [5]=paper_all, [6]=auto_save, [7]=eraser_pencil_only, [8]=cloud_conflict_safe, [9]=e2ee_auto_lock
-    std::array<float, 10> switch_anim_{0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 1.0f, 1.0f, 0.0f, 1.0f, 0.0f};
+    // Animated iOS switch positions [0]=blackboard, [1]=focus, [2]=hold_shape, [3]=back_to_pen, [4]=palm_rej, [5]=paper_all, [6]=auto_save, [7]=eraser_pencil_only, [8]=cloud_conflict_safe, [9]=e2ee_auto_lock, [10]=nib_prediction, [11]=scribble_erase, [12]=laser_spotlight
+    std::array<float, 13> switch_anim_{0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 1.0f, 1.0f, 0.0f, 1.0f, 0.0f, 1.0f, 0.0f, 0.0f};
     // Smooth sliding segmented-control pills [0]=theme, [1]=sidebar, [2]=lang, [3]=stabilizer, [4]=brush_kind, [5]=pattern
     std::array<float, 6> seg_anim_{0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
 
@@ -435,6 +445,7 @@ private:
     bool     dragging_width_slider_ = false;
     bool     dragging_pressure_slider_ = false;
     bool     dragging_dwell_slider_ = false;
+    bool     dragging_gamma_slider_ = false;
     bool     dragging_paper_spacing_slider_ = false;
     bool     active_drawing_ = false;
     bool     active_erasing_ = false;
@@ -480,6 +491,7 @@ private:
     RectF                       width_slider_rect_{};
     RectF                       pressure_slider_rect_{};
     RectF                       dwell_slider_rect_{};
+    RectF                       gamma_slider_rect_{};
     RectF                       paper_spacing_slider_rect_{};
     double                      paper_spacing_px_ = 36.0;
     RectF                       scrollbar_track_rect_{};
@@ -525,6 +537,20 @@ private:
     bool              security_use_recovery_ = false;
     std::string       security_recovery_key_;
     std::string       security_error_;
+
+    // In-Document Find Bar (Ctrl+F) state
+    struct FindHitRow {
+        size_t      page_index = 0;
+        uint64_t    entity_id = 0;
+        bool        is_pdf = false;
+        std::string snippet;
+    };
+    bool                     find_bar_open_ = false;
+    std::string              find_query_;
+    std::vector<FindHitRow>  find_hits_;
+    int32_t                  find_cur_idx_ = -1;
+    RectF                    find_bar_rect_{};
+    std::vector<UiHitTarget> find_bar_hits_;
 
     // Pre-allocated scratch buffer for zero-alloc batched FFI input
     std::vector<SnInputSample> input_scratch_;

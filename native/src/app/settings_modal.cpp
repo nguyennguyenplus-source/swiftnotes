@@ -10,7 +10,7 @@ namespace swiftnote {
 namespace {
 
 constexpr float kModalW = 684.0f;
-constexpr float kModalH = 540.0f;
+constexpr float kModalH = 604.0f;
 constexpr float kNavW = 186.0f;
 
 enum SetHitKind : int {
@@ -23,6 +23,9 @@ enum SetHitKind : int {
     kSetSidebarMode,
     kSetLanguage,
     kSetHoldToShape,
+    kSetNibPrediction,
+    kSetScribbleErase,
+    kSetLaserSpotlight,
     kSetStabilizer,
     kSetBackToPen,
     kSetShortcutRow,
@@ -181,7 +184,7 @@ void SwiftNoteApp::render_settings_modal(IGpuRenderer& r) {
     r.fill_rounded_rect(brand_sq, 8.0f, thm.logo_bg);
     r.draw_brand_logo({brand_sq.x + 4.5f, brand_sq.y + 4.5f, 19.0f, 19.0f}, thm.logo_fg);
     r.draw_text("Swift note S", {brand_sq.right() + 10.0f, card.y + 17.0f, kNavW - 62.0f, 16.0f}, 13.0f, thm.text_primary, true, 0);
-    r.draw_text(tr(vi, "Version 0.8.5", "Phiên bản 0.8.5"), {brand_sq.right() + 10.0f, card.y + 33.0f, kNavW - 62.0f, 14.0f}, 10.6f, thm.text_secondary, false, 0);
+    r.draw_text(tr(vi, "Version 0.9.0", "Phiên bản 0.9.0"), {brand_sq.right() + 10.0f, card.y + 33.0f, kNavW - 62.0f, 14.0f}, 10.6f, thm.text_secondary, false, 0);
 
     // Sliding Apple-blue active selection pill behind the 5 nav tabs!
     const float nav_top = card.y + 68.0f;
@@ -210,7 +213,11 @@ void SwiftNoteApp::render_settings_modal(IGpuRenderer& r) {
     }
 
     // Footer build & license tag in left sidebar
+#ifdef _WIN32
     r.draw_text("Direct2D 1.3 · .swnote", {card.x + 18.0f, card.bottom() - 34.0f, kNavW - 36.0f, 14.0f}, 10.5f, thm.text_secondary, false, 0);
+#else
+    r.draw_text("GTK4 + Cairo · .swnote", {card.x + 18.0f, card.bottom() - 34.0f, kNavW - 36.0f, 14.0f}, 10.5f, thm.text_secondary, false, 0);
+#endif
     r.draw_text("PolyForm NC 1.0.0", {card.x + 18.0f, card.bottom() - 20.0f, kNavW - 36.0f, 14.0f}, 10.5f, thm.text_secondary, false, 0);
 
     // Right Pane Header + Close circle button
@@ -346,42 +353,103 @@ void SwiftNoteApp::render_settings_modal(IGpuRenderer& r) {
             lnames, kSetLanguage
         );
     } else if (settings_tab_ == SettingsTab::PensInk) {
-        r.draw_text(tr(vi, "GEOMETRY ASSIST", "HỖ TRỢ HÌNH HỌC"), {rx + 4.0f, y, rw, 16.0f}, 10.6f, thm.text_secondary, true, 0);
-        y += 20.0f;
-        draw_group_box(y, 126.0f);
+        SnInkPrefs ip{};
+        sn_ink_prefs_get(engine_, &ip);
+
+        // Group 1: Stylus Feel, Nib Prediction, Scribble-to-Erase & Pressure Curve Gamma
+        r.draw_text(tr(vi, "STYLUS & PRESSURE CURVE", "BÚT CẢM ỨNG & LỰC NHẤN"), {rx + 4.0f, y, rw, 16.0f}, 10.6f, thm.text_secondary, true, 0);
+        y += 18.0f;
+        draw_group_box(y, 166.0f);
         draw_toggle_in_group(
-            y + 4.0f,
+            y + 2.0f,
+            tr(vi, "Nib Prediction (Zero-Lag Preview)", "Dự đoán đầu ngòi (Nib Prediction)"),
+            tr(vi, "1–2 frame damped wet-ink look-ahead; 0.00px wet-to-dry shift", "Bù độ trễ 1–2 khung hình trên mực ướt; giữ nguyên nét gốc 100%"),
+            switch_anim_[10], kSetNibPrediction
+        );
+        r.draw_line(rx + 14.0f, y + 51.0f, rx + rw - 14.0f, y + 51.0f, thm.divider, 0.8f);
+        draw_toggle_in_group(
+            y + 53.0f,
+            tr(vi, "Scribble-to-Erase Gesture", "Gạch nguệch ngoạc để tẩy (Scribble-to-Erase)"),
+            tr(vi, "Scratch rapidly over ink to erase atomically (never fires on blank paper)", "Gạch zic-zac nhanh đè lên chữ để tẩy tức thì (không xóa nhầm giấy trắng)"),
+            switch_anim_[11], kSetScribbleErase
+        );
+        r.draw_line(rx + 14.0f, y + 102.0f, rx + rw - 14.0f, y + 102.0f, thm.divider, 0.8f);
+
+        // Pressure Curve Gamma slider + miniature live curve plot!
+        char glbl[96]{};
+        const char* gfeel = (ip.pressure_gamma < 0.85f)
+            ? tr(vi, "Soft", "Nhẹ tay")
+            : (ip.pressure_gamma > 1.20f ? tr(vi, "Firm", "Nặng tay") : tr(vi, "Natural", "Tự nhiên"));
+        std::snprintf(glbl, sizeof(glbl), "%s  ·  %.2f (%s)", tr(vi, "Pressure Curve Gamma", "Độ cong lực nhấn (Gamma)"), ip.pressure_gamma, gfeel);
+        r.draw_text(glbl, {rx + 14.0f, y + 108.0f, rw - 120.0f, 18.0f}, 11.8f, thm.text_primary, true, 0);
+        gamma_slider_rect_ = {rx + 14.0f, y + 130.0f, rw - 124.0f, 24.0f};
+        const float gt = clamp_f((ip.pressure_gamma - 0.40f) / 1.80f, 0.0f, 1.0f);
+        r.fill_rounded_rect({gamma_slider_rect_.x, gamma_slider_rect_.y + 10.0f, gamma_slider_rect_.w, 4.0f}, 2.0f, thm.divider);
+        r.fill_rounded_rect({gamma_slider_rect_.x, gamma_slider_rect_.y + 10.0f, gamma_slider_rect_.w * gt, 4.0f}, 2.0f, thm.accent);
+        r.fill_circle(gamma_slider_rect_.x + gamma_slider_rect_.w * gt, gamma_slider_rect_.y + 12.0f, 8.0f, {1, 1, 1, 1});
+        r.stroke_circle(gamma_slider_rect_.x + gamma_slider_rect_.w * gt, gamma_slider_rect_.y + 12.0f, 8.0f, thm.accent, 1.8f);
+
+        // Miniature Pressure Gamma Curve Box (right side)
+        const RectF gbox{rx + rw - 96.0f, y + 110.0f, 82.0f, 46.0f};
+        r.fill_rounded_rect(gbox, 6.0f, thm.card_bg);
+        r.stroke_rounded_rect(gbox, 6.0f, thm.divider, 0.9f);
+        r.draw_line(gbox.x + 6.0f, gbox.bottom() - 6.0f, gbox.right() - 6.0f, gbox.y + 6.0f, thm.divider, 0.9f, true);
+        Vec2 curve_pts[17]{};
+        const float gw_inner = gbox.w - 12.0f;
+        const float gh_inner = gbox.h - 12.0f;
+        for (int i = 0; i <= 16; ++i) {
+            const float px = static_cast<float>(i) / 16.0f;
+            const float py = std::pow(px, 0.85f * clamp_f(ip.pressure_gamma, 0.40f, 2.20f));
+            curve_pts[i] = {gbox.x + 6.0f + px * gw_inner, gbox.bottom() - 6.0f - py * gh_inner};
+        }
+        r.draw_polyline(curve_pts, 17, thm.accent, 2.0f, false, false);
+        y += 176.0f;
+
+        // Group 2: Geometry Assist & Teaching Laser
+        r.draw_text(tr(vi, "GEOMETRY & PRESENTATION", "HỖ TRỢ HÌNH HỌC & TRÌNH CHIẾU"), {rx + 4.0f, y, rw, 16.0f}, 10.6f, thm.text_secondary, true, 0);
+        y += 18.0f;
+        draw_group_box(y, 152.0f);
+        draw_toggle_in_group(
+            y + 2.0f,
             tr(vi, "Hold-to-Shape", "Giữ bút để nắn hình (Hold-to-Shape)"),
             tr(vi, "Pause briefly at stroke end to snap lines, circles & crisp 90° boxes", "Giữ nhẹ cuối nét để tự động nắn đoạn thẳng, hình tròn & góc vuông 90°"),
             switch_anim_[2], kSetHoldToShape
         );
-        r.draw_line(rx + 14.0f, y + 56.0f, rx + rw - 14.0f, y + 56.0f, thm.divider, 0.8f);
+        r.draw_line(rx + 14.0f, y + 51.0f, rx + rw - 14.0f, y + 51.0f, thm.divider, 0.8f);
 
         char dlbl[80]{};
         std::snprintf(dlbl, sizeof(dlbl), "%s  ·  %u ms", tr(vi, "Hold Dwell Delay", "Thời gian giữ nắn hình"), ts.hold_to_shape_ms);
-        r.draw_text(dlbl, {rx + 14.0f, y + 66.0f, rw - 28.0f, 18.0f}, 12.0f, thm.text_primary, false, 0);
-        dwell_slider_rect_ = {rx + 14.0f, y + 88.0f, rw - 28.0f, 24.0f};
-        r.fill_rounded_rect({dwell_slider_rect_.x, dwell_slider_rect_.y + 10.0f, dwell_slider_rect_.w, 4.0f}, 2.0f, thm.divider);
+        r.draw_text(dlbl, {rx + 14.0f, y + 57.0f, rw - 28.0f, 16.0f}, 11.6f, thm.text_primary, false, 0);
+        dwell_slider_rect_ = {rx + 14.0f, y + 74.0f, rw - 28.0f, 22.0f};
+        r.fill_rounded_rect({dwell_slider_rect_.x, dwell_slider_rect_.y + 9.0f, dwell_slider_rect_.w, 4.0f}, 2.0f, thm.divider);
         const float dt = clamp_f((static_cast<float>(ts.hold_to_shape_ms) - 220.0f) / 480.0f, 0.0f, 1.0f);
-        r.fill_rounded_rect({dwell_slider_rect_.x, dwell_slider_rect_.y + 10.0f, dwell_slider_rect_.w * dt, 4.0f}, 2.0f, thm.accent);
-        r.fill_circle(dwell_slider_rect_.x + dwell_slider_rect_.w * dt, dwell_slider_rect_.y + 12.0f, 8.5f, {1, 1, 1, 1});
-        r.stroke_circle(dwell_slider_rect_.x + dwell_slider_rect_.w * dt, dwell_slider_rect_.y + 12.0f, 8.5f, thm.accent, 2.0f);
-        y += 146.0f;
+        r.fill_rounded_rect({dwell_slider_rect_.x, dwell_slider_rect_.y + 9.0f, dwell_slider_rect_.w * dt, 4.0f}, 2.0f, thm.accent);
+        r.fill_circle(dwell_slider_rect_.x + dwell_slider_rect_.w * dt, dwell_slider_rect_.y + 11.0f, 7.8f, {1, 1, 1, 1});
+        r.stroke_circle(dwell_slider_rect_.x + dwell_slider_rect_.w * dt, dwell_slider_rect_.y + 11.0f, 7.8f, thm.accent, 1.8f);
+        r.draw_line(rx + 14.0f, y + 100.0f, rx + rw - 14.0f, y + 100.0f, thm.divider, 0.8f);
+        draw_toggle_in_group(
+            y + 102.0f,
+            tr(vi, "Laser Spotlight Mode (P)", "Chế độ Đèn rọi Laser (P)"),
+            tr(vi, "Dim surrounding canvas around laser cursor for lectures & demos", "Làm dịu vùng xung quanh con trỏ laser để giảng bài & thuyết trình"),
+            switch_anim_[12], kSetLaserSpotlight
+        );
+        y += 162.0f;
 
-        r.draw_text(tr(vi, "STROKE & ERASER", "LÀM MƯỢT NÉT & TẨY"), {rx + 4.0f, y, rw, 16.0f}, 10.6f, thm.text_secondary, true, 0);
-        y += 20.0f;
-        draw_group_box(y, 134.0f);
-        r.draw_text(tr(vi, "Cusp-Preserving Stabilizer", "Bộ chống rung giữ góc nhọn"), {rx + 14.0f, y + 10.0f, rw - 28.0f, 18.0f}, 12.4f, thm.text_primary, true, 0);
+        // Group 3: Stabilizer & Eraser
+        r.draw_text(tr(vi, "STABILIZER & ERASER", "LÀM MƯỢT NÉT & TẨY"), {rx + 4.0f, y, rw, 16.0f}, 10.6f, thm.text_secondary, true, 0);
+        y += 18.0f;
+        draw_group_box(y, 122.0f);
+        r.draw_text(tr(vi, "Cusp-Preserving Stabilizer", "Bộ chống rung giữ góc nhọn"), {rx + 14.0f, y + 8.0f, rw - 28.0f, 18.0f}, 12.0f, thm.text_primary, true, 0);
         const char* stabs_en[4] = {"Off (Raw 240Hz)", "Light", "Medium", "Strong"};
         const char* stabs_vi[4] = {"Tắt (240Hz)", "Nhẹ", "Vừa", "Mạnh"};
         draw_animated_segmented(
-            {rx + 14.0f, y + 34.0f, rw - 28.0f, 32.0f},
+            {rx + 14.0f, y + 30.0f, rw - 28.0f, 30.0f},
             seg_anim_[3], 4, static_cast<int>(ts.stabilizer_preset),
             vi ? stabs_vi : stabs_en, kSetStabilizer, 11.2f
         );
-        r.draw_line(rx + 14.0f, y + 76.0f, rx + rw - 14.0f, y + 76.0f, thm.divider, 0.8f);
+        r.draw_line(rx + 14.0f, y + 68.0f, rx + rw - 14.0f, y + 68.0f, thm.divider, 0.8f);
         draw_toggle_in_group(
-            y + 80.0f,
+            y + 71.0f,
             tr(vi, "Back to Pen After Erase", "Tự quay lại bút sau khi tẩy"),
             tr(vi, "Return automatically to your active pen slot when lifting eraser", "Tự động chuyển lại khe bút đang dùng ngay khi nhấc tẩy"),
             switch_anim_[3], kSetBackToPen
@@ -624,6 +692,10 @@ bool SwiftNoteApp::handle_settings_modal_click(float sx, float sy) {
         dragging_dwell_slider_ = true;
         return handle_settings_modal_drag(sx, sy);
     }
+    if (settings_tab_ == SettingsTab::PensInk && gamma_slider_rect_.contains(sx, sy)) {
+        dragging_gamma_slider_ = true;
+        return handle_settings_modal_drag(sx, sy);
+    }
 
     for (const auto& h : popover_hits_) {
         if (!h.rect.contains(sx, sy)) continue;
@@ -678,6 +750,30 @@ bool SwiftNoteApp::handle_settings_modal_click(float sx, float sy) {
             sn_settings_set_hold_to_shape(engine_, !ts.hold_to_shape_enabled, ts.hold_to_shape_ms);
             save_settings();
             return true;
+        case kSetNibPrediction: {
+            SnInkPrefs ip{};
+            sn_ink_prefs_get(engine_, &ip);
+            ip.nib_prediction_enabled = !ip.nib_prediction_enabled;
+            sn_ink_prefs_set(engine_, ip);
+            save_settings();
+            return true;
+        }
+        case kSetScribbleErase: {
+            SnInkPrefs ip{};
+            sn_ink_prefs_get(engine_, &ip);
+            ip.scribble_erase_enabled = !ip.scribble_erase_enabled;
+            sn_ink_prefs_set(engine_, ip);
+            save_settings();
+            return true;
+        }
+        case kSetLaserSpotlight: {
+            SnInkPrefs ip{};
+            sn_ink_prefs_get(engine_, &ip);
+            ip.laser_spotlight = !ip.laser_spotlight;
+            sn_ink_prefs_set(engine_, ip);
+            save_settings();
+            return true;
+        }
         case kSetStabilizer:
             sn_tool_set_stabilizer(engine_, static_cast<uint32_t>(h.arg));
             save_settings();
@@ -828,6 +924,15 @@ bool SwiftNoteApp::handle_settings_modal_click(float sx, float sy) {
 }
 
 bool SwiftNoteApp::handle_settings_modal_drag(float sx, float /*sy*/) {
+    if (dragging_gamma_slider_ && gamma_slider_rect_.w > 1.0f) {
+        SnInkPrefs ip{};
+        sn_ink_prefs_get(engine_, &ip);
+        const float t = clamp_f((sx - gamma_slider_rect_.x) / gamma_slider_rect_.w, 0.0f, 1.0f);
+        ip.pressure_gamma = std::round((0.40f + t * 1.80f) * 20.0f) / 20.0f;
+        sn_ink_prefs_set(engine_, ip);
+        if (renderer_) renderer_->invalidate_all_caches();
+        return true;
+    }
     if (!dragging_dwell_slider_ || dwell_slider_rect_.w <= 1.0f) return false;
     SnToolState ts{};
     sn_tool_get_state(engine_, &ts);

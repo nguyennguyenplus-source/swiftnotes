@@ -1,0 +1,1439 @@
+#include "platform/linux/linux_renderer.hpp"
+#include "platform/linux/linux_pdf.hpp"
+#include "platform/win32/fluent_icons_data.hpp"
+
+#include <fontconfig/fontconfig.h>
+#include <unistd.h>
+
+#include <algorithm>
+#include <cctype>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <filesystem>
+
+namespace swiftnote {
+
+namespace {
+
+constexpr double kPi = 3.14159265358979323846;
+
+inline float clamp_f(float v, float lo, float hi) noexcept {
+    return v < lo ? lo : (v > hi ? hi : v);
+}
+
+inline void set_color(cairo_t* cr, ColorF c) noexcept {
+    cairo_set_source_rgba(cr, c.r, c.g, c.b, c.a);
+}
+
+ColorF adapt_color_for_blackboard(SnColor c, bool blackboard) noexcept {
+    ColorF f = ColorF::from_sn(c);
+    if (!blackboard) return f;
+    const float lum = 0.299f * f.r + 0.587f * f.g + 0.114f * f.b;
+    const float max_c = std::max({f.r, f.g, f.b});
+    const float min_c = std::min({f.r, f.g, f.b});
+    const float sat = max_c - min_c;
+    if (lum < 0.36f && sat < 0.22f) {
+        return {0.95f, 0.96f, 0.98f, f.a};
+    }
+    if (lum < 0.42f) {
+        const float boost = 0.34f;
+        return {
+            std::min(1.0f, f.r + boost),
+            std::min(1.0f, f.g + boost),
+            std::min(1.0f, f.b + boost),
+            f.a,
+        };
+    }
+    return f;
+}
+
+void rounded_rect_path(cairo_t* cr, RectF r, float radius) noexcept {
+    const double rad = std::min<double>(radius, std::min(r.w, r.h) * 0.5);
+    const double x = r.x;
+    const double y = r.y;
+    const double w = r.w;
+    const double h = r.h;
+    cairo_new_sub_path(cr);
+    cairo_arc(cr, x + w - rad, y + rad, rad, -kPi * 0.5, 0.0);
+    cairo_arc(cr, x + w - rad, y + h - rad, rad, 0.0, kPi * 0.5);
+    cairo_arc(cr, x + rad, y + h - rad, rad, kPi * 0.5, kPi);
+    cairo_arc(cr, x + rad, y + rad, rad, kPi, kPi * 1.5);
+    cairo_close_path(cr);
+}
+
+ColorF hsv_to_rgb(float h_deg, float s, float v) noexcept {
+    const float h = std::fmod(std::max(0.0f, h_deg), 360.0f) / 60.0f;
+    const float c = v * s;
+    const float x = c * (1.0f - std::abs(std::fmod(h, 2.0f) - 1.0f));
+    const float m = v - c;
+    float r = 0, g = 0, b = 0;
+    if (h < 1.0f)      { r = c; g = x; b = 0; }
+    else if (h < 2.0f) { r = x; g = c; b = 0; }
+    else if (h < 3.0f) { r = 0; g = c; b = x; }
+    else if (h < 4.0f) { r = 0; g = x; b = c; }
+    else if (h < 5.0f) { r = x; g = 0; b = c; }
+    else               { r = c; g = 0; b = x; }
+    return {r + m, g + m, b + m, 1.0f};
+}
+
+cairo_surface_t* create_surface_from_bgra(uint32_t w, uint32_t h, const std::vector<uint8_t>& bgra, bool invert_smart_dark) {
+    if (w == 0 || h == 0 || bgra.size() < static_cast<size_t>(w) * h * 4u) return nullptr;
+    cairo_surface_t* surf = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, static_cast<int>(w), static_cast<int>(h));
+    if (cairo_surface_status(surf) != CAIRO_STATUS_SUCCESS) {
+        cairo_surface_destroy(surf);
+        return nullptr;
+    }
+    const int stride = cairo_image_surface_get_stride(surf);
+    unsigned char* dst = cairo_image_surface_get_data(surf);
+    for (uint32_t y = 0; y < h; ++y) {
+        const uint8_t* src_row = bgra.data() + static_cast<size_t>(y) * w * 4u;
+        uint8_t* dst_row = dst + static_cast<size_t>(y) * static_cast<size_t>(stride);
+        if (!invert_smart_dark) {
+            std::memcpy(dst_row, src_row, static_cast<size_t>(w) * 4u);
+        } else {
+            // Smart Dark blackboard inversion: soft charcoal paper (#181B22) preserving ink contrast!
+            for (uint32_t x = 0; x < w; ++x) {
+                const uint8_t b = src_row[x * 4 + 0];
+                const uint8_t g = src_row[x * 4 + 1];
+                const uint8_t r = src_row[x * 4 + 2];
+                const uint8_t a = src_row[x * 4 + 3];
+                dst_row[x * 4 + 0] = static_cast<uint8_t>(std::min<int>(255, 28 + (255 - b) * 212 / 255));
+                dst_row[x * 4 + 1] = static_cast<uint8_t>(std::min<int>(255, 25 + (255 - g) * 214 / 255));
+                dst_row[x * 4 + 2] = static_cast<uint8_t>(std::min<int>(255, 22 + (255 - r) * 216 / 255));
+                dst_row[x * 4 + 3] = a;
+            }
+        }
+    }
+    cairo_surface_mark_dirty(surf);
+    return surf;
+}
+
+const char* pick_icon_path(ToolbarIcon icon, bool active) noexcept {
+    using namespace swiftnote::icons;
+    const auto pick = [active](const FluentIconPaths& p) -> const char* {
+        return active ? p.filled : p.regular;
+    };
+    switch (icon) {
+    case ToolbarIcon::Menu:            return pick(kMenu);
+    case ToolbarIcon::ChevronDown:     return pick(kChevronDown);
+    case ToolbarIcon::Sidebar:         return pick(kSidebar);
+    case ToolbarIcon::Save:            return pick(kSave);
+    case ToolbarIcon::Undo:            return pick(kUndo);
+    case ToolbarIcon::Redo:            return pick(kRedo);
+    case ToolbarIcon::Paste:           return pick(kPaste);
+    case ToolbarIcon::Blackboard:      return pick(kBlackboard);
+    case ToolbarIcon::Paper:           return pick(kPaper);
+    case ToolbarIcon::AddPage:         return pick(kAddPage);
+    case ToolbarIcon::Settings:        return pick(kSettings);
+    case ToolbarIcon::PenNib:          return pick(kPenNib);
+    case ToolbarIcon::InkModeFreehand: return pick(kInkFree);
+    case ToolbarIcon::InkModeLine:     return pick(kInkLine);
+    case ToolbarIcon::InkModeShape:    return pick(kInkShape);
+    case ToolbarIcon::Eraser:          return pick(kEraser);
+    case ToolbarIcon::Ruler:           return pick(kRuler);
+    case ToolbarIcon::Lasso:           return pick(kLasso);
+    case ToolbarIcon::LaserEye:        return pick(kLaser);
+    case ToolbarIcon::Select:          return pick(kSelect);
+    case ToolbarIcon::Shapes:          return pick(kInkShape);
+    case ToolbarIcon::Text:            return pick(kText);
+    case ToolbarIcon::Crop:            return pick(kCrop);
+    case ToolbarIcon::Duplicate:       return pick(kDuplicate);
+    case ToolbarIcon::Trash:           return pick(kTrash);
+    case ToolbarIcon::Plus:            return pick(kPlus);
+    case ToolbarIcon::Close:           return pick(kClose);
+    case ToolbarIcon::Check:           return pick(kCheck);
+    case ToolbarIcon::Color:           return pick(kColor);
+    case ToolbarIcon::Keyboard:        return pick(kKeyboard);
+    case ToolbarIcon::Canvas:          return pick(kCanvas);
+    }
+    return nullptr;
+}
+
+std::string build_bullet_prefix_text(std::string_view utf8_text, bool bullet_list) {
+    if (!bullet_list) return std::string(utf8_text);
+    std::string out;
+    out.reserve(utf8_text.size() + 32);
+    out += "\xE2\x80\xA2 ";
+    for (char c : utf8_text) {
+        out.push_back(c);
+        if (c == '\n') out += "\xE2\x80\xA2 ";
+    }
+    return out;
+}
+
+} // namespace
+
+LinuxRenderer::LinuxRenderer(std::function<void()> on_async_ready)
+    : on_async_ready_(std::move(on_async_ready)) {
+    measure_surf_ = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 4, 4);
+    measure_cr_ = cairo_create(measure_surf_);
+    register_bundled_fonts();
+}
+
+LinuxRenderer::~LinuxRenderer() {
+    invalidate_all_caches();
+    if (measure_cr_) cairo_destroy(measure_cr_);
+    if (measure_surf_) cairo_surface_destroy(measure_surf_);
+}
+
+void LinuxRenderer::register_bundled_fonts() {
+    std::vector<std::filesystem::path> dirs;
+    char exe_buf[1024]{};
+    const ssize_t n = readlink("/proc/self/exe", exe_buf, sizeof(exe_buf) - 1);
+    if (n > 0) {
+        exe_buf[n] = '\0';
+        dirs.push_back(std::filesystem::path(exe_buf).parent_path() / "fonts");
+    }
+    dirs.push_back(std::filesystem::path("fonts"));
+    dirs.push_back(std::filesystem::path("native/assets/fonts"));
+
+    static constexpr const char* kFontFiles[] = {
+        "PlusJakartaSans-Regular.ttf",
+        "PlusJakartaSans-Bold.ttf",
+        "PlusJakartaSans-Italic.ttf",
+        "PlusJakartaSans-BoldItalic.ttf",
+        "PatrickHand-Regular.ttf",
+    };
+
+    for (const auto& dir : dirs) {
+        if (!std::filesystem::exists(dir)) continue;
+        for (const char* f : kFontFiles) {
+            const auto full = dir / f;
+            if (std::filesystem::exists(full)) {
+                FcConfigAppFontAddFile(nullptr, reinterpret_cast<const FcChar8*>(full.c_str()));
+            }
+        }
+        break;
+    }
+}
+
+void LinuxRenderer::set_frame_cairo(cairo_t* cr, float dip_w, float dip_h, float dpi) noexcept {
+    cr_ = cr;
+    dip_w_ = std::max(1.0f, dip_w);
+    dip_h_ = std::max(1.0f, dip_h);
+    dpi_ = std::max(72.0f, dpi);
+}
+
+bool LinuxRenderer::resize(uint32_t physical_w, uint32_t physical_h, float dpi) {
+    dpi_ = std::max(72.0f, dpi);
+    const float scale = dpi_ / 96.0f;
+    dip_w_ = std::max(1.0f, static_cast<float>(physical_w) / scale);
+    dip_h_ = std::max(1.0f, static_cast<float>(physical_h) / scale);
+    return true;
+}
+
+void LinuxRenderer::invalidate_all_caches() {
+    thumb_cache_.clear();
+    image_cache_.clear();
+    pdf_surface_cache_.clear();
+    pdf_dark_cache_.clear();
+    clear_linux_pdf_cache();
+}
+
+void LinuxRenderer::invalidate_page_strokes(uint64_t page_id) {
+    thumb_cache_.erase(page_id);
+}
+
+void LinuxRenderer::invalidate_page_thumbnails() {
+    thumb_cache_.clear();
+}
+
+std::string LinuxRenderer::take_last_pdf_error() {
+    std::string out = std::move(last_pdf_error_);
+    last_pdf_error_.clear();
+    return out;
+}
+
+void LinuxRenderer::pump_async_pdf_uploads() {
+    std::vector<LinuxPdfAsyncResult> ready;
+    drain_linux_pdf_async_results(ready);
+    for (auto& res : ready) {
+        if (!res.ok) {
+            if (!res.error.empty()) last_pdf_error_ = res.error;
+            continue;
+        }
+        const std::string key = res.sha256 + "#" + std::to_string(res.page_index);
+        if (pdf_surface_cache_.size() >= 16) {
+            pdf_surface_cache_.clear();
+            pdf_dark_cache_.clear();
+        }
+        SurfaceHolder light{};
+        light.surf = create_surface_from_bgra(res.w, res.h, res.bgra, false);
+        light.w = res.w;
+        light.h = res.h;
+        pdf_surface_cache_[key] = std::move(light);
+
+        SurfaceHolder dark{};
+        dark.surf = create_surface_from_bgra(res.w, res.h, res.bgra, true);
+        dark.w = res.w;
+        dark.h = res.h;
+        pdf_dark_cache_[key] = std::move(dark);
+    }
+}
+
+bool LinuxRenderer::prepare_page_thumbnail(
+    SnEngine* engine,
+    size_t page_index,
+    const SnPageInfo& page_info,
+    bool blackboard
+) {
+    if (!engine) return false;
+    auto it = thumb_cache_.find(page_info.id);
+    if (it != thumb_cache_.end() && it->second.surf &&
+        it->second.gen == page_info.generation && it->second.blackboard == blackboard) {
+        return false;
+    }
+
+    constexpr int kThumbW = 168;
+    const double aspect = (page_info.width > 1.0) ? (page_info.height / page_info.width) : 1.414;
+    const int kThumbH = std::clamp<int>(static_cast<int>(std::lround(kThumbW * aspect)), 96, 260);
+
+    cairo_surface_t* surf = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, kThumbW, kThumbH);
+    if (cairo_surface_status(surf) != CAIRO_STATUS_SUCCESS) {
+        cairo_surface_destroy(surf);
+        return false;
+    }
+    cairo_t* tcr = cairo_create(surf);
+    cairo_scale(tcr, static_cast<double>(kThumbW) / std::max(1.0, page_info.width),
+                     static_cast<double>(kThumbH) / std::max(1.0, page_info.height));
+    draw_page_content_to(tcr, engine, page_index, page_info, blackboard, true);
+    cairo_destroy(tcr);
+
+    SurfaceHolder holder{};
+    holder.surf = surf;
+    holder.w = static_cast<uint32_t>(kThumbW);
+    holder.h = static_cast<uint32_t>(kThumbH);
+    holder.gen = page_info.generation;
+    holder.blackboard = blackboard;
+    thumb_cache_[page_info.id] = std::move(holder);
+    return true;
+}
+
+bool LinuxRenderer::begin_frame(ColorF clear_color) {
+    if (!cr_) return false;
+    cairo_save(cr_);
+    set_color(cr_, clear_color);
+    cairo_paint(cr_);
+    return true;
+}
+
+void LinuxRenderer::end_frame(bool /*low_latency*/) {
+    if (!cr_) return;
+    cairo_restore(cr_);
+}
+
+void LinuxRenderer::draw_paper_template(cairo_t* cr, const SnPageInfo& pi, bool blackboard) {
+    const double w = pi.width;
+    const double h = pi.height;
+    const double sp = std::clamp(pi.template_spacing, 14.0, 72.0);
+
+    const ColorF bg = blackboard
+        ? ColorF::from_rgba8(0x18, 0x1B, 0x22, 255)
+        : ColorF::from_sn(pi.background);
+    set_color(cr, bg);
+    cairo_rectangle(cr, 0.0, 0.0, w, h);
+    cairo_fill(cr);
+
+    const ColorF line_col = blackboard
+        ? ColorF{0.78f, 0.84f, 0.94f, 0.14f}
+        : ColorF{0.34f, 0.45f, 0.62f, 0.18f};
+    const ColorF accent_col = blackboard
+        ? ColorF{0.96f, 0.44f, 0.48f, 0.34f}
+        : ColorF{0.92f, 0.36f, 0.40f, 0.42f};
+
+    cairo_save(cr);
+    cairo_rectangle(cr, 0.0, 0.0, w, h);
+    cairo_clip(cr);
+    cairo_set_line_width(cr, 1.0);
+
+    switch (pi.template_kind) {
+    case SN_PAPER_RULED:
+        set_color(cr, line_col);
+        for (double y = sp; y < h; y += sp) {
+            cairo_move_to(cr, 0.0, y);
+            cairo_line_to(cr, w, y);
+        }
+        cairo_stroke(cr);
+        break;
+    case SN_PAPER_GRID:
+        set_color(cr, line_col);
+        for (double x = sp; x < w; x += sp) {
+            cairo_move_to(cr, x, 0.0);
+            cairo_line_to(cr, x, h);
+        }
+        for (double y = sp; y < h; y += sp) {
+            cairo_move_to(cr, 0.0, y);
+            cairo_line_to(cr, w, y);
+        }
+        cairo_stroke(cr);
+        break;
+    case SN_PAPER_DOTTED:
+        set_color(cr, line_col);
+        for (double y = sp; y < h; y += sp) {
+            for (double x = sp; x < w; x += sp) {
+                cairo_arc(cr, x, y, 1.3, 0.0, 2.0 * kPi);
+                cairo_fill(cr);
+            }
+        }
+        break;
+    case SN_PAPER_CORNELL: {
+        const double header_y = std::min(h * 0.14, 110.0);
+        const double footer_y = h - std::min(h * 0.16, 130.0);
+        const double cue_x = std::min(w * 0.28, 220.0);
+        set_color(cr, line_col);
+        for (double y = header_y + sp; y < footer_y; y += sp) {
+            cairo_move_to(cr, cue_x, y);
+            cairo_line_to(cr, w, y);
+        }
+        cairo_stroke(cr);
+        set_color(cr, accent_col);
+        cairo_set_line_width(cr, 1.4);
+        cairo_move_to(cr, 0.0, header_y);
+        cairo_line_to(cr, w, header_y);
+        cairo_move_to(cr, 0.0, footer_y);
+        cairo_line_to(cr, w, footer_y);
+        cairo_move_to(cr, cue_x, header_y);
+        cairo_line_to(cr, cue_x, footer_y);
+        cairo_stroke(cr);
+        break;
+    }
+    case SN_PAPER_ISOMETRIC: {
+        set_color(cr, line_col);
+        const double tan30 = 0.57735026919;
+        const double vx = sp * 0.86602540378;
+        for (double x = vx; x < w; x += vx) {
+            cairo_move_to(cr, x, 0.0);
+            cairo_line_to(cr, x, h);
+        }
+        const double dy_span = w * tan30;
+        for (double y = -dy_span; y <= h + dy_span; y += sp) {
+            cairo_move_to(cr, 0.0, y);
+            cairo_line_to(cr, w, y + dy_span);
+            cairo_move_to(cr, 0.0, y);
+            cairo_line_to(cr, w, y - dy_span);
+        }
+        cairo_stroke(cr);
+        break;
+    }
+    case SN_PAPER_MUSIC: {
+        set_color(cr, line_col);
+        const double line_gap = std::max(5.0, sp * 0.25);
+        const double staff_step = line_gap * 4.0 + std::max(28.0, sp * 1.45);
+        for (double sy = std::max(44.0, sp * 1.4); sy + line_gap * 4.0 < h - 32.0; sy += staff_step) {
+            for (int k = 0; k < 5; ++k) {
+                cairo_move_to(cr, 36.0, sy + k * line_gap);
+                cairo_line_to(cr, w - 36.0, sy + k * line_gap);
+            }
+        }
+        cairo_stroke(cr);
+        break;
+    }
+    default:
+        break;
+    }
+    cairo_restore(cr);
+}
+
+cairo_surface_t* LinuxRenderer::get_or_upload_image(SnEngine* engine, size_t page_index, uint64_t image_id) {
+    auto it = image_cache_.find(image_id);
+    if (it != image_cache_.end() && it->second.surf) {
+        return it->second.surf;
+    }
+    uint32_t pw = 0, ph = 0;
+    const size_t needed = sn_page_get_image_rgba(engine, page_index, image_id, nullptr, 0, &pw, &ph);
+    if (needed == 0 || pw == 0 || ph == 0) return nullptr;
+    std::vector<uint8_t> rgba(needed);
+    if (sn_page_get_image_rgba(engine, page_index, image_id, rgba.data(), rgba.size(), &pw, &ph) == 0) {
+        return nullptr;
+    }
+
+    cairo_surface_t* surf = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, static_cast<int>(pw), static_cast<int>(ph));
+    if (cairo_surface_status(surf) != CAIRO_STATUS_SUCCESS) {
+        cairo_surface_destroy(surf);
+        return nullptr;
+    }
+    const int stride = cairo_image_surface_get_stride(surf);
+    unsigned char* dst = cairo_image_surface_get_data(surf);
+    for (uint32_t y = 0; y < ph; ++y) {
+        const uint8_t* srow = rgba.data() + static_cast<size_t>(y) * pw * 4u;
+        uint8_t* drow = dst + static_cast<size_t>(y) * static_cast<size_t>(stride);
+        for (uint32_t x = 0; x < pw; ++x) {
+            const uint32_t a = srow[x * 4 + 3];
+            drow[x * 4 + 0] = static_cast<uint8_t>((srow[x * 4 + 2] * a + 127u) / 255u);
+            drow[x * 4 + 1] = static_cast<uint8_t>((srow[x * 4 + 1] * a + 127u) / 255u);
+            drow[x * 4 + 2] = static_cast<uint8_t>((srow[x * 4 + 0] * a + 127u) / 255u);
+            drow[x * 4 + 3] = static_cast<uint8_t>(a);
+        }
+    }
+    cairo_surface_mark_dirty(surf);
+    SurfaceHolder h{};
+    h.surf = surf;
+    h.w = pw;
+    h.h = ph;
+    auto [ins, inserted] = image_cache_.emplace(image_id, std::move(h));
+    (void)inserted;
+    return ins->second.surf;
+}
+
+cairo_surface_t* LinuxRenderer::get_or_request_pdf_surface(
+    SnEngine* engine,
+    const std::string& sha,
+    uint32_t pdf_page_idx,
+    uint32_t target_w,
+    bool blackboard
+) {
+    const std::string key = sha + "#" + std::to_string(pdf_page_idx);
+    auto& map = blackboard ? pdf_dark_cache_ : pdf_surface_cache_;
+    auto it = map.find(key);
+    if (it != map.end() && it->second.surf) {
+        return it->second.surf;
+    }
+    const uint8_t* ptr = nullptr;
+    size_t len = 0;
+    if (sn_doc_get_pdf_asset_bytes(engine, sha.c_str(), &ptr, &len) && ptr && len > 0) {
+        request_linux_pdf_page_async(sha, ptr, len, pdf_page_idx, target_w, on_async_ready_);
+    }
+    return nullptr;
+}
+
+void LinuxRenderer::draw_stroke_on(cairo_t* cr, const SnStrokeView& view, bool blackboard) {
+    if (!view.points || view.point_count == 0) return;
+
+    ColorF col = adapt_color_for_blackboard(view.style.color, blackboard);
+    const bool is_hl = (view.style.kind == SN_BRUSH_HIGHLIGHTER_ROUND ||
+                        view.style.kind == SN_BRUSH_HIGHLIGHTER_SQUARE);
+    const bool is_pencil = (view.style.kind == SN_BRUSH_PENCIL);
+    if (is_pencil) col.a *= 0.84f;
+
+    cairo_save(cr);
+    set_color(cr, col);
+    cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
+    cairo_set_line_cap(
+        cr,
+        (view.style.kind == SN_BRUSH_HIGHLIGHTER_SQUARE) ? CAIRO_LINE_CAP_SQUARE : CAIRO_LINE_CAP_ROUND
+    );
+
+    if (view.style.pattern == SN_PATTERN_DASHED) {
+        const double d[2] = {std::max(6.0, view.style.width * 3.5), std::max(4.0, view.style.width * 2.2)};
+        cairo_set_dash(cr, d, 2, 0.0);
+    } else if (view.style.pattern == SN_PATTERN_DOTTED) {
+        const double d[2] = {0.5, std::max(4.0, view.style.width * 2.4)};
+        cairo_set_dash(cr, d, 2, 0.0);
+    }
+
+    if (view.point_count == 1) {
+        const auto& p = view.points[0];
+        const double r = std::max(0.5, static_cast<double>(p.radius));
+        cairo_arc(cr, p.x, p.y, r, 0.0, 2.0 * kPi);
+        cairo_fill(cr);
+        cairo_restore(cr);
+        return;
+    }
+
+    if (is_hl || view.style.pattern != SN_PATTERN_SOLID) {
+        // Uniform single-path stroke avoids overlapping translucent alpha seams!
+        const double lw = std::max(0.8, static_cast<double>(view.style.width));
+        cairo_set_line_width(cr, lw);
+        cairo_move_to(cr, view.points[0].x, view.points[0].y);
+        for (size_t i = 1; i + 1 < view.point_count; ++i) {
+            const double mx = (view.points[i].x + view.points[i + 1].x) * 0.5;
+            const double my = (view.points[i].y + view.points[i + 1].y) * 0.5;
+            cairo_curve_to(cr, view.points[i].x, view.points[i].y, view.points[i].x, view.points[i].y, mx, my);
+        }
+        const auto& last = view.points[view.point_count - 1];
+        cairo_line_to(cr, last.x, last.y);
+        cairo_stroke(cr);
+    } else {
+        // Smooth variable-width quadratic midpoint segments matching ID2D1Ink Bezier geometry!
+        for (size_t i = 0; i + 1 < view.point_count; ++i) {
+            const auto& p0 = view.points[i];
+            const auto& p1 = view.points[i + 1];
+            const double ax = (i == 0) ? p0.x : (view.points[i - 1].x + p0.x) * 0.5;
+            const double ay = (i == 0) ? p0.y : (view.points[i - 1].y + p0.y) * 0.5;
+            const double bx = (i + 2 == view.point_count) ? p1.x : (p0.x + p1.x) * 0.5;
+            const double by = (i + 2 == view.point_count) ? p1.y : (p0.y + p1.y) * 0.5;
+            const double w = std::max(0.6, static_cast<double>(p0.radius + p1.radius));
+            cairo_set_line_width(cr, w);
+            cairo_move_to(cr, ax, ay);
+            cairo_curve_to(cr, p0.x, p0.y, p0.x, p0.y, bx, by);
+            cairo_stroke(cr);
+        }
+    }
+
+    if (view.selected) {
+        cairo_set_dash(cr, nullptr, 0, 0.0);
+        cairo_set_source_rgba(cr, 0.0, 0.48, 1.0, 0.32);
+        cairo_set_line_width(cr, std::max(3.0, static_cast<double>(view.style.width) + 3.0));
+        cairo_move_to(cr, view.points[0].x, view.points[0].y);
+        for (size_t i = 1; i < view.point_count; ++i) {
+            cairo_line_to(cr, view.points[i].x, view.points[i].y);
+        }
+        cairo_stroke(cr);
+    }
+    cairo_restore(cr);
+}
+
+void LinuxRenderer::draw_shape_on(cairo_t* cr, SnEngine* engine, size_t page_index, const SnShapeView& sh, bool blackboard) {
+    cairo_save(cr);
+    const double cx = sh.x + sh.width * 0.5;
+    const double cy = sh.y + sh.height * 0.5;
+    cairo_translate(cr, cx, cy);
+    cairo_rotate(cr, sh.rotation_rad);
+    cairo_translate(cr, -sh.width * 0.5, -sh.height * 0.5);
+
+    ColorF sc = adapt_color_for_blackboard(sh.stroke_color, blackboard);
+    sc.a *= sh.opacity;
+    ColorF fc = ColorF::from_sn(sh.fill_color);
+    fc.a *= sh.opacity;
+
+    if (sh.pattern == SN_PATTERN_DASHED) {
+        const double d[2] = {std::max(6.0, sh.stroke_width * 3.2), std::max(4.0, sh.stroke_width * 2.0)};
+        cairo_set_dash(cr, d, 2, 0.0);
+    } else if (sh.pattern == SN_PATTERN_DOTTED) {
+        const double d[2] = {0.5, std::max(4.0, sh.stroke_width * 2.2)};
+        cairo_set_dash(cr, d, 2, 0.0);
+    }
+
+    cairo_set_line_width(cr, std::max(0.8, static_cast<double>(sh.stroke_width)));
+    cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
+    cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
+
+    if (sh.kind == SN_SHAPE_RECTANGLE) {
+        rounded_rect_path(cr, {0.0f, 0.0f, static_cast<float>(sh.width), static_cast<float>(sh.height)}, static_cast<float>(sh.corner_radius));
+        if (fc.a > 0.01f) { set_color(cr, fc); cairo_fill_preserve(cr); }
+        set_color(cr, sc);
+        cairo_stroke(cr);
+    } else if (sh.kind == SN_SHAPE_ELLIPSE) {
+        cairo_save(cr);
+        cairo_translate(cr, sh.width * 0.5, sh.height * 0.5);
+        cairo_scale(cr, std::max(1.0, sh.width * 0.5), std::max(1.0, sh.height * 0.5));
+        cairo_arc(cr, 0.0, 0.0, 1.0, 0.0, 2.0 * kPi);
+        cairo_restore(cr);
+        if (fc.a > 0.01f) { set_color(cr, fc); cairo_fill_preserve(cr); }
+        set_color(cr, sc);
+        cairo_stroke(cr);
+    } else {
+        SnShapeEdge edges[32]{};
+        size_t n = 0;
+        if (engine && sh.id > 0) {
+            n = sn_page_get_shape_edges(engine, page_index, sh.id, edges, 32);
+        } else {
+            // Fallback preview edges for Shape (G) live drag before commit
+            const float w = static_cast<float>(sh.width);
+            const float h = static_cast<float>(sh.height);
+            auto push = [&](float ax, float ay, float bx, float by, bool d = false) {
+                if (n < 32) edges[n++] = {ax, ay, bx, by, d};
+            };
+            if (sh.kind == SN_SHAPE_LINE || sh.kind == SN_SHAPE_ARROW || sh.kind == SN_SHAPE_DOUBLE_ARROW) {
+                push(0, h * 0.5f, w, h * 0.5f);
+                if (sh.kind != SN_SHAPE_LINE) {
+                    const float hs = std::min(16.0f, w * 0.25f);
+                    push(w, h * 0.5f, w - hs, h * 0.5f - hs * 0.55f);
+                    push(w, h * 0.5f, w - hs, h * 0.5f + hs * 0.55f);
+                }
+                if (sh.kind == SN_SHAPE_DOUBLE_ARROW) {
+                    const float hs = std::min(16.0f, w * 0.25f);
+                    push(0, h * 0.5f, hs, h * 0.5f - hs * 0.55f);
+                    push(0, h * 0.5f, hs, h * 0.5f + hs * 0.55f);
+                }
+            } else if (sh.kind == SN_SHAPE_TRIANGLE_ISO) {
+                push(w * 0.5f, 0, w, h); push(w, h, 0, h); push(0, h, w * 0.5f, 0);
+            } else if (sh.kind == SN_SHAPE_TRIANGLE_RIGHT) {
+                push(0, 0, 0, h); push(0, h, w, h); push(w, h, 0, 0);
+            } else if (sh.kind == SN_SHAPE_DIAMOND) {
+                push(w * 0.5f, 0, w, h * 0.5f); push(w, h * 0.5f, w * 0.5f, h);
+                push(w * 0.5f, h, 0, h * 0.5f); push(0, h * 0.5f, w * 0.5f, 0);
+            } else {
+                push(0, 0, w, 0); push(w, 0, w, h); push(w, h, 0, h); push(0, h, 0, 0);
+            }
+        }
+        set_color(cr, sc);
+        for (size_t i = 0; i < n; ++i) {
+            cairo_save(cr);
+            if (edges[i].dashed) {
+                const double hd[2] = {5.0, 4.0};
+                cairo_set_dash(cr, hd, 2, 0.0);
+                cairo_set_source_rgba(cr, sc.r, sc.g, sc.b, sc.a * 0.58);
+            }
+            cairo_move_to(cr, edges[i].ax, edges[i].ay);
+            cairo_line_to(cr, edges[i].bx, edges[i].by);
+            cairo_stroke(cr);
+            cairo_restore(cr);
+        }
+    }
+    cairo_restore(cr);
+}
+
+PangoLayout* LinuxRenderer::create_text_layout(
+    cairo_t* cr,
+    const SnTextView& tv,
+    std::string_view utf8_text,
+    std::string_view font_family
+) {
+    PangoLayout* layout = pango_cairo_create_layout(cr);
+    std::string fam = font_family.empty() ? "Plus Jakarta Sans" : std::string(font_family);
+    PangoFontDescription* desc = pango_font_description_new();
+    pango_font_description_set_family(desc, fam.c_str());
+    pango_font_description_set_weight(desc, tv.bold ? PANGO_WEIGHT_BOLD : PANGO_WEIGHT_NORMAL);
+    pango_font_description_set_style(desc, tv.italic ? PANGO_STYLE_ITALIC : PANGO_STYLE_NORMAL);
+    pango_font_description_set_absolute_size(desc, std::max(6.0, static_cast<double>(tv.font_size)) * PANGO_SCALE);
+    pango_layout_set_font_description(layout, desc);
+    pango_font_description_free(desc);
+
+    pango_layout_set_width(layout, static_cast<int>(std::max(16.0, tv.width - 12.0) * PANGO_SCALE));
+    pango_layout_set_wrap(layout, PANGO_WRAP_WORD_CHAR);
+    if (tv.align == SN_TEXT_ALIGN_CENTER) pango_layout_set_alignment(layout, PANGO_ALIGN_CENTER);
+    else if (tv.align == SN_TEXT_ALIGN_RIGHT) pango_layout_set_alignment(layout, PANGO_ALIGN_RIGHT);
+    else pango_layout_set_alignment(layout, PANGO_ALIGN_LEFT);
+
+    if (tv.underline) {
+        PangoAttrList* attrs = pango_attr_list_new();
+        pango_attr_list_insert(attrs, pango_attr_underline_new(PANGO_UNDERLINE_SINGLE));
+        pango_layout_set_attributes(layout, attrs);
+        pango_attr_list_unref(attrs);
+    }
+
+    const std::string display = build_bullet_prefix_text(utf8_text, tv.bullet_list);
+    pango_layout_set_text(layout, display.data(), static_cast<int>(display.size()));
+    return layout;
+}
+
+void LinuxRenderer::draw_text_entity_on(cairo_t* cr, SnEngine* engine, size_t page_index, const SnTextView& tv, bool blackboard) {
+    char fbuf[96]{};
+    sn_page_get_text_font(engine, page_index, tv.id, fbuf, sizeof(fbuf));
+    const size_t tlen = sn_page_get_text_content(engine, page_index, tv.id, nullptr, 0);
+    std::string content(tlen + 1, '\0');
+    if (tlen > 0) {
+        sn_page_get_text_content(engine, page_index, tv.id, content.data(), content.size());
+    }
+    content.resize(tlen);
+
+    cairo_save(cr);
+    const double cx = tv.x + tv.width * 0.5;
+    const double cy = tv.y + tv.height * 0.5;
+    cairo_translate(cr, cx, cy);
+    cairo_rotate(cr, tv.rotation_rad);
+    cairo_translate(cr, -tv.width * 0.5 + 6.0, -tv.height * 0.5 + 4.0);
+
+    PangoLayout* layout = create_text_layout(cr, tv, content, fbuf);
+    set_color(cr, adapt_color_for_blackboard(tv.color, blackboard));
+    pango_cairo_show_layout(cr, layout);
+    g_object_unref(layout);
+    cairo_restore(cr);
+}
+
+void LinuxRenderer::draw_page_content_to(
+    cairo_t* cr,
+    SnEngine* engine,
+    size_t page_index,
+    const SnPageInfo& pi,
+    bool blackboard,
+    bool thumb_mode
+) {
+    draw_paper_template(cr, pi, blackboard);
+
+    // 1. Lazy PDF background layer (Poppler-GLib async cached surface)
+    char sha_buf[80]{};
+    uint32_t pdf_pidx = 0;
+    if (sn_page_get_pdf_bg(engine, page_index, sha_buf, sizeof(sha_buf), &pdf_pidx) && sha_buf[0] != '\0') {
+        const uint32_t target_w = thumb_mode ? 256u : 1408u;
+        if (cairo_surface_t* pdf_surf = get_or_request_pdf_surface(engine, sha_buf, pdf_pidx, target_w, blackboard)) {
+            const int sw = cairo_image_surface_get_width(pdf_surf);
+            const int sh = cairo_image_surface_get_height(pdf_surf);
+            if (sw > 0 && sh > 0) {
+                cairo_save(cr);
+                cairo_scale(cr, pi.width / static_cast<double>(sw), pi.height / static_cast<double>(sh));
+                cairo_set_source_surface(cr, pdf_surf, 0.0, 0.0);
+                cairo_paint(cr);
+                cairo_restore(cr);
+            }
+        }
+    }
+
+    // 2. PictureLayer (images with rotation & non-destructive crop)
+    const size_t img_count = sn_page_image_count(engine, page_index);
+    for (size_t i = 0; i < img_count; ++i) {
+        SnImageView iv{};
+        if (!sn_page_get_image(engine, page_index, i, &iv)) continue;
+        cairo_surface_t* surf = get_or_upload_image(engine, page_index, iv.id);
+        if (!surf) continue;
+        const double sw = std::max(1, cairo_image_surface_get_width(surf));
+        const double sh = std::max(1, cairo_image_surface_get_height(surf));
+        const double cl = std::clamp<double>(iv.crop_left, 0.0, 0.95);
+        const double ct = std::clamp<double>(iv.crop_top, 0.0, 0.95);
+        const double cr_f = std::clamp<double>(iv.crop_right, cl + 0.02, 1.0);
+        const double cb = std::clamp<double>(iv.crop_bottom, ct + 0.02, 1.0);
+        const double src_w = sw * (cr_f - cl);
+        const double src_h = sh * (cb - ct);
+
+        cairo_save(cr);
+        cairo_translate(cr, iv.x + iv.width * 0.5, iv.y + iv.height * 0.5);
+        cairo_rotate(cr, iv.rotation_rad);
+        cairo_translate(cr, -iv.width * 0.5, -iv.height * 0.5);
+        cairo_rectangle(cr, 0.0, 0.0, iv.width, iv.height);
+        cairo_clip(cr);
+        cairo_scale(cr, iv.width / src_w, iv.height / src_h);
+        cairo_set_source_surface(cr, surf, -sw * cl, -sh * ct);
+        cairo_paint(cr);
+        cairo_restore(cr);
+    }
+
+    // 3. Dry vector strokes (via FFI spatial query)
+    struct StrokeDrawCtx {
+        LinuxRenderer* self;
+        cairo_t*       cr;
+        bool           blackboard;
+    };
+    StrokeDrawCtx sctx{this, cr, blackboard};
+    const SnRect full{0.0, 0.0, pi.width, pi.height};
+    sn_page_for_each_stroke_in_rect(
+        engine,
+        page_index,
+        full,
+        [](const SnStrokeView* view, void* ud) {
+            auto* c = static_cast<StrokeDrawCtx*>(ud);
+            if (view) c->self->draw_stroke_on(c->cr, *view, c->blackboard);
+        },
+        &sctx
+    );
+
+    // 4. Parametric STEM & 3D Shapes
+    const size_t shape_count = sn_page_shape_count(engine, page_index);
+    for (size_t i = 0; i < shape_count; ++i) {
+        SnShapeView sh{};
+        if (sn_page_get_shape(engine, page_index, i, &sh)) {
+            draw_shape_on(cr, engine, page_index, sh, blackboard);
+        }
+    }
+
+    // 5. UTF-8 TextBoxes (Pango)
+    const size_t text_count = sn_page_text_count(engine, page_index);
+    for (size_t i = 0; i < text_count; ++i) {
+        SnTextView tv{};
+        if (sn_page_get_text(engine, page_index, i, &tv)) {
+            draw_text_entity_on(cr, engine, page_index, tv, blackboard);
+        }
+    }
+}
+
+void LinuxRenderer::draw_page(
+    SnEngine* engine,
+    size_t page_index,
+    const SnPageInfo& page_info,
+    const Camera& camera,
+    float canvas_left,
+    float canvas_w,
+    float toolbar_h,
+    bool blackboard
+) {
+    if (!cr_ || !engine) return;
+    const double ox = -page_info.width * 0.5;
+    const double oy = page_info.offset_y;
+    const Vec2 tl = camera.canvas_to_screen(ox, oy, canvas_left, canvas_w, toolbar_h);
+    const Vec2 br = camera.canvas_to_screen(ox + page_info.width, oy + page_info.height, canvas_left, canvas_w, toolbar_h);
+    if (br.y < toolbar_h - 40.0f || tl.y > dip_h_ + 40.0f) return;
+
+    const RectF page_rc{tl.x, tl.y, br.x - tl.x, br.y - tl.y};
+    draw_elevation_shadow(page_rc, 2.0f, 1, blackboard);
+
+    cairo_save(cr_);
+    cairo_translate(cr_, tl.x, tl.y);
+    cairo_scale(cr_, camera.zoom, camera.zoom);
+    cairo_rectangle(cr_, 0.0, 0.0, page_info.width, page_info.height);
+    cairo_clip(cr_);
+    draw_page_content_to(cr_, engine, page_index, page_info, blackboard, false);
+    cairo_restore(cr_);
+
+    stroke_rounded_rect(page_rc, 2.0f, blackboard ? ColorF{1, 1, 1, 0.08f} : ColorF{0, 0, 0, 0.08f}, 1.0f);
+}
+
+void LinuxRenderer::draw_wet_stroke(
+    const SnPageInfo& page_info,
+    const SnStrokeView& stroke,
+    const Camera& camera,
+    float canvas_left,
+    float canvas_w,
+    float toolbar_h,
+    bool blackboard
+) {
+    if (!cr_) return;
+    const Vec2 tl = camera.canvas_to_screen(-page_info.width * 0.5, page_info.offset_y, canvas_left, canvas_w, toolbar_h);
+    cairo_save(cr_);
+    cairo_translate(cr_, tl.x, tl.y);
+    cairo_scale(cr_, camera.zoom, camera.zoom);
+    cairo_rectangle(cr_, 0.0, 0.0, page_info.width, page_info.height);
+    cairo_clip(cr_);
+    draw_stroke_on(cr_, stroke, blackboard);
+    cairo_restore(cr_);
+}
+
+void LinuxRenderer::draw_shape_preview(
+    const SnPageInfo& page_info,
+    const SnShapeView& shape,
+    const Camera& camera,
+    float canvas_left,
+    float canvas_w,
+    float toolbar_h,
+    bool blackboard
+) {
+    if (!cr_) return;
+    const Vec2 tl = camera.canvas_to_screen(-page_info.width * 0.5, page_info.offset_y, canvas_left, canvas_w, toolbar_h);
+    cairo_save(cr_);
+    cairo_translate(cr_, tl.x, tl.y);
+    cairo_scale(cr_, camera.zoom, camera.zoom);
+    draw_shape_on(cr_, nullptr, 0, shape, blackboard);
+    cairo_restore(cr_);
+}
+
+void LinuxRenderer::draw_shape_glyph(uint32_t shape_kind, RectF b, ColorF color) {
+    if (!cr_) return;
+    cairo_save(cr_);
+    set_color(cr_, color);
+    cairo_set_line_width(cr_, 1.5);
+    cairo_set_line_cap(cr_, CAIRO_LINE_CAP_ROUND);
+    cairo_set_line_join(cr_, CAIRO_LINE_JOIN_ROUND);
+    const double x = b.x + 2.0, y = b.y + 2.0, w = std::max(4.0f, b.w - 4.0f), h = std::max(4.0f, b.h - 4.0f);
+    switch (shape_kind) {
+    case SN_SHAPE_LINE:
+        cairo_move_to(cr_, x, y + h); cairo_line_to(cr_, x + w, y); cairo_stroke(cr_); break;
+    case SN_SHAPE_ARROW:
+    case SN_SHAPE_DOUBLE_ARROW:
+        cairo_move_to(cr_, x, y + h * 0.5); cairo_line_to(cr_, x + w, y + h * 0.5);
+        cairo_move_to(cr_, x + w - 4, y + h * 0.5 - 3.5); cairo_line_to(cr_, x + w, y + h * 0.5); cairo_line_to(cr_, x + w - 4, y + h * 0.5 + 3.5);
+        if (shape_kind == SN_SHAPE_DOUBLE_ARROW) {
+            cairo_move_to(cr_, x + 4, y + h * 0.5 - 3.5); cairo_line_to(cr_, x, y + h * 0.5); cairo_line_to(cr_, x + 4, y + h * 0.5 + 3.5);
+        }
+        cairo_stroke(cr_); break;
+    case SN_SHAPE_ELLIPSE:
+        cairo_arc(cr_, x + w * 0.5, y + h * 0.5, std::min(w, h) * 0.48, 0, 2 * kPi); cairo_stroke(cr_); break;
+    case SN_SHAPE_TRIANGLE_ISO:
+        cairo_move_to(cr_, x + w * 0.5, y); cairo_line_to(cr_, x + w, y + h); cairo_line_to(cr_, x, y + h); cairo_close_path(cr_); cairo_stroke(cr_); break;
+    case SN_SHAPE_TRIANGLE_RIGHT:
+        cairo_move_to(cr_, x, y); cairo_line_to(cr_, x, y + h); cairo_line_to(cr_, x + w, y + h); cairo_close_path(cr_); cairo_stroke(cr_); break;
+    case SN_SHAPE_DIAMOND:
+        cairo_move_to(cr_, x + w * 0.5, y); cairo_line_to(cr_, x + w, y + h * 0.5); cairo_line_to(cr_, x + w * 0.5, y + h); cairo_line_to(cr_, x, y + h * 0.5); cairo_close_path(cr_); cairo_stroke(cr_); break;
+    case SN_SHAPE_AXES_2D:
+        cairo_move_to(cr_, x + w * 0.5, y); cairo_line_to(cr_, x + w * 0.5, y + h);
+        cairo_move_to(cr_, x, y + h * 0.5); cairo_line_to(cr_, x + w, y + h * 0.5); cairo_stroke(cr_); break;
+    case SN_SHAPE_CUBE_3D:
+        cairo_rectangle(cr_, x, y + h * 0.25, w * 0.72, h * 0.72);
+        cairo_rectangle(cr_, x + w * 0.28, y, w * 0.72, h * 0.72);
+        cairo_move_to(cr_, x, y + h * 0.25); cairo_line_to(cr_, x + w * 0.28, y);
+        cairo_move_to(cr_, x + w * 0.72, y + h * 0.25); cairo_line_to(cr_, x + w, y);
+        cairo_stroke(cr_); break;
+    case SN_SHAPE_PYRAMID_3D:
+        cairo_move_to(cr_, x + w * 0.5, y); cairo_line_to(cr_, x, y + h * 0.85); cairo_line_to(cr_, x + w * 0.75, y + h); cairo_line_to(cr_, x + w, y + h * 0.72); cairo_line_to(cr_, x + w * 0.5, y);
+        cairo_move_to(cr_, x + w * 0.5, y); cairo_line_to(cr_, x + w * 0.75, y + h);
+        cairo_stroke(cr_); break;
+    default:
+        rounded_rect_path(cr_, {static_cast<float>(x), static_cast<float>(y), static_cast<float>(w), static_cast<float>(h)}, 2.0f);
+        cairo_stroke(cr_); break;
+    }
+    cairo_restore(cr_);
+}
+
+bool LinuxRenderer::measure_text_caret(
+    const SnTextView& tv,
+    std::string_view utf8_text,
+    std::string_view font_family,
+    size_t caret_utf8,
+    size_t sel_anchor_utf8,
+    RectF& out_caret_local,
+    float& out_content_h,
+    std::vector<RectF>* out_sel_rects
+) {
+    if (!measure_cr_) return false;
+    PangoLayout* layout = create_text_layout(measure_cr_, tv, utf8_text, font_family);
+    int lw = 0, lh = 0;
+    pango_layout_get_pixel_size(layout, &lw, &lh);
+    out_content_h = std::max(static_cast<float>(lh) + 12.0f, tv.font_size * 1.45f + 8.0f);
+
+    const std::string display = build_bullet_prefix_text(utf8_text, tv.bullet_list);
+    const int idx = static_cast<int>(std::min(caret_utf8, display.size()));
+    PangoRectangle strong{}, weak{};
+    pango_layout_get_cursor_pos(layout, idx, &strong, &weak);
+    out_caret_local = {
+        6.0f + static_cast<float>(strong.x) / PANGO_SCALE,
+        4.0f + static_cast<float>(strong.y) / PANGO_SCALE,
+        1.8f,
+        std::max(tv.font_size * 1.15f, static_cast<float>(strong.height) / PANGO_SCALE),
+    };
+
+    if (out_sel_rects) {
+        out_sel_rects->clear();
+        const size_t s0 = std::min(caret_utf8, sel_anchor_utf8);
+        const size_t s1 = std::max(caret_utf8, sel_anchor_utf8);
+        if (s1 > s0 && s1 <= display.size()) {
+            PangoRectangle r0{}, r1{};
+            pango_layout_get_cursor_pos(layout, static_cast<int>(s0), &r0, nullptr);
+            pango_layout_get_cursor_pos(layout, static_cast<int>(s1), &r1, nullptr);
+            const float x0 = 6.0f + static_cast<float>(std::min(r0.x, r1.x)) / PANGO_SCALE;
+            const float x1 = 6.0f + static_cast<float>(std::max(r0.x, r1.x)) / PANGO_SCALE;
+            const float y0 = 4.0f + static_cast<float>(std::min(r0.y, r1.y)) / PANGO_SCALE;
+            const float h0 = std::max(tv.font_size * 1.2f, static_cast<float>(std::abs(r1.y - r0.y) + r1.height) / PANGO_SCALE);
+            out_sel_rects->push_back({x0, y0, std::max(4.0f, x1 - x0), h0});
+        }
+    }
+    g_object_unref(layout);
+    return true;
+}
+
+size_t LinuxRenderer::hit_test_text_caret(
+    const SnTextView& tv,
+    std::string_view utf8_text,
+    std::string_view font_family,
+    float local_x,
+    float local_y
+) {
+    if (!measure_cr_) return utf8_text.size();
+    PangoLayout* layout = create_text_layout(measure_cr_, tv, utf8_text, font_family);
+    int index = 0, trailing = 0;
+    pango_layout_xy_to_index(
+        layout,
+        static_cast<int>(std::max(0.0f, local_x - 6.0f) * PANGO_SCALE),
+        static_cast<int>(std::max(0.0f, local_y - 4.0f) * PANGO_SCALE),
+        &index,
+        &trailing
+    );
+    g_object_unref(layout);
+    size_t pos = static_cast<size_t>(std::max(0, index));
+    while (trailing > 0 && pos < utf8_text.size()) {
+        ++pos;
+        while (pos < utf8_text.size() && (static_cast<unsigned char>(utf8_text[pos]) & 0xC0u) == 0x80u) ++pos;
+        --trailing;
+    }
+    return std::min(pos, utf8_text.size());
+}
+
+void LinuxRenderer::draw_text_editing_overlay(
+    const SnPageInfo& page_info,
+    const SnTextView& tv,
+    const RectF& caret_local,
+    const std::vector<RectF>& sel_rects_local,
+    bool show_caret,
+    const Camera& camera,
+    float canvas_left,
+    float canvas_w,
+    float toolbar_h
+) {
+    if (!cr_) return;
+    const Vec2 tl = camera.canvas_to_screen(-page_info.width * 0.5, page_info.offset_y, canvas_left, canvas_w, toolbar_h);
+    cairo_save(cr_);
+    cairo_translate(cr_, tl.x, tl.y);
+    cairo_scale(cr_, camera.zoom, camera.zoom);
+    cairo_translate(cr_, tv.x + tv.width * 0.5, tv.y + tv.height * 0.5);
+    cairo_rotate(cr_, tv.rotation_rad);
+    cairo_translate(cr_, -tv.width * 0.5, -tv.height * 0.5);
+
+    cairo_set_source_rgba(cr_, 0.0, 0.48, 1.0, 0.24);
+    for (const auto& sr : sel_rects_local) {
+        cairo_rectangle(cr_, sr.x, sr.y, sr.w, sr.h);
+        cairo_fill(cr_);
+    }
+    if (show_caret) {
+        cairo_set_source_rgba(cr_, 0.0, 0.48, 1.0, 0.96);
+        cairo_rectangle(cr_, caret_local.x, caret_local.y, std::max(1.6f, caret_local.w), caret_local.h);
+        cairo_fill(cr_);
+    }
+    cairo_restore(cr_);
+}
+
+void LinuxRenderer::draw_page_thumbnail(uint64_t page_id, RectF dest_rect) {
+    if (!cr_) return;
+    auto it = thumb_cache_.find(page_id);
+    if (it == thumb_cache_.end() || !it->second.surf) {
+        fill_rounded_rect(dest_rect, 4.0f, {0.95f, 0.96f, 0.98f, 1.0f});
+        return;
+    }
+    cairo_save(cr_);
+    rounded_rect_path(cr_, dest_rect, 4.0f);
+    cairo_clip(cr_);
+    cairo_translate(cr_, dest_rect.x, dest_rect.y);
+    cairo_scale(cr_, dest_rect.w / std::max<double>(1.0, it->second.w), dest_rect.h / std::max<double>(1.0, it->second.h));
+    cairo_set_source_surface(cr_, it->second.surf, 0.0, 0.0);
+    cairo_paint(cr_);
+    cairo_restore(cr_);
+}
+
+void LinuxRenderer::push_clip(RectF rect) {
+    if (!cr_) return;
+    cairo_save(cr_);
+    cairo_rectangle(cr_, rect.x, rect.y, rect.w, rect.h);
+    cairo_clip(cr_);
+}
+
+void LinuxRenderer::pop_clip() {
+    if (!cr_) return;
+    cairo_restore(cr_);
+}
+
+void LinuxRenderer::fill_rect(RectF rect, ColorF color) {
+    if (!cr_) return;
+    set_color(cr_, color);
+    cairo_rectangle(cr_, rect.x, rect.y, rect.w, rect.h);
+    cairo_fill(cr_);
+}
+
+void LinuxRenderer::fill_rounded_rect(RectF rect, float radius, ColorF color) {
+    if (!cr_) return;
+    set_color(cr_, color);
+    rounded_rect_path(cr_, rect, radius);
+    cairo_fill(cr_);
+}
+
+void LinuxRenderer::stroke_rounded_rect(RectF rect, float radius, ColorF color, float thickness) {
+    if (!cr_) return;
+    set_color(cr_, color);
+    cairo_set_line_width(cr_, thickness);
+    rounded_rect_path(cr_, rect, radius);
+    cairo_stroke(cr_);
+}
+
+void LinuxRenderer::draw_elevation_shadow(RectF rect, float radius, int level, bool dark_ui) {
+    if (!cr_) return;
+    const int layers = std::clamp(level * 2 + 1, 2, 5);
+    const float base_a = dark_ui ? 0.16f : 0.055f;
+    for (int i = layers; i >= 1; --i) {
+        const float spread = static_cast<float>(i) * 1.8f;
+        const float dy = static_cast<float>(i) * 1.4f;
+        const float a = base_a / static_cast<float>(i + 1);
+        fill_rounded_rect(
+            {rect.x - spread, rect.y - spread * 0.4f + dy, rect.w + spread * 2.0f, rect.h + spread * 1.6f},
+            radius + spread * 0.6f,
+            {0.0f, 0.0f, 0.0f, a}
+        );
+    }
+}
+
+void LinuxRenderer::fill_circle(float cx, float cy, float radius, ColorF color) {
+    if (!cr_) return;
+    set_color(cr_, color);
+    cairo_arc(cr_, cx, cy, std::max(0.1f, radius), 0.0, 2.0 * kPi);
+    cairo_fill(cr_);
+}
+
+void LinuxRenderer::stroke_circle(float cx, float cy, float radius, ColorF color, float thickness) {
+    if (!cr_) return;
+    set_color(cr_, color);
+    cairo_set_line_width(cr_, thickness);
+    cairo_arc(cr_, cx, cy, std::max(0.1f, radius), 0.0, 2.0 * kPi);
+    cairo_stroke(cr_);
+}
+
+void LinuxRenderer::draw_line(float x1, float y1, float x2, float y2, ColorF color, float thickness, bool dashed) {
+    if (!cr_) return;
+    cairo_save(cr_);
+    set_color(cr_, color);
+    cairo_set_line_width(cr_, thickness);
+    cairo_set_line_cap(cr_, CAIRO_LINE_CAP_ROUND);
+    if (dashed) {
+        const double d[2] = {5.0, 4.0};
+        cairo_set_dash(cr_, d, 2, 0.0);
+    }
+    cairo_move_to(cr_, x1, y1);
+    cairo_line_to(cr_, x2, y2);
+    cairo_stroke(cr_);
+    cairo_restore(cr_);
+}
+
+void LinuxRenderer::draw_polyline(const Vec2* pts, size_t count, ColorF color, float thickness, bool closed, bool dashed) {
+    if (!cr_ || !pts || count < 2) return;
+    cairo_save(cr_);
+    set_color(cr_, color);
+    cairo_set_line_width(cr_, thickness);
+    cairo_set_line_cap(cr_, CAIRO_LINE_CAP_ROUND);
+    cairo_set_line_join(cr_, CAIRO_LINE_JOIN_ROUND);
+    if (dashed) {
+        const double d[2] = {5.0, 4.0};
+        cairo_set_dash(cr_, d, 2, 0.0);
+    }
+    cairo_move_to(cr_, pts[0].x, pts[0].y);
+    for (size_t i = 1; i < count; ++i) {
+        cairo_line_to(cr_, pts[i].x, pts[i].y);
+    }
+    if (closed) cairo_close_path(cr_);
+    cairo_stroke(cr_);
+    cairo_restore(cr_);
+}
+
+void LinuxRenderer::draw_svg_path(cairo_t* cr, const char* path_str, float view_box, RectF bounds, ColorF color) {
+    if (!cr || !path_str || !*path_str) return;
+    cairo_save(cr);
+    cairo_translate(cr, bounds.x, bounds.y);
+    cairo_scale(cr, bounds.w / view_box, bounds.h / view_box);
+    cairo_set_fill_rule(cr, CAIRO_FILL_RULE_WINDING);
+    set_color(cr, color);
+
+    const char* p = path_str;
+    auto skip_ws = [&]() {
+        while (*p && (*p == ' ' || *p == ',' || *p == '\t' || *p == '\n' || *p == '\r')) ++p;
+    };
+    auto read_num = [&](double& out) -> bool {
+        skip_ws();
+        char* end = nullptr;
+        out = std::strtod(p, &end);
+        if (end == p) return false;
+        p = end;
+        return true;
+    };
+
+    char cmd = 0;
+    double cx = 0.0, cy = 0.0, sx = 0.0, sy = 0.0;
+    while (*p) {
+        skip_ws();
+        if (!*p) break;
+        if (std::isalpha(static_cast<unsigned char>(*p))) {
+            cmd = *p++;
+        }
+        if (cmd == 'Z' || cmd == 'z') {
+            cairo_close_path(cr);
+            cx = sx; cy = sy;
+            cmd = 0;
+            continue;
+        }
+        double a = 0, b = 0, c = 0, d = 0, e = 0, f = 0;
+        switch (cmd) {
+        case 'M':
+            if (read_num(a) && read_num(b)) {
+                cairo_move_to(cr, a, b);
+                cx = sx = a; cy = sy = b;
+                cmd = 'L';
+            } else { ++p; }
+            break;
+        case 'L':
+            if (read_num(a) && read_num(b)) {
+                cairo_line_to(cr, a, b);
+                cx = a; cy = b;
+            } else { ++p; }
+            break;
+        case 'H':
+            if (read_num(a)) {
+                cairo_line_to(cr, a, cy);
+                cx = a;
+            } else { ++p; }
+            break;
+        case 'V':
+            if (read_num(a)) {
+                cairo_line_to(cr, cx, a);
+                cy = a;
+            } else { ++p; }
+            break;
+        case 'C':
+            if (read_num(a) && read_num(b) && read_num(c) && read_num(d) && read_num(e) && read_num(f)) {
+                cairo_curve_to(cr, a, b, c, d, e, f);
+                cx = e; cy = f;
+            } else { ++p; }
+            break;
+        default:
+            ++p;
+            break;
+        }
+    }
+    cairo_fill(cr);
+    cairo_restore(cr);
+}
+
+void LinuxRenderer::draw_icon(ToolbarIcon icon, RectF bounds, ColorF color, bool active) {
+    if (!cr_) return;
+    if (const char* path = pick_icon_path(icon, active)) {
+        draw_svg_path(cr_, path, 20.0f, bounds, color);
+    }
+}
+
+void LinuxRenderer::draw_brand_logo(RectF bounds, ColorF color) {
+    if (!cr_) return;
+    draw_svg_path(cr_, swiftnote::icons::kSwiftNoteLogoPath, 1008.0f, bounds, color);
+}
+
+void LinuxRenderer::draw_toggle_switch(RectF bounds, float progress, bool dark_ui) {
+    if (!cr_) return;
+    const float t = clamp_f(progress, 0.0f, 1.0f);
+    const ColorF off_col = dark_ui ? ColorF::from_rgba8(0x3A, 0x3F, 0x4C, 255) : ColorF::from_rgba8(0xD2, 0xD6, 0xDF, 255);
+    const ColorF on_col = dark_ui ? ColorF::from_rgba8(0x30, 0xD1, 0x58, 255) : ColorF::from_rgba8(0x34, 0xC7, 0x59, 255);
+    const ColorF track{
+        off_col.r + (on_col.r - off_col.r) * t,
+        off_col.g + (on_col.g - off_col.g) * t,
+        off_col.b + (on_col.b - off_col.b) * t,
+        1.0f,
+    };
+    fill_rounded_rect(bounds, bounds.h * 0.5f, track);
+    const float knob_r = bounds.h * 0.5f - 2.2f;
+    const float kx = bounds.x + knob_r + 2.2f + (bounds.w - 2.0f * (knob_r + 2.2f)) * t;
+    const float ky = bounds.y + bounds.h * 0.5f;
+    fill_circle(kx, ky + 0.8f, knob_r + 0.5f, {0.0f, 0.0f, 0.0f, 0.16f});
+    fill_circle(kx, ky, knob_r, {1.0f, 1.0f, 1.0f, 1.0f});
+}
+
+void LinuxRenderer::draw_sv_gradient(RectF rect, float hue_deg) {
+    if (!cr_) return;
+    const ColorF pure = hsv_to_rgb(hue_deg, 1.0f, 1.0f);
+    cairo_save(cr_);
+    rounded_rect_path(cr_, rect, 6.0f);
+    cairo_clip(cr_);
+
+    cairo_pattern_t* horiz = cairo_pattern_create_linear(rect.x, rect.y, rect.right(), rect.y);
+    cairo_pattern_add_color_stop_rgba(horiz, 0.0, 1.0, 1.0, 1.0, 1.0);
+    cairo_pattern_add_color_stop_rgba(horiz, 1.0, pure.r, pure.g, pure.b, 1.0);
+    cairo_set_source(cr_, horiz);
+    cairo_paint(cr_);
+    cairo_pattern_destroy(horiz);
+
+    cairo_pattern_t* vert = cairo_pattern_create_linear(rect.x, rect.y, rect.x, rect.bottom());
+    cairo_pattern_add_color_stop_rgba(vert, 0.0, 0.0, 0.0, 0.0, 0.0);
+    cairo_pattern_add_color_stop_rgba(vert, 1.0, 0.0, 0.0, 0.0, 1.0);
+    cairo_set_source(cr_, vert);
+    cairo_paint(cr_);
+    cairo_pattern_destroy(vert);
+    cairo_restore(cr_);
+}
+
+void LinuxRenderer::draw_hue_bar(RectF rect) {
+    if (!cr_) return;
+    cairo_save(cr_);
+    rounded_rect_path(cr_, rect, rect.h * 0.5f);
+    cairo_clip(cr_);
+    cairo_pattern_t* pat = cairo_pattern_create_linear(rect.x, rect.y, rect.right(), rect.y);
+    cairo_pattern_add_color_stop_rgb(pat, 0.0 / 6.0, 1.0, 0.0, 0.0);
+    cairo_pattern_add_color_stop_rgb(pat, 1.0 / 6.0, 1.0, 1.0, 0.0);
+    cairo_pattern_add_color_stop_rgb(pat, 2.0 / 6.0, 0.0, 1.0, 0.0);
+    cairo_pattern_add_color_stop_rgb(pat, 3.0 / 6.0, 0.0, 1.0, 1.0);
+    cairo_pattern_add_color_stop_rgb(pat, 4.0 / 6.0, 0.0, 0.0, 1.0);
+    cairo_pattern_add_color_stop_rgb(pat, 5.0 / 6.0, 1.0, 0.0, 1.0);
+    cairo_pattern_add_color_stop_rgb(pat, 1.0,       1.0, 0.0, 0.0);
+    cairo_set_source(cr_, pat);
+    cairo_paint(cr_);
+    cairo_pattern_destroy(pat);
+    cairo_restore(cr_);
+}
+
+void LinuxRenderer::draw_alpha_bar(RectF rect, ColorF base_rgb) {
+    if (!cr_) return;
+    cairo_save(cr_);
+    rounded_rect_path(cr_, rect, rect.h * 0.5f);
+    cairo_clip(cr_);
+    fill_rect(rect, {0.88f, 0.89f, 0.92f, 1.0f});
+    cairo_pattern_t* pat = cairo_pattern_create_linear(rect.x, rect.y, rect.right(), rect.y);
+    cairo_pattern_add_color_stop_rgba(pat, 0.0, base_rgb.r, base_rgb.g, base_rgb.b, 0.0);
+    cairo_pattern_add_color_stop_rgba(pat, 1.0, base_rgb.r, base_rgb.g, base_rgb.b, 1.0);
+    cairo_set_source(cr_, pat);
+    cairo_paint(cr_);
+    cairo_pattern_destroy(pat);
+    cairo_restore(cr_);
+}
+
+void LinuxRenderer::draw_text(
+    std::string_view utf8_text,
+    RectF bounds,
+    float font_size,
+    ColorF color,
+    bool bold,
+    int h_align
+) {
+    draw_text_styled(utf8_text, "Plus Jakarta Sans", bounds, font_size, color, bold, h_align);
+}
+
+void LinuxRenderer::draw_text_styled(
+    std::string_view utf8_text,
+    std::string_view font_family,
+    RectF bounds,
+    float font_size,
+    ColorF color,
+    bool bold,
+    int h_align
+) {
+    if (!cr_ || utf8_text.empty() || bounds.w <= 1.0f || bounds.h <= 1.0f) return;
+    cairo_save(cr_);
+    cairo_rectangle(cr_, bounds.x, bounds.y, bounds.w, bounds.h);
+    cairo_clip(cr_);
+
+    PangoLayout* layout = pango_cairo_create_layout(cr_);
+    std::string fam = font_family.empty() ? "Plus Jakarta Sans" : std::string(font_family);
+    PangoFontDescription* desc = pango_font_description_new();
+    pango_font_description_set_family(desc, fam.c_str());
+    pango_font_description_set_weight(desc, bold ? PANGO_WEIGHT_SEMIBOLD : PANGO_WEIGHT_NORMAL);
+    pango_font_description_set_absolute_size(desc, std::max(6.0, static_cast<double>(font_size)) * PANGO_SCALE);
+    pango_layout_set_font_description(layout, desc);
+    pango_font_description_free(desc);
+
+    pango_layout_set_ellipsize(layout, PANGO_ELLIPSIZE_END);
+    pango_layout_set_width(layout, static_cast<int>(bounds.w * PANGO_SCALE));
+    if (h_align == 1) pango_layout_set_alignment(layout, PANGO_ALIGN_CENTER);
+    else if (h_align == 2) pango_layout_set_alignment(layout, PANGO_ALIGN_RIGHT);
+    else pango_layout_set_alignment(layout, PANGO_ALIGN_LEFT);
+
+    pango_layout_set_text(layout, utf8_text.data(), static_cast<int>(utf8_text.size()));
+    int tw = 0, th = 0;
+    pango_layout_get_pixel_size(layout, &tw, &th);
+    const double ty = bounds.y + (bounds.h - static_cast<double>(th)) * 0.5;
+    cairo_move_to(cr_, bounds.x, ty);
+    set_color(cr_, color);
+    pango_cairo_show_layout(cr_, layout);
+    g_object_unref(layout);
+    cairo_restore(cr_);
+}
+
+void LinuxRenderer::draw_ruler(
+    const RulerState& ruler,
+    const Camera& camera,
+    float canvas_left,
+    float canvas_w,
+    float toolbar_h,
+    bool blackboard
+) {
+    if (!cr_ || !ruler.visible) return;
+    const Vec2 center = camera.canvas_to_screen(ruler.center_x, ruler.center_y, canvas_left, canvas_w, toolbar_h);
+    const float w = static_cast<float>(ruler.length * camera.zoom);
+    const float h = static_cast<float>(ruler.width * camera.zoom);
+
+    cairo_save(cr_);
+    cairo_translate(cr_, center.x, center.y);
+    cairo_rotate(cr_, ruler.angle_rad);
+
+    const RectF body{-w * 0.5f, -h * 0.5f, w, h};
+    const ColorF bg = blackboard ? ColorF{0.16f, 0.19f, 0.26f, 0.90f} : ColorF{0.98f, 0.98f, 0.99f, 0.92f};
+    const ColorF border = blackboard ? ColorF{0.55f, 0.68f, 0.92f, 0.55f} : ColorF{0.20f, 0.26f, 0.36f, 0.45f};
+    const ColorF tick_col = blackboard ? ColorF{0.92f, 0.95f, 1.0f, 0.72f} : ColorF{0.16f, 0.20f, 0.28f, 0.72f};
+
+    fill_rounded_rect(body, 6.0f, bg);
+    stroke_rounded_rect(body, 6.0f, border, 1.2f);
+
+    const double step_px = 10.0 * camera.zoom;
+    if (step_px >= 4.0) {
+        set_color(cr_, tick_col);
+        cairo_set_line_width(cr_, 1.0);
+        int idx = 0;
+        for (double x = -w * 0.5 + 16.0; x < w * 0.5 - 16.0; x += step_px, ++idx) {
+            const double len = (idx % 5 == 0) ? 11.0 : 6.0;
+            cairo_move_to(cr_, x, -h * 0.5);
+            cairo_line_to(cr_, x, -h * 0.5 + len);
+            cairo_move_to(cr_, x, h * 0.5);
+            cairo_line_to(cr_, x, h * 0.5 - len);
+        }
+        cairo_stroke(cr_);
+    }
+
+    // Dual-end rotation knobs + live degree badge
+    const float knob_off = w * 0.5f - 18.0f;
+    const ColorF accent{0.0f, 0.48f, 1.0f, 1.0f};
+    for (float sx : {-knob_off, knob_off}) {
+        fill_circle(sx, 0.0f, 6.0f, accent);
+        stroke_circle(sx, 0.0f, 6.0f, {1, 1, 1, 1}, 1.5f);
+    }
+
+    // Protractor arc while rotating
+    if (ruler.rotating) {
+        stroke_circle(0.0f, 0.0f, std::min(w * 0.22f, 52.0f), {0.0f, 0.48f, 1.0f, 0.45f}, 1.6f);
+    }
+
+    double deg = std::fmod(ruler.angle_rad * 180.0 / kPi, 360.0);
+    if (deg < 0.0) deg += 360.0;
+    char abuf[32]{};
+    std::snprintf(abuf, sizeof(abuf), "%.1f\xC2\xB0", deg);
+    draw_text(abuf, {-42.0f, -11.0f, 84.0f, 22.0f}, 12.0f, accent, true, 1);
+
+    cairo_restore(cr_);
+}
+
+} // namespace swiftnote

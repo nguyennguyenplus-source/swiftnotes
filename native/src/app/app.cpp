@@ -151,6 +151,8 @@ SwiftNoteApp::SwiftNoteApp(PlatformHost host)
 
     SnVaultSettings vs{};
     sn_vault_get_settings(engine_, &vs);
+    SnInkPrefs ip{};
+    sn_ink_prefs_get(engine_, &ip);
     switch_anim_[0] = ts.blackboard_mode ? 1.0f : 0.0f;
     switch_anim_[1] = focus_mode_ ? 1.0f : 0.0f;
     switch_anim_[2] = ts.hold_to_shape_enabled ? 1.0f : 0.0f;
@@ -161,6 +163,9 @@ SwiftNoteApp::SwiftNoteApp(PlatformHost host)
     switch_anim_[7] = ts.eraser_pencil_only ? 1.0f : 0.0f;
     switch_anim_[8] = vs.cloud_conflict_safe ? 1.0f : 0.0f;
     switch_anim_[9] = vs.e2ee_auto_lock_minimize ? 1.0f : 0.0f;
+    switch_anim_[10] = ip.nib_prediction_enabled ? 1.0f : 0.0f;
+    switch_anim_[11] = ip.scribble_erase_enabled ? 1.0f : 0.0f;
+    switch_anim_[12] = ip.laser_spotlight ? 1.0f : 0.0f;
 
     SnBrushStyle active_st{};
     sn_tool_get_pen_slot(engine_, ts.active_pen_slot, &active_st);
@@ -492,6 +497,225 @@ void SwiftNoteApp::handle_library_char(uint32_t codepoint) {
     if (host_.request_redraw) host_.request_redraw();
 }
 
+void SwiftNoteApp::open_find_bar() {
+    if (text_edit_active_) finish_text_edit(true);
+    open_flyout_ = FlyoutKind::None;
+    find_bar_open_ = true;
+    if (!find_query_.empty()) {
+        run_document_search(false);
+    }
+    if (host_.request_redraw) host_.request_redraw();
+}
+
+void SwiftNoteApp::close_find_bar() {
+    find_bar_open_ = false;
+    find_bar_rect_ = {};
+    find_bar_hits_.clear();
+    if (host_.request_redraw) host_.request_redraw();
+}
+
+void SwiftNoteApp::run_document_search(bool jump_to_first) {
+    find_hits_.clear();
+    find_cur_idx_ = -1;
+    if (!engine_ || find_query_.empty()) return;
+    const size_t n = sn_doc_search(engine_, find_query_.c_str());
+    find_hits_.reserve(n);
+    for (size_t i = 0; i < n; ++i) {
+        SnSearchHit hit{};
+        char sbuf[160]{};
+        if (sn_doc_search_get_hit(engine_, i, &hit, sbuf, sizeof(sbuf))) {
+            find_hits_.push_back({hit.page_index, hit.entity_id, hit.is_pdf, sbuf});
+        }
+    }
+    if (!find_hits_.empty()) {
+        find_cur_idx_ = 0;
+        if (jump_to_first) {
+            scroll_to_page_smooth(find_hits_[0].page_index);
+        }
+    }
+}
+
+void SwiftNoteApp::jump_to_find_hit(int delta) {
+    if (find_hits_.empty()) return;
+    const int n = static_cast<int>(find_hits_.size());
+    if (find_cur_idx_ < 0) {
+        find_cur_idx_ = 0;
+    } else {
+        find_cur_idx_ = ((find_cur_idx_ + delta) % n + n) % n;
+    }
+    scroll_to_page_smooth(find_hits_[static_cast<size_t>(find_cur_idx_)].page_index);
+    if (host_.request_redraw) host_.request_redraw();
+}
+
+void SwiftNoteApp::render_find_bar(IGpuRenderer& r) {
+    find_bar_hits_.clear();
+    const bool dark_ui = effective_dark_ui();
+    const bool vi = is_vi();
+    const UiTheme thm = make_ui_theme(dark_ui);
+
+    const bool has_snip = (find_cur_idx_ >= 0 && static_cast<size_t>(find_cur_idx_) < find_hits_.size() &&
+                           !find_hits_[static_cast<size_t>(find_cur_idx_)].snippet.empty());
+    const float bar_w = 348.0f;
+    const float bar_h = has_snip ? 68.0f : 42.0f;
+    const float bar_x = std::max(12.0f, viewport_w_ - bar_w - 16.0f);
+    const float bar_y = top_chrome_clearance() + 8.0f;
+    find_bar_rect_ = {bar_x, bar_y, bar_w, bar_h};
+
+    r.draw_elevation_shadow(find_bar_rect_, 12.0f, 2, dark_ui);
+    r.fill_rounded_rect(find_bar_rect_, 12.0f, thm.card_bg);
+    r.stroke_rounded_rect(find_bar_rect_, 12.0f, thm.card_border, 1.0f);
+
+    // Search input pill
+    const RectF input_rc{bar_x + 8.0f, bar_y + 7.0f, 186.0f, 28.0f};
+    r.fill_rounded_rect(input_rc, 7.0f, thm.grouped_bg);
+    r.stroke_rounded_rect(input_rc, 7.0f, thm.accent, 1.1f);
+    if (find_query_.empty()) {
+        r.draw_text(
+            tr(vi, "Find in note & PDF...", "Tìm trong ghi chú & PDF..."),
+            {input_rc.x + 8.0f, input_rc.y, input_rc.w - 14.0f, input_rc.h},
+            11.8f, thm.text_secondary, false, 0
+        );
+    } else {
+        std::string disp = find_query_ + "|";
+        r.draw_text(
+            disp,
+            {input_rc.x + 8.0f, input_rc.y, input_rc.w - 14.0f, input_rc.h},
+            12.0f, thm.text_primary, false, 0
+        );
+    }
+
+    // Counter badge ("3 / 12")
+    char cnt_buf[32]{};
+    if (find_query_.empty()) {
+        std::snprintf(cnt_buf, sizeof(cnt_buf), "Ctrl+F");
+    } else if (find_hits_.empty()) {
+        std::snprintf(cnt_buf, sizeof(cnt_buf), "0 / 0");
+    } else {
+        std::snprintf(cnt_buf, sizeof(cnt_buf), "%d / %zu", find_cur_idx_ + 1, find_hits_.size());
+    }
+    const RectF cnt_rc{input_rc.right() + 4.0f, bar_y + 7.0f, 52.0f, 28.0f};
+    r.draw_text(cnt_buf, cnt_rc, 11.2f, find_hits_.empty() && !find_query_.empty() ? thm.danger : thm.text_secondary, true, 1);
+
+    // Prev / Next / Close buttons (hit kinds: 1=prev, 2=next, 3=close)
+    const RectF prev_rc{cnt_rc.right() + 2.0f, bar_y + 8.0f, 26.0f, 26.0f};
+    const RectF next_rc{prev_rc.right() + 3.0f, bar_y + 8.0f, 26.0f, 26.0f};
+    const RectF close_rc{next_rc.right() + 5.0f, bar_y + 8.0f, 26.0f, 26.0f};
+    find_bar_hits_.push_back({prev_rc, 1, 0});
+    find_bar_hits_.push_back({next_rc, 2, 0});
+    find_bar_hits_.push_back({close_rc, 3, 0});
+
+    auto draw_find_btn = [&](RectF rc, const char* glyph, bool enabled) {
+        if (enabled && rc.contains(hover_sx_, hover_sy_)) {
+            r.fill_rounded_rect(rc, 6.0f, thm.hover_bg);
+        }
+        r.draw_text(glyph, rc, 12.4f, enabled ? thm.text_primary : thm.text_disabled, true, 1);
+    };
+    draw_find_btn(prev_rc, "\xE2\x86\x91", !find_hits_.empty());
+    draw_find_btn(next_rc, "\xE2\x86\x93", !find_hits_.empty());
+    if (close_rc.contains(hover_sx_, hover_sy_)) {
+        r.fill_rounded_rect(close_rc, 6.0f, thm.hover_bg);
+    }
+    r.draw_icon(ToolbarIcon::Close, {close_rc.x + 6.5f, close_rc.y + 6.5f, 13.0f, 13.0f}, thm.text_secondary, false);
+
+    // Optional snippet preview row showing Page # + source tag (PDF / Text)
+    if (has_snip) {
+        const auto& cur = find_hits_[static_cast<size_t>(find_cur_idx_)];
+        char meta[64]{};
+        std::snprintf(
+            meta, sizeof(meta), "%s %zu · %s",
+            tr(vi, "Page", "Trang"),
+            cur.page_index + 1,
+            cur.is_pdf ? "PDF" : tr(vi, "Text", "Chữ")
+        );
+        r.draw_line(bar_x + 10.0f, bar_y + 41.0f, bar_x + bar_w - 10.0f, bar_y + 41.0f, thm.divider, 0.8f, false);
+        r.draw_text(meta, {bar_x + 10.0f, bar_y + 44.0f, 88.0f, 18.0f}, 10.6f, thm.accent, true, 0);
+        r.draw_text(cur.snippet, {bar_x + 100.0f, bar_y + 44.0f, bar_w - 110.0f, 18.0f}, 10.8f, thm.text_secondary, false, 0);
+    }
+}
+
+bool SwiftNoteApp::handle_find_bar_click(float sx, float sy) {
+    for (const auto& h : find_bar_hits_) {
+        if (!h.rect.contains(sx, sy)) continue;
+        if (h.kind == 1) {
+            jump_to_find_hit(-1);
+            return true;
+        }
+        if (h.kind == 2) {
+            jump_to_find_hit(1);
+            return true;
+        }
+        if (h.kind == 3) {
+            close_find_bar();
+            return true;
+        }
+    }
+    return true;
+}
+
+bool SwiftNoteApp::handle_find_bar_key(uint32_t vk, bool ctrl, bool shift) {
+    constexpr uint32_t kVkBack = 0x08;
+    constexpr uint32_t kVkReturn = 0x0D;
+    constexpr uint32_t kVkEscape = 0x1B;
+
+    if (ctrl && vk == 'F') {
+        // Keep open and re-run search
+        run_document_search(true);
+        if (host_.request_redraw) host_.request_redraw();
+        return true;
+    }
+    if (vk == kVkEscape) {
+        close_find_bar();
+        return true;
+    }
+    if (vk == kVkReturn) {
+        jump_to_find_hit(shift ? -1 : 1);
+        return true;
+    }
+    if (vk == kVkBack) {
+        while (!find_query_.empty()) {
+            const unsigned char b = static_cast<unsigned char>(find_query_.back());
+            find_query_.pop_back();
+            if ((b & 0xC0u) != 0x80u) break;
+        }
+        run_document_search(true);
+        if (host_.request_redraw) host_.request_redraw();
+        return true;
+    }
+    if (ctrl && vk == 'V' && host_.read_clipboard_text) {
+        std::string pasted = host_.read_clipboard_text();
+        while (!pasted.empty() && (pasted.back() == '\r' || pasted.back() == '\n')) pasted.pop_back();
+        if (find_query_.size() + pasted.size() <= 96) {
+            find_query_ += pasted;
+            run_document_search(true);
+            if (host_.request_redraw) host_.request_redraw();
+        }
+        return true;
+    }
+    // Swallow non-Ctrl keys so typing inside Find Bar never triggers single-key tool shortcuts!
+    return !ctrl;
+}
+
+void SwiftNoteApp::handle_find_bar_char(uint32_t codepoint) {
+    if (codepoint < 32u || find_query_.size() >= 96) return;
+    if (codepoint <= 0x7Fu) {
+        find_query_.push_back(static_cast<char>(codepoint));
+    } else if (codepoint <= 0x7FFu) {
+        find_query_.push_back(static_cast<char>(0xC0u | (codepoint >> 6)));
+        find_query_.push_back(static_cast<char>(0x80u | (codepoint & 0x3Fu)));
+    } else if (codepoint <= 0xFFFFu) {
+        find_query_.push_back(static_cast<char>(0xE0u | (codepoint >> 12)));
+        find_query_.push_back(static_cast<char>(0x80u | ((codepoint >> 6) & 0x3Fu)));
+        find_query_.push_back(static_cast<char>(0x80u | (codepoint & 0x3Fu)));
+    } else if (codepoint <= 0x10FFFFu) {
+        find_query_.push_back(static_cast<char>(0xF0u | (codepoint >> 18)));
+        find_query_.push_back(static_cast<char>(0x80u | ((codepoint >> 12) & 0x3Fu)));
+        find_query_.push_back(static_cast<char>(0x80u | ((codepoint >> 6) & 0x3Fu)));
+        find_query_.push_back(static_cast<char>(0x80u | (codepoint & 0x3Fu)));
+    }
+    run_document_search(true);
+    if (host_.request_redraw) host_.request_redraw();
+}
+
 void SwiftNoteApp::on_window_minimized() {
     if (!engine_) return;
     SnVaultSettings vs{};
@@ -775,7 +999,9 @@ void SwiftNoteApp::tick_animations(uint64_t now_ms) {
         sn_tool_get_state(engine_, &ts);
         SnVaultSettings vs{};
         sn_vault_get_settings(engine_, &vs);
-        const float sw_targets[10] = {
+        SnInkPrefs ip{};
+        sn_ink_prefs_get(engine_, &ip);
+        const float sw_targets[13] = {
             ts.blackboard_mode ? 1.0f : 0.0f,
             focus_mode_ ? 1.0f : 0.0f,
             ts.hold_to_shape_enabled ? 1.0f : 0.0f,
@@ -786,9 +1012,12 @@ void SwiftNoteApp::tick_animations(uint64_t now_ms) {
             ts.eraser_pencil_only ? 1.0f : 0.0f,
             vs.cloud_conflict_safe ? 1.0f : 0.0f,
             vs.e2ee_auto_lock_minimize ? 1.0f : 0.0f,
+            ip.nib_prediction_enabled ? 1.0f : 0.0f,
+            ip.scribble_erase_enabled ? 1.0f : 0.0f,
+            ip.laser_spotlight ? 1.0f : 0.0f,
         };
         const float sw_alpha = 1.0f - std::exp(-20.0f * dtf);
-        for (size_t i = 0; i < 10; ++i) {
+        for (size_t i = 0; i < 13; ++i) {
             if (std::abs(switch_anim_[i] - sw_targets[i]) > 0.004f) {
                 switch_anim_[i] += (sw_targets[i] - switch_anim_[i]) * sw_alpha;
                 if (std::abs(switch_anim_[i] - sw_targets[i]) <= 0.004f) switch_anim_[i] = sw_targets[i];
@@ -933,7 +1162,9 @@ bool SwiftNoteApp::needs_continuous_animation() const noexcept {
         sn_tool_get_state(engine_, &ts);
         SnVaultSettings vs{};
         sn_vault_get_settings(engine_, &vs);
-        const float sw_targets[10] = {
+        SnInkPrefs ip{};
+        sn_ink_prefs_get(engine_, &ip);
+        const float sw_targets[13] = {
             ts.blackboard_mode ? 1.0f : 0.0f,
             focus_mode_ ? 1.0f : 0.0f,
             ts.hold_to_shape_enabled ? 1.0f : 0.0f,
@@ -944,8 +1175,11 @@ bool SwiftNoteApp::needs_continuous_animation() const noexcept {
             ts.eraser_pencil_only ? 1.0f : 0.0f,
             vs.cloud_conflict_safe ? 1.0f : 0.0f,
             vs.e2ee_auto_lock_minimize ? 1.0f : 0.0f,
+            ip.nib_prediction_enabled ? 1.0f : 0.0f,
+            ip.scribble_erase_enabled ? 1.0f : 0.0f,
+            ip.laser_spotlight ? 1.0f : 0.0f,
         };
-        for (size_t i = 0; i < 10; ++i) {
+        for (size_t i = 0; i < 13; ++i) {
             if (std::abs(switch_anim_[i] - sw_targets[i]) > 0.004f) return true;
         }
         SnBrushStyle active_st{};
@@ -1152,7 +1386,7 @@ void SwiftNoteApp::on_hover_move(float screen_x, float screen_y) {
     const bool over_sidebar = (!focus_mode_ && sidebar_visual_w_ > 1.0f && screen_x <= sidebar_visual_w_ && screen_y > canvas_top_y());
     const bool over_focus_edge = (focus_mode_ && screen_y < 48.0f);
     if (prev != hovered_action_ || over_sidebar || over_focus_edge || open_flyout_ != FlyoutKind::None ||
-        ts.active_tool == SN_TOOL_ERASER || ts.active_tool == SN_TOOL_LASER) {
+        find_bar_open_ || ts.active_tool == SN_TOOL_ERASER || ts.active_tool == SN_TOOL_LASER) {
         if (host_.request_redraw) host_.request_redraw();
     }
 }
@@ -1237,6 +1471,14 @@ void SwiftNoteApp::on_pointer_down(const PointerPacket& pkt) {
             action_toggle_focus_mode();
             return;
         }
+    }
+
+    // 2c. Floating In-Document Find Bar click hit-test (Ctrl+F)
+    if (find_bar_open_ && find_bar_rect_.contains(pkt.screen_x, pkt.screen_y)) {
+        if (handle_find_bar_click(pkt.screen_x, pkt.screen_y)) {
+            if (host_.request_redraw) host_.request_redraw();
+        }
+        return;
     }
 
     // 3. Top Toolbar Chrome (Floating Pills OR Pure Top Bar)
@@ -1466,7 +1708,7 @@ void SwiftNoteApp::on_pointer_move_batch(const PointerPacket* pkts, size_t count
         return;
     }
 
-    if (dragging_dwell_slider_) {
+    if (dragging_dwell_slider_ || dragging_gamma_slider_) {
         if (handle_settings_modal_drag(last.screen_x, last.screen_y)) {
             if (host_.request_redraw) host_.request_redraw();
         }
@@ -1706,11 +1948,12 @@ void SwiftNoteApp::on_pointer_up(const PointerPacket& pkt) {
     }
 
     if (dragging_width_slider_ || dragging_pressure_slider_ || dragging_dwell_slider_ ||
-        dragging_paper_spacing_slider_ ||
+        dragging_gamma_slider_ || dragging_paper_spacing_slider_ ||
         dragging_sv_box_ || dragging_hue_bar_ || dragging_alpha_bar_) {
         dragging_width_slider_ = false;
         dragging_pressure_slider_ = false;
         dragging_dwell_slider_ = false;
+        dragging_gamma_slider_ = false;
         dragging_paper_spacing_slider_ = false;
         dragging_sv_box_ = false;
         dragging_hue_bar_ = false;
@@ -1780,6 +2023,15 @@ void SwiftNoteApp::on_pointer_up(const PointerPacket& pkt) {
         SnCommitResult commit = sn_ink_end(engine_, shift_held_);
         if (renderer_) renderer_->reset_wet_ink();
         if (commit.committed) {
+            if (commit.stroke_id == 0 && commit.page_index >= 0 && renderer_) {
+                // Scribble-to-Erase atomically removed strokes: invalidate GPU stroke & thumb caches!
+                SnPageInfo pinfo{};
+                if (sn_doc_get_page_info(engine_, static_cast<size_t>(commit.page_index), &pinfo)) {
+                    renderer_->invalidate_page_strokes(pinfo.id);
+                }
+                renderer_->invalidate_page_thumbnails();
+                show_toast(tr(is_vi(), "Scribble-erased (Ctrl+Z to undo)", "Đã tẩy nét gạch xóa (Ctrl+Z để hoàn tác)"), 1300);
+            }
             auto_appended_this_gesture_ = false;
             sync_window_title();
         }
@@ -1951,6 +2203,11 @@ void SwiftNoteApp::on_key_down(uint32_t key, bool ctrl, bool shift, bool alt) {
             return;
         }
     }
+    if (find_bar_open_) {
+        if (handle_find_bar_key(key, ctrl, shift)) {
+            return;
+        }
+    }
 
     if (open_flyout_ == FlyoutKind::Settings && rebinding_shortcut_idx_ >= 0) {
         if (handle_settings_rebind_key(key)) {
@@ -1992,6 +2249,7 @@ void SwiftNoteApp::on_key_down(uint32_t key, bool ctrl, bool shift, bool alt) {
             break;
         case 'O': action_open_file(); return;
         case 'N': action_new_note(); return;
+        case 'F': open_find_bar(); return;
         case 'B': action_toggle_sidebar(); return;
         case 'V': action_paste_clipboard_image(); return;
         case 'D': {
@@ -2847,7 +3105,19 @@ void SwiftNoteApp::render_canvas_overlays(IGpuRenderer& r) {
             const ColorF ring = bb ? ColorF{0.88f, 0.91f, 0.96f, 0.72f} : ColorF{0.20f, 0.24f, 0.30f, 0.65f};
             r.stroke_circle(hover_sx_, hover_sy_, sr, ring, 1.3f);
         } else if (ts.active_tool == SN_TOOL_LASER) {
-            r.fill_circle(hover_sx_, hover_sy_, 4.5f, {0.98f, 0.20f, 0.20f, 0.88f});
+            SnInkPrefs ip{};
+            sn_ink_prefs_get(engine_, &ip);
+            if (ip.laser_spotlight) {
+                // Teaching Spotlight Mode: pixel-exact circular dim cutout + warm luminous halo!
+                constexpr float kSpotR = 88.0f;
+                constexpr float kMatteW = 2400.0f;
+                r.stroke_circle(hover_sx_, hover_sy_, kSpotR + kMatteW * 0.5f, {0.0f, 0.0f, 0.0f, 0.44f}, kMatteW);
+                r.stroke_circle(hover_sx_, hover_sy_, kSpotR + 4.0f, {0.0f, 0.0f, 0.0f, 0.16f}, 8.0f);
+                r.stroke_circle(hover_sx_, hover_sy_, kSpotR, {1.0f, 0.94f, 0.90f, 0.70f}, 1.8f);
+                r.fill_circle(hover_sx_, hover_sy_, 3.5f, {0.98f, 0.24f, 0.24f, 0.92f});
+            } else {
+                r.fill_circle(hover_sx_, hover_sy_, 4.5f, {0.98f, 0.20f, 0.20f, 0.88f});
+            }
         }
     }
 
@@ -2932,6 +3202,11 @@ void SwiftNoteApp::render_frame() {
     // Apple-Grade Solid Minimalism 3-Cluster Toolbar (Floating Pill OR Pure Top Bar)
     if (!focus_mode_) {
         render_toolbar(*renderer_);
+    }
+
+    // Floating In-Document Find Bar (Ctrl+F)
+    if (find_bar_open_) {
+        render_find_bar(*renderer_);
     }
 
     // Active Popover / macOS Inset-Grouped Settings Modal / E2EE Security Modal

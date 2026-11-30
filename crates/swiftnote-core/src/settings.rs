@@ -105,6 +105,14 @@ pub struct AppSettings {
     pub e2ee_auto_lock_minimize: bool,
     /// Pinned notebook paths shown at the top of the Notebook Library.
     pub pinned_notebooks: Vec<String>,
+    /// User-configurable 1-2 frame damped-velocity wet ink prediction (default true).
+    pub nib_prediction_enabled: bool,
+    /// User-configurable Scribble-to-Erase zig-zag gesture (default false, opt-in).
+    pub scribble_erase_enabled: bool,
+    /// User-configurable Laser Pointer Spotlight mode (default false = fading trail).
+    pub laser_spotlight: bool,
+    /// User-configurable custom stylus pressure curve gamma (`0.40..=2.20`, default `1.0`).
+    pub pressure_gamma: f32,
 }
 
 impl AppSettings {
@@ -151,6 +159,11 @@ impl AppSettings {
         self.vault_dir = self.vault_dir.trim().to_string();
         self.pinned_notebooks.retain(|s| !s.trim().is_empty());
         self.pinned_notebooks.truncate(128);
+        self.pressure_gamma = if self.pressure_gamma.is_finite() {
+            self.pressure_gamma.clamp(0.4, 2.2)
+        } else {
+            1.0
+        };
     }
 
     #[must_use]
@@ -198,6 +211,10 @@ impl Default for AppSettings {
             cloud_conflict_safe: true,
             e2ee_auto_lock_minimize: false,
             pinned_notebooks: Vec::new(),
+            nib_prediction_enabled: true,
+            scribble_erase_enabled: false,
+            laser_spotlight: false,
+            pressure_gamma: 1.0,
         }
     }
 }

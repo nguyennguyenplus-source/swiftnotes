@@ -127,14 +127,33 @@ pub fn compute_bounds(points: &[StrokePoint], style: BrushStyle) -> Option<Rect>
     )
 }
 
-/// Computes effective stroke half-width at a sample given brush style and stroke direction.
+/// Computes effective stroke half-width at a sample given brush style and stroke direction
+/// using the default linear pressure gamma (`1.0`).
 #[must_use]
 pub fn effective_radius(style: BrushStyle, point: StrokePoint, dir_x: f64, dir_y: f64) -> f64 {
+    effective_radius_with_gamma(style, point, dir_x, dir_y, 1.0)
+}
+
+/// Computes effective stroke half-width at a sample with a user-configurable pressure curve gamma
+/// (`0.40..=2.20`; `< 1.0` = lighter touch, `> 1.0` = firmer touch).
+#[must_use]
+pub fn effective_radius_with_gamma(
+    style: BrushStyle,
+    point: StrokePoint,
+    dir_x: f64,
+    dir_y: f64,
+    pressure_gamma: f32,
+) -> f64 {
     let base_radius = f64::from(style.width) * 0.5;
     let sens = f64::from(style.pressure_sensitivity);
-    // Smooth pressure curve: pressure 0.5 => ~1.0x, 0.0 => (1 - 0.70*sens), 1.0 => (1 + 0.45*sens)
+    let gamma = if pressure_gamma.is_finite() {
+        f64::from(pressure_gamma.clamp(0.4, 2.2))
+    } else {
+        1.0
+    };
+    // Smooth pressure curve: pressure 0.5 => ~1.0x (at gamma=1.0)
     let p = f64::from(point.pressure).clamp(0.0, 1.0);
-    let pressure_scale = (1.0 - 0.70 * sens) + (1.15 * sens) * p.powf(0.85);
+    let pressure_scale = (1.0 - 0.70 * sens) + (1.15 * sens) * p.powf(0.85 * gamma);
 
     match style.kind {
         BrushKind::Pen => (base_radius * pressure_scale).max(0.4),

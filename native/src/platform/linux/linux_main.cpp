@@ -1,0 +1,707 @@
+#include "platform/linux/linux_pdf.hpp"
+#include "platform/linux/linux_renderer.hpp"
+#include "swiftnote/app.hpp"
+
+#include <gtk/gtk.h>
+
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <filesystem>
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace swiftnote {
+
+namespace {
+
+uint64_t monotonic_ms() noexcept {
+    using namespace std::chrono;
+    return static_cast<uint64_t>(duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count());
+}
+
+std::string xdg_dir(const char* env_name, const char* fallback_rel) {
+    if (const char* v = std::getenv(env_name); v && *v) {
+        return std::string(v);
+    }
+    const char* home = std::getenv("HOME");
+    std::string base = (home && *home) ? std::string(home) : std::string("/tmp");
+    return base + "/" + fallback_rel;
+}
+
+uint32_t gdk_keyval_to_app_vk(guint keyval) noexcept {
+    if (keyval >= 'a' && keyval <= 'z') return static_cast<uint32_t>(keyval - 'a' + 'A');
+    if (keyval >= 'A' && keyval <= 'Z') return static_cast<uint32_t>(keyval);
+    if (keyval >= '0' && keyval <= '9') return static_cast<uint32_t>(keyval);
+    switch (keyval) {
+    case GDK_KEY_BackSpace:    return 0x08;
+    case GDK_KEY_Tab:
+    case GDK_KEY_ISO_Left_Tab: return 0x09;
+    case GDK_KEY_Return:
+    case GDK_KEY_KP_Enter:     return 0x0D;
+    case GDK_KEY_Shift_L:
+    case GDK_KEY_Shift_R:      return 0x10;
+    case GDK_KEY_Escape:       return 0x1B;
+    case GDK_KEY_space:        return 0x20;
+    case GDK_KEY_Page_Up:      return 0x21;
+    case GDK_KEY_Page_Down:    return 0x22;
+    case GDK_KEY_End:          return 0x23;
+    case GDK_KEY_Home:         return 0x24;
+    case GDK_KEY_Left:         return 0x25;
+    case GDK_KEY_Up:           return 0x26;
+    case GDK_KEY_Right:        return 0x27;
+    case GDK_KEY_Down:         return 0x28;
+    case GDK_KEY_Delete:       return 0x2E;
+    case GDK_KEY_F11:          return 0x7A;
+    case GDK_KEY_plus:
+    case GDK_KEY_equal:        return 0xBB;
+    case GDK_KEY_minus:        return 0xBD;
+    case GDK_KEY_KP_Add:       return 0x6B;
+    case GDK_KEY_KP_Subtract:  return 0x6D;
+    default:                   return 0;
+    }
+}
+
+struct LinuxWindowState {
+    GtkWidget*                     window = nullptr;
+    GtkWidget*                     area = nullptr;
+    GtkIMContext*                  im_context = nullptr;
+    std::unique_ptr<LinuxRenderer> renderer;
+    std::unique_ptr<SwiftNoteApp>  app;
+
+    guint   idle_timer_id = 0;
+    bool    fullscreen = false;
+    bool    mouse_down = false;
+    guint   mouse_button = 0;
+    bool    stylus_down = false;
+    float   last_x = 0.0f;
+    float   last_y = 0.0f;
+    std::string startup_path;
+
+    void schedule_next_tick();
+    void request_redraw();
+};
+
+gboolean on_idle_timer(gpointer user_data) {
+    auto* st = static_cast<LinuxWindowState*>(user_data);
+    st->idle_timer_id = 0;
+    if (st->app) {
+        st->app->tick_background_tasks();
+    }
+    if (st->area) {
+        gtk_widget_queue_draw(st->area);
+    }
+    st->schedule_next_tick();
+    return G_SOURCE_REMOVE;
+}
+
+void LinuxWindowState::schedule_next_tick() {
+    if (idle_timer_id != 0) {
+        g_source_remove(idle_timer_id);
+        idle_timer_id = 0;
+    }
+    if (!app) return;
+    const uint32_t wait_ms = app->next_idle_wait_ms();
+    if (wait_ms == 0xFFFFFFFFu) {
+        return; // True 0% idle CPU: zero timers armed!
+    }
+    const guint delay = (wait_ms == 0u) ? 8u : static_cast<guint>(wait_ms);
+    idle_timer_id = g_timeout_add(delay, on_idle_timer, this);
+}
+
+void LinuxWindowState::request_redraw() {
+    if (area) {
+        gtk_widget_queue_draw(area);
+    }
+    schedule_next_tick();
+}
+
+// ---- Synchronous GTK4 File Dialog helpers (native XDG Portal on Wayland/KDE/GNOME) ----
+
+struct FileDialogCtx {
+    GMainLoop*  loop = nullptr;
+    std::string result;
+};
+
+std::string run_open_dialog(GtkWindow* parent) {
+    GtkFileDialog* dlg = gtk_file_dialog_new();
+    gtk_file_dialog_set_title(dlg, "Open Swift note / PDF / Xournal++");
+    FileDialogCtx ctx{g_main_loop_new(nullptr, FALSE), {}};
+    gtk_file_dialog_open(
+        dlg,
+        parent,
+        nullptr,
+        [](GObject* src, GAsyncResult* res, gpointer ud) {
+            auto* c = static_cast<FileDialogCtx*>(ud);
+            GFile* f = gtk_file_dialog_open_finish(GTK_FILE_DIALOG(src), res, nullptr);
+            if (f) {
+                if (char* p = g_file_get_path(f)) {
+                    c->result = p;
+                    g_free(p);
+                }
+                g_object_unref(f);
+            }
+            g_main_loop_quit(c->loop);
+        },
+        &ctx
+    );
+    g_main_loop_run(ctx.loop);
+    g_main_loop_unref(ctx.loop);
+    g_object_unref(dlg);
+    return ctx.result;
+}
+
+std::string run_save_dialog(GtkWindow* parent, const std::string& default_name) {
+    GtkFileDialog* dlg = gtk_file_dialog_new();
+    gtk_file_dialog_set_title(dlg, "Save Swift note");
+    gtk_file_dialog_set_initial_name(dlg, default_name.c_str());
+    FileDialogCtx ctx{g_main_loop_new(nullptr, FALSE), {}};
+    gtk_file_dialog_save(
+        dlg,
+        parent,
+        nullptr,
+        [](GObject* src, GAsyncResult* res, gpointer ud) {
+            auto* c = static_cast<FileDialogCtx*>(ud);
+            GFile* f = gtk_file_dialog_save_finish(GTK_FILE_DIALOG(src), res, nullptr);
+            if (f) {
+                if (char* p = g_file_get_path(f)) {
+                    c->result = p;
+                    g_free(p);
+                }
+                g_object_unref(f);
+            }
+            g_main_loop_quit(c->loop);
+        },
+        &ctx
+    );
+    g_main_loop_run(ctx.loop);
+    g_main_loop_unref(ctx.loop);
+    g_object_unref(dlg);
+    return ctx.result;
+}
+
+std::string run_pick_folder_dialog(GtkWindow* parent) {
+    GtkFileDialog* dlg = gtk_file_dialog_new();
+    gtk_file_dialog_set_title(dlg, "Select Vault Folder");
+    FileDialogCtx ctx{g_main_loop_new(nullptr, FALSE), {}};
+    gtk_file_dialog_select_folder(
+        dlg,
+        parent,
+        nullptr,
+        [](GObject* src, GAsyncResult* res, gpointer ud) {
+            auto* c = static_cast<FileDialogCtx*>(ud);
+            GFile* f = gtk_file_dialog_select_folder_finish(GTK_FILE_DIALOG(src), res, nullptr);
+            if (f) {
+                if (char* p = g_file_get_path(f)) {
+                    c->result = p;
+                    g_free(p);
+                }
+                g_object_unref(f);
+            }
+            g_main_loop_quit(c->loop);
+        },
+        &ctx
+    );
+    g_main_loop_run(ctx.loop);
+    g_main_loop_unref(ctx.loop);
+    g_object_unref(dlg);
+    return ctx.result;
+}
+
+std::string read_gtk_clipboard_text(GtkWidget* widget) {
+    GdkClipboard* cb = gtk_widget_get_clipboard(widget);
+    if (!cb) return {};
+    FileDialogCtx ctx{g_main_loop_new(nullptr, FALSE), {}};
+    gdk_clipboard_read_text_async(
+        cb,
+        nullptr,
+        [](GObject* src, GAsyncResult* res, gpointer ud) {
+            auto* c = static_cast<FileDialogCtx*>(ud);
+            if (char* txt = gdk_clipboard_read_text_finish(GDK_CLIPBOARD(src), res, nullptr)) {
+                c->result = txt;
+                g_free(txt);
+            }
+            g_main_loop_quit(c->loop);
+        },
+        &ctx
+    );
+    g_main_loop_run(ctx.loop);
+    g_main_loop_unref(ctx.loop);
+    return ctx.result;
+}
+
+ClipboardImageData read_gtk_clipboard_image(GtkWidget* widget) {
+    ClipboardImageData out{};
+    GdkClipboard* cb = gtk_widget_get_clipboard(widget);
+    if (!cb) return out;
+    struct ImgCtx {
+        GMainLoop*         loop = nullptr;
+        ClipboardImageData data;
+    };
+    ImgCtx ctx{g_main_loop_new(nullptr, FALSE), {}};
+    gdk_clipboard_read_texture_async(
+        cb,
+        nullptr,
+        [](GObject* src, GAsyncResult* res, gpointer ud) {
+            auto* c = static_cast<ImgCtx*>(ud);
+            if (GdkTexture* tex = gdk_clipboard_read_texture_finish(GDK_CLIPBOARD(src), res, nullptr)) {
+                if (GBytes* png = gdk_texture_save_to_png_bytes(tex)) {
+                    gsize sz = 0;
+                    const auto* ptr = static_cast<const uint8_t*>(g_bytes_get_data(png, &sz));
+                    if (ptr && sz > 0) {
+                        c->data.is_png = true;
+                        c->data.width = static_cast<uint32_t>(gdk_texture_get_width(tex));
+                        c->data.height = static_cast<uint32_t>(gdk_texture_get_height(tex));
+                        c->data.bytes.assign(ptr, ptr + sz);
+                    }
+                    g_bytes_unref(png);
+                }
+                g_object_unref(tex);
+            }
+            g_main_loop_quit(c->loop);
+        },
+        &ctx
+    );
+    g_main_loop_run(ctx.loop);
+    g_main_loop_unref(ctx.loop);
+    return ctx.data;
+}
+
+// ---- Drawing & Event Callbacks ----
+
+void on_draw(GtkDrawingArea* area, cairo_t* cr, int width, int height, gpointer user_data) {
+    auto* st = static_cast<LinuxWindowState*>(user_data);
+    if (!st || !st->renderer || !st->app) return;
+    const float scale = static_cast<float>(std::max(1, gtk_widget_get_scale_factor(GTK_WIDGET(area))));
+    st->renderer->set_frame_cairo(cr, static_cast<float>(width), static_cast<float>(height), 96.0f * scale);
+    st->app->render_frame();
+    st->schedule_next_tick();
+}
+
+void on_resize_area(GtkDrawingArea* /*area*/, int width, int height, gpointer user_data) {
+    auto* st = static_cast<LinuxWindowState*>(user_data);
+    if (st && st->app) {
+        st->app->on_resize(static_cast<float>(width), static_cast<float>(height));
+    }
+}
+
+PointerPacket make_stylus_packet(GtkGestureStylus* stylus, double x, double y) {
+    PointerPacket pkt{};
+    pkt.screen_x = static_cast<float>(x);
+    pkt.screen_y = static_cast<float>(y);
+    pkt.device = PointerDevice::Pen;
+    pkt.pointer_id = 1;
+    pkt.timestamp_ms = monotonic_ms();
+
+    double p = 0.5, tx = 0.0, ty = 0.0;
+    if (gtk_gesture_stylus_get_axis(stylus, GDK_AXIS_PRESSURE, &p)) {
+        pkt.pressure = static_cast<float>(std::clamp(p, 0.0, 1.0));
+    }
+    if (gtk_gesture_stylus_get_axis(stylus, GDK_AXIS_XTILT, &tx)) {
+        pkt.tilt_x = static_cast<float>(std::clamp(tx, -1.0, 1.0));
+    }
+    if (gtk_gesture_stylus_get_axis(stylus, GDK_AXIS_YTILT, &ty)) {
+        pkt.tilt_y = static_cast<float>(std::clamp(ty, -1.0, 1.0));
+    }
+    if (GdkDeviceTool* tool = gtk_gesture_stylus_get_device_tool(stylus)) {
+        pkt.eraser_tip = (gdk_device_tool_get_tool_type(tool) == GDK_DEVICE_TOOL_TYPE_ERASER);
+    }
+    pkt.left_button = true;
+    return pkt;
+}
+
+void on_stylus_proximity(GtkGestureStylus* /*stylus*/, double /*x*/, double /*y*/, gpointer user_data) {
+    auto* st = static_cast<LinuxWindowState*>(user_data);
+    if (st && st->app) st->app->on_pen_proximity(true);
+}
+
+void on_stylus_down(GtkGestureStylus* stylus, double x, double y, gpointer user_data) {
+    auto* st = static_cast<LinuxWindowState*>(user_data);
+    if (!st || !st->app) return;
+    gtk_widget_grab_focus(st->area);
+    st->stylus_down = true;
+    st->last_x = static_cast<float>(x);
+    st->last_y = static_cast<float>(y);
+    st->app->on_pointer_down(make_stylus_packet(stylus, x, y));
+}
+
+void on_stylus_motion(GtkGestureStylus* stylus, double x, double y, gpointer user_data) {
+    auto* st = static_cast<LinuxWindowState*>(user_data);
+    if (!st || !st->app) return;
+    st->last_x = static_cast<float>(x);
+    st->last_y = static_cast<float>(y);
+    if (!st->stylus_down) {
+        st->app->on_hover_move(static_cast<float>(x), static_cast<float>(y));
+        return;
+    }
+
+    // Drain 240Hz+ Wayland/XInput2 stylus backlog into batched FFI samples!
+    GdkTimeCoord* backlog = nullptr;
+    guint n_elems = 0;
+    std::vector<PointerPacket> batch;
+    const bool eraser_tip = [&]() {
+        if (GdkDeviceTool* tool = gtk_gesture_stylus_get_device_tool(stylus)) {
+            return gdk_device_tool_get_tool_type(tool) == GDK_DEVICE_TOOL_TYPE_ERASER;
+        }
+        return false;
+    }();
+    if (gtk_gesture_stylus_get_backlog(stylus, &backlog, &n_elems) && backlog && n_elems > 0) {
+        batch.reserve(n_elems + 1);
+        for (guint i = 0; i < n_elems; ++i) {
+            PointerPacket pkt{};
+            pkt.device = PointerDevice::Pen;
+            pkt.pointer_id = 1;
+            pkt.eraser_tip = eraser_tip;
+            pkt.left_button = true;
+            pkt.timestamp_ms = static_cast<uint64_t>(backlog[i].time);
+            pkt.screen_x = (backlog[i].flags & GDK_AXIS_FLAG_X) ? static_cast<float>(backlog[i].axes[GDK_AXIS_X]) : static_cast<float>(x);
+            pkt.screen_y = (backlog[i].flags & GDK_AXIS_FLAG_Y) ? static_cast<float>(backlog[i].axes[GDK_AXIS_Y]) : static_cast<float>(y);
+            pkt.pressure = (backlog[i].flags & GDK_AXIS_FLAG_PRESSURE) ? static_cast<float>(backlog[i].axes[GDK_AXIS_PRESSURE]) : 0.5f;
+            pkt.tilt_x = (backlog[i].flags & GDK_AXIS_FLAG_XTILT) ? static_cast<float>(backlog[i].axes[GDK_AXIS_XTILT]) : 0.0f;
+            pkt.tilt_y = (backlog[i].flags & GDK_AXIS_FLAG_YTILT) ? static_cast<float>(backlog[i].axes[GDK_AXIS_YTILT]) : 0.0f;
+            batch.push_back(pkt);
+        }
+        g_free(backlog);
+    }
+    batch.push_back(make_stylus_packet(stylus, x, y));
+    st->app->on_pointer_move_batch(batch.data(), batch.size());
+}
+
+void on_stylus_up(GtkGestureStylus* stylus, double x, double y, gpointer user_data) {
+    auto* st = static_cast<LinuxWindowState*>(user_data);
+    if (!st || !st->app) return;
+    st->stylus_down = false;
+    st->app->on_pointer_up(make_stylus_packet(stylus, x, y));
+}
+
+void on_mouse_pressed(GtkGestureClick* click, int n_press, double x, double y, gpointer user_data) {
+    auto* st = static_cast<LinuxWindowState*>(user_data);
+    if (!st || !st->app || st->stylus_down) return;
+    gtk_widget_grab_focus(st->area);
+    const guint btn = gtk_gesture_single_get_current_button(GTK_GESTURE_SINGLE(click));
+    st->last_x = static_cast<float>(x);
+    st->last_y = static_cast<float>(y);
+    if (n_press == 2 && btn == GDK_BUTTON_PRIMARY) {
+        st->app->on_double_click(static_cast<float>(x), static_cast<float>(y));
+        return;
+    }
+    st->mouse_down = true;
+    st->mouse_button = btn;
+    PointerPacket pkt{};
+    pkt.screen_x = static_cast<float>(x);
+    pkt.screen_y = static_cast<float>(y);
+    pkt.pressure = 0.55f;
+    pkt.timestamp_ms = monotonic_ms();
+    pkt.pointer_id = 2;
+    pkt.device = PointerDevice::Mouse;
+    pkt.left_button = (btn == GDK_BUTTON_PRIMARY);
+    pkt.middle_button = (btn == GDK_BUTTON_MIDDLE);
+    pkt.right_button = (btn == GDK_BUTTON_SECONDARY);
+    st->app->on_pointer_down(pkt);
+}
+
+void on_mouse_released(GtkGestureClick* click, int /*n_press*/, double x, double y, gpointer user_data) {
+    auto* st = static_cast<LinuxWindowState*>(user_data);
+    if (!st || !st->app || !st->mouse_down) return;
+    const guint btn = gtk_gesture_single_get_current_button(GTK_GESTURE_SINGLE(click));
+    st->mouse_down = false;
+    PointerPacket pkt{};
+    pkt.screen_x = static_cast<float>(x);
+    pkt.screen_y = static_cast<float>(y);
+    pkt.pressure = 0.55f;
+    pkt.timestamp_ms = monotonic_ms();
+    pkt.pointer_id = 2;
+    pkt.device = PointerDevice::Mouse;
+    pkt.left_button = (btn == GDK_BUTTON_PRIMARY);
+    pkt.middle_button = (btn == GDK_BUTTON_MIDDLE);
+    pkt.right_button = (btn == GDK_BUTTON_SECONDARY);
+    st->app->on_pointer_up(pkt);
+}
+
+void on_motion(GtkEventControllerMotion* /*ctrl*/, double x, double y, gpointer user_data) {
+    auto* st = static_cast<LinuxWindowState*>(user_data);
+    if (!st || !st->app || st->stylus_down) return;
+    st->last_x = static_cast<float>(x);
+    st->last_y = static_cast<float>(y);
+    if (st->mouse_down) {
+        PointerPacket pkt{};
+        pkt.screen_x = static_cast<float>(x);
+        pkt.screen_y = static_cast<float>(y);
+        pkt.pressure = 0.55f;
+        pkt.timestamp_ms = monotonic_ms();
+        pkt.pointer_id = 2;
+        pkt.device = PointerDevice::Mouse;
+        pkt.left_button = (st->mouse_button == GDK_BUTTON_PRIMARY);
+        pkt.middle_button = (st->mouse_button == GDK_BUTTON_MIDDLE);
+        pkt.right_button = (st->mouse_button == GDK_BUTTON_SECONDARY);
+        st->app->on_pointer_move_batch(&pkt, 1);
+    } else {
+        st->app->on_hover_move(static_cast<float>(x), static_cast<float>(y));
+    }
+}
+
+gboolean on_scroll(GtkEventControllerScroll* ctrl, double /*dx*/, double dy, gpointer user_data) {
+    auto* st = static_cast<LinuxWindowState*>(user_data);
+    if (!st || !st->app) return FALSE;
+    const GdkModifierType mods = gtk_event_controller_get_current_event_state(GTK_EVENT_CONTROLLER(ctrl));
+    const bool is_ctrl = (mods & GDK_CONTROL_MASK) != 0;
+    const bool is_shift = (mods & GDK_SHIFT_MASK) != 0;
+    st->app->on_mouse_wheel(st->last_x, st->last_y, static_cast<float>(-dy), is_ctrl, is_shift);
+    return TRUE;
+}
+
+void on_im_commit(GtkIMContext* /*im*/, const gchar* str, gpointer user_data) {
+    auto* st = static_cast<LinuxWindowState*>(user_data);
+    if (!st || !st->app || !str) return;
+    for (const char* p = str; *p; p = g_utf8_next_char(p)) {
+        const gunichar ch = g_utf8_get_char(p);
+        if (ch > 0) st->app->on_text_char(static_cast<uint32_t>(ch));
+    }
+}
+
+gboolean on_key_pressed(GtkEventControllerKey* ctrl, guint keyval, guint /*keycode*/, GdkModifierType state, gpointer user_data) {
+    auto* st = static_cast<LinuxWindowState*>(user_data);
+    if (!st || !st->app) return FALSE;
+    const bool is_ctrl = (state & GDK_CONTROL_MASK) != 0;
+    const bool is_shift = (state & GDK_SHIFT_MASK) != 0;
+    const bool is_alt = (state & GDK_ALT_MASK) != 0;
+
+    if (st->app->is_editing_text() && !is_ctrl && !is_alt && st->im_context) {
+        if (GdkEvent* ev = gtk_event_controller_get_current_event(GTK_EVENT_CONTROLLER(ctrl))) {
+            if (gtk_im_context_filter_keypress(st->im_context, ev)) {
+                return TRUE;
+            }
+        }
+    }
+
+    const uint32_t vk = gdk_keyval_to_app_vk(keyval);
+    if (vk != 0) {
+        st->app->on_key_down(vk, is_ctrl, is_shift, is_alt);
+        return TRUE;
+    }
+
+    if (st->app->is_editing_text() && !is_ctrl && !is_alt) {
+        const gunichar uni = gdk_keyval_to_unicode(keyval);
+        if (uni >= 32u) {
+            st->app->on_text_char(static_cast<uint32_t>(uni));
+            return TRUE;
+        }
+    }
+    return FALSE;
+}
+
+void on_key_released(GtkEventControllerKey* /*ctrl*/, guint keyval, guint /*keycode*/, GdkModifierType /*state*/, gpointer user_data) {
+    auto* st = static_cast<LinuxWindowState*>(user_data);
+    if (!st || !st->app) return;
+    const uint32_t vk = gdk_keyval_to_app_vk(keyval);
+    if (vk != 0) st->app->on_key_up(vk);
+}
+
+void on_activate_common(GtkApplication* gapp, LinuxWindowState* st) {
+    if (st->window) {
+        gtk_window_present(GTK_WINDOW(st->window));
+        return;
+    }
+
+    st->window = gtk_application_window_new(gapp);
+    gtk_window_set_title(GTK_WINDOW(st->window), "Swift note S");
+    gtk_window_set_default_size(GTK_WINDOW(st->window), 1366, 820);
+
+    st->area = gtk_drawing_area_new();
+    gtk_widget_set_hexpand(st->area, TRUE);
+    gtk_widget_set_vexpand(st->area, TRUE);
+    gtk_widget_set_focusable(st->area, TRUE);
+    gtk_widget_set_can_focus(st->area, TRUE);
+    gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(st->area), on_draw, st, nullptr);
+    g_signal_connect(st->area, "resize", G_CALLBACK(on_resize_area), st);
+    gtk_window_set_child(GTK_WINDOW(st->window), st->area);
+
+    // Vietnamese IME support (Fcitx5 / IBus)
+    st->im_context = gtk_im_multicontext_new();
+    gtk_im_context_set_client_widget(st->im_context, st->area);
+    g_signal_connect(st->im_context, "commit", G_CALLBACK(on_im_commit), st);
+
+    // High-frequency Stylus controller (Wayland zwp_tablet_v2 / XInput2)
+    GtkGesture* stylus = gtk_gesture_stylus_new();
+    g_signal_connect(stylus, "proximity", G_CALLBACK(on_stylus_proximity), st);
+    g_signal_connect(stylus, "down", G_CALLBACK(on_stylus_down), st);
+    g_signal_connect(stylus, "motion", G_CALLBACK(on_stylus_motion), st);
+    g_signal_connect(stylus, "up", G_CALLBACK(on_stylus_up), st);
+    gtk_widget_add_controller(st->area, GTK_EVENT_CONTROLLER(stylus));
+
+    // Mouse / Trackpad click & motion
+    GtkGesture* click = gtk_gesture_click_new();
+    gtk_gesture_single_set_button(GTK_GESTURE_SINGLE(click), 0);
+    g_signal_connect(click, "pressed", G_CALLBACK(on_mouse_pressed), st);
+    g_signal_connect(click, "released", G_CALLBACK(on_mouse_released), st);
+    gtk_widget_add_controller(st->area, GTK_EVENT_CONTROLLER(click));
+
+    GtkEventController* motion = gtk_event_controller_motion_new();
+    g_signal_connect(motion, "motion", G_CALLBACK(on_motion), st);
+    gtk_widget_add_controller(st->area, motion);
+
+    GtkEventController* scroll = gtk_event_controller_scroll_new(GTK_EVENT_CONTROLLER_SCROLL_VERTICAL);
+    g_signal_connect(scroll, "scroll", G_CALLBACK(on_scroll), st);
+    gtk_widget_add_controller(st->area, scroll);
+
+    GtkEventController* key_ctrl = gtk_event_controller_key_new();
+    g_signal_connect(key_ctrl, "key-pressed", G_CALLBACK(on_key_pressed), st);
+    g_signal_connect(key_ctrl, "key-released", G_CALLBACK(on_key_released), st);
+    gtk_widget_add_controller(st->area, key_ctrl);
+
+    PlatformHost host{};
+    host.show_save_file_dialog = [st](const std::string& def, SaveFileKind) {
+        return run_save_dialog(GTK_WINDOW(st->window), def);
+    };
+    host.show_open_file_dialog = [st]() {
+        return run_open_dialog(GTK_WINDOW(st->window));
+    };
+    host.show_pick_folder_dialog = [st]() {
+        return run_pick_folder_dialog(GTK_WINDOW(st->window));
+    };
+    host.probe_pdf_file = [](const std::string& p) {
+        return probe_linux_pdf_file(p);
+    };
+    host.rasterize_pdf_page_rgba = [](
+        const std::string& sha,
+        const uint8_t* bytes,
+        size_t len,
+        uint32_t pidx,
+        uint32_t tw,
+        uint32_t& ow,
+        uint32_t& oh,
+        std::vector<uint8_t>& rgba
+    ) {
+        return render_linux_pdf_page_rgba(sha, bytes, len, pidx, tw, ow, oh, rgba);
+    };
+    host.file_exists = [](const std::string& p) {
+        std::error_code ec;
+        return std::filesystem::is_regular_file(p, ec);
+    };
+    host.remove_file = [](const std::string& p) {
+        std::error_code ec;
+        return std::filesystem::remove(p, ec);
+    };
+    host.read_clipboard_image = [st]() {
+        return read_gtk_clipboard_image(st->area);
+    };
+    host.read_clipboard_text = [st]() {
+        return read_gtk_clipboard_text(st->area);
+    };
+    host.write_clipboard_text = [st](const std::string& txt) {
+        if (GdkClipboard* cb = gtk_widget_get_clipboard(st->area)) {
+            gdk_clipboard_set_text(cb, txt.c_str());
+        }
+    };
+    host.set_ime_caret_rect = [st](float x, float y, float h) {
+        if (st->im_context) {
+            GdkRectangle r{static_cast<int>(x), static_cast<int>(y), 2, std::max(12, static_cast<int>(h))};
+            gtk_im_context_set_cursor_location(st->im_context, &r);
+        }
+    };
+    host.get_settings_path = []() {
+        const std::string dir = xdg_dir("XDG_CONFIG_HOME", ".config") + "/swiftnote";
+        std::error_code ec;
+        std::filesystem::create_directories(dir, ec);
+        return dir + "/settings.json";
+    };
+    host.get_draft_path = []() {
+        const std::string dir = xdg_dir("XDG_STATE_HOME", ".local/state") + "/swiftnote";
+        std::error_code ec;
+        std::filesystem::create_directories(dir, ec);
+        return dir + "/recovery_draft.swnote";
+    };
+    host.is_system_dark_mode = []() {
+        gboolean prefer_dark = FALSE;
+        gchar* theme_name = nullptr;
+        if (GtkSettings* s = gtk_settings_get_default()) {
+            g_object_get(s, "gtk-application-prefer-dark-theme", &prefer_dark, "gtk-theme-name", &theme_name, nullptr);
+        }
+        bool dark = (prefer_dark == TRUE);
+        if (theme_name) {
+            std::string tn(theme_name);
+            g_free(theme_name);
+            if (tn.find("dark") != std::string::npos || tn.find("Dark") != std::string::npos) dark = true;
+        }
+        return dark;
+    };
+    host.set_titlebar_dark = [](bool dark) {
+        if (GtkSettings* s = gtk_settings_get_default()) {
+            g_object_set(s, "gtk-application-prefer-dark-theme", dark ? TRUE : FALSE, nullptr);
+        }
+    };
+    host.toggle_fullscreen = [st]() {
+        st->fullscreen = !st->fullscreen;
+        if (st->fullscreen) gtk_window_fullscreen(GTK_WINDOW(st->window));
+        else gtk_window_unfullscreen(GTK_WINDOW(st->window));
+    };
+    host.set_window_title = [st](const std::string& title) {
+        if (st->window) gtk_window_set_title(GTK_WINDOW(st->window), title.c_str());
+    };
+    host.request_redraw = [st]() { st->request_redraw(); };
+    host.now_ms = []() { return monotonic_ms(); };
+    host.log_event = [](int, const char*, const std::string&) {};
+
+    st->renderer = std::make_unique<LinuxRenderer>([st]() {
+        g_idle_add(
+            [](gpointer ud) -> gboolean {
+                static_cast<LinuxWindowState*>(ud)->request_redraw();
+                return G_SOURCE_REMOVE;
+            },
+            st
+        );
+    });
+    st->app = std::make_unique<SwiftNoteApp>(std::move(host));
+    st->app->attach_renderer(st->renderer.get());
+    if (!st->startup_path.empty()) {
+        st->app->open_startup_file(st->startup_path);
+    }
+
+    gtk_window_present(GTK_WINDOW(st->window));
+    gtk_widget_grab_focus(st->area);
+}
+
+void on_open_files(GtkApplication* gapp, GFile** files, gint n_files, const gchar* /*hint*/, gpointer user_data) {
+    auto* st = static_cast<LinuxWindowState*>(user_data);
+    if (n_files > 0 && files && files[0]) {
+        if (char* p = g_file_get_path(files[0])) {
+            st->startup_path = p;
+            g_free(p);
+        }
+    }
+    on_activate_common(gapp, st);
+    if (st->app && !st->startup_path.empty()) {
+        st->app->open_startup_file(st->startup_path);
+    }
+}
+
+void on_activate(GtkApplication* gapp, gpointer user_data) {
+    on_activate_common(gapp, static_cast<LinuxWindowState*>(user_data));
+}
+
+} // namespace
+
+} // namespace swiftnote
+
+int main(int argc, char** argv) {
+    swiftnote::LinuxWindowState state{};
+    GtkApplication* gapp = gtk_application_new("com.swiftnote.SwiftNoteS", G_APPLICATION_HANDLES_OPEN);
+    g_signal_connect(gapp, "activate", G_CALLBACK(swiftnote::on_activate), &state);
+    g_signal_connect(gapp, "open", G_CALLBACK(swiftnote::on_open_files), &state);
+
+    const int status = g_application_run(G_APPLICATION(gapp), argc, argv);
+
+    if (state.idle_timer_id != 0) {
+        g_source_remove(state.idle_timer_id);
+        state.idle_timer_id = 0;
+    }
+    state.app.reset();
+    state.renderer.reset();
+    if (state.im_context) g_object_unref(state.im_context);
+    swiftnote::shutdown_linux_pdf_worker();
+    swiftnote::clear_linux_pdf_cache();
+    g_object_unref(gapp);
+    return status;
+}

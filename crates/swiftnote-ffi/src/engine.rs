@@ -37,6 +37,7 @@ pub(crate) struct ActiveWetStroke {
     pub(crate) points: Vec<StrokePoint>,
     pub(crate) render_points: Vec<SnStrokePoint>,
     pub(crate) raw_tail: Option<StrokePoint>,
+    pub(crate) predicted_tail_count: usize,
     pub(crate) wet_serial: u64,
     pub(crate) shape_locked: bool,
     pub(crate) shape_is_line: bool,
@@ -140,6 +141,10 @@ pub struct SnEngine {
     pub(crate) hold_to_shape_enabled: bool,
     pub(crate) hold_to_shape_ms: u32,
     pub(crate) auto_save_enabled: bool,
+    pub(crate) nib_prediction_enabled: bool,
+    pub(crate) scribble_erase_enabled: bool,
+    pub(crate) laser_spotlight: bool,
+    pub(crate) pressure_gamma: f32,
     pub(crate) shortcuts: ShortcutSettings,
     pub(crate) recent_files: Vec<String>,
     pub(crate) vault_dir: String,
@@ -152,6 +157,7 @@ pub struct SnEngine {
     pub(crate) cloud_folders_cache: Vec<CloudFolderInfo>,
     pub(crate) library_cache: Vec<LibraryEntry>,
     pub(crate) outline_cache: Vec<(String, usize, u8)>,
+    pub(crate) search_hits_cache: Vec<swiftnote_render::DocSearchHit>,
     pub(crate) smoother: StrokeSmoother,
     pub(crate) wet: Option<ActiveWetStroke>,
     pub(crate) eraser: Option<ActiveEraserSession>,
@@ -203,6 +209,10 @@ impl SnEngine {
             hold_to_shape_enabled: defaults.hold_to_shape_enabled,
             hold_to_shape_ms: defaults.hold_to_shape_ms,
             auto_save_enabled: defaults.auto_save_enabled,
+            nib_prediction_enabled: defaults.nib_prediction_enabled,
+            scribble_erase_enabled: defaults.scribble_erase_enabled,
+            laser_spotlight: defaults.laser_spotlight,
+            pressure_gamma: defaults.pressure_gamma,
             shortcuts: defaults.shortcuts,
             recent_files: defaults.recent_files,
             vault_dir: defaults.vault_dir,
@@ -215,6 +225,7 @@ impl SnEngine {
             cloud_folders_cache: Vec::new(),
             library_cache: Vec::new(),
             outline_cache: Vec::new(),
+            search_hits_cache: Vec::new(),
             smoother: StrokeSmoother::from_preset(defaults.stabilizer),
             wet: None,
             eraser: None,
@@ -257,6 +268,10 @@ impl SnEngine {
             hold_to_shape_enabled: self.hold_to_shape_enabled,
             hold_to_shape_ms: self.hold_to_shape_ms,
             auto_save_enabled: self.auto_save_enabled,
+            nib_prediction_enabled: self.nib_prediction_enabled,
+            scribble_erase_enabled: self.scribble_erase_enabled,
+            laser_spotlight: self.laser_spotlight,
+            pressure_gamma: self.pressure_gamma,
             shortcuts: self.shortcuts.clone(),
             recent_files: self.recent_files.clone(),
             vault_dir: self.vault_dir.clone(),
@@ -283,6 +298,10 @@ impl SnEngine {
         self.hold_to_shape_enabled = s.hold_to_shape_enabled;
         self.hold_to_shape_ms = s.hold_to_shape_ms;
         self.auto_save_enabled = s.auto_save_enabled;
+        self.nib_prediction_enabled = s.nib_prediction_enabled;
+        self.scribble_erase_enabled = s.scribble_erase_enabled;
+        self.laser_spotlight = s.laser_spotlight;
+        self.pressure_gamma = s.pressure_gamma;
         self.shortcuts = s.shortcuts;
         self.recent_files = s.recent_files;
         self.vault_dir = s.vault_dir;
@@ -326,6 +345,7 @@ impl SnEngine {
         self.last_saved_path = None;
         self.last_saved_fp = None;
         self.outline_cache.clear();
+        self.search_hits_cache.clear();
         self.undo = UndoStack::new(250);
         self.wet = None;
         self.eraser = None;

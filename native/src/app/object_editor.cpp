@@ -260,6 +260,10 @@ void SwiftNoteApp::on_text_char(uint32_t codepoint) {
         handle_library_char(codepoint);
         return;
     }
+    if (find_bar_open_) {
+        handle_find_bar_char(codepoint);
+        return;
+    }
     if (ctx_size_editing_) {
         if (codepoint >= '0' && codepoint <= '9' && ctx_size_buf_.size() < 3) {
             ctx_size_buf_.push_back(static_cast<char>(codepoint));

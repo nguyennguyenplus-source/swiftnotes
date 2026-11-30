@@ -7,10 +7,10 @@ use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
 
 use swiftnote_core::{
-    compute_segment_erase_filtered, find_strokes_to_erase_filtered, recognize_shape,
-    recognize_shape_descriptor, snap_straight_line, split_stroke_by_capsule, Command, EraserMode,
-    PagePoint, RecognizedShape, Rect, ShapeEntity, ShapeId, StabilizerPreset, Stroke, StrokeId,
-    StrokePoint,
+    compute_segment_erase_filtered, detect_scribble_gesture, find_strokes_to_erase_filtered,
+    recognize_shape, recognize_shape_descriptor, snap_straight_line, split_stroke_by_capsule,
+    Command, EraserMode, PagePoint, RecognizedShape, Rect, ShapeEntity, ShapeId, StabilizerPreset,
+    Stroke, StrokeId, StrokePoint,
 };
 
 use crate::engine::{ActiveEraserSession, ActiveWetStroke, FfiInkMode, SnEngine};
@@ -56,7 +56,13 @@ pub extern "C" fn sn_ink_begin(
             points.push(raw);
         }
         let mut render_points = Vec::with_capacity(256);
-        render_points.push(make_render_point(None, points[0], None, style));
+        render_points.push(make_render_point(
+            None,
+            points[0],
+            None,
+            style,
+            eng.pressure_gamma,
+        ));
         let serial = eng.next_wet_serial;
         eng.next_wet_serial = eng.next_wet_serial.wrapping_add(1).max(1);
         eng.wet = Some(ActiveWetStroke {
@@ -66,6 +72,7 @@ pub extern "C" fn sn_ink_begin(
             points,
             render_points,
             raw_tail: None,
+            predicted_tail_count: 0,
             wet_serial: serial,
             shape_locked: false,
             shape_is_line: false,
@@ -161,11 +168,18 @@ pub extern "C" fn sn_ink_push_samples(
                     })
                     .collect();
             }
-            fill_render_points(&wet.points, wet.style, &mut wet.render_points);
+            fill_render_points(
+                &wet.points,
+                wet.style,
+                eng.pressure_gamma,
+                &mut wet.render_points,
+            );
+            wet.predicted_tail_count = 0;
             wet.wet_serial = wet.wet_serial.wrapping_add(1).max(1);
             return true;
         }
 
+        let gamma = eng.pressure_gamma;
         let straight = force_straight_line || eng.ink_mode == FfiInkMode::StraightLine;
         let use_raw_tail = !straight && eng.smoother.preset() != StabilizerPreset::Off;
         let prev_committed_len = wet.points.len();
@@ -202,11 +216,19 @@ pub extern "C" fn sn_ink_push_samples(
         if straight {
             if changed && wet.points.len() >= 2 {
                 let line_pts = snap_straight_line(&wet.points);
-                fill_render_points(&line_pts, wet.style, &mut wet.render_points);
+                fill_render_points(&line_pts, wet.style, gamma, &mut wet.render_points);
+                wet.predicted_tail_count = 0;
                 wet.wet_serial = wet.wet_serial.wrapping_add(1).max(1);
             }
             return changed;
         }
+
+        // Remove any previously extrapolated predicted nib tail before touching real points.
+        while wet.predicted_tail_count > 0 && !wet.render_points.is_empty() {
+            wet.render_points.pop();
+            wet.predicted_tail_count -= 1;
+        }
+        wet.predicted_tail_count = 0;
 
         if wet.raw_tail.is_some() && !wet.render_points.is_empty() {
             wet.render_points.pop();
@@ -223,7 +245,8 @@ pub extern "C" fn sn_ink_push_samples(
                     None
                 };
                 let next = wet.points.get(idx + 1).copied();
-                wet.render_points[idx] = make_render_point(prev, wet.points[idx], next, style);
+                wet.render_points[idx] =
+                    make_render_point(prev, wet.points[idx], next, style, gamma);
             }
             for idx in prev_committed_len..wet.points.len() {
                 let prev = if idx > 0 {
@@ -232,8 +255,13 @@ pub extern "C" fn sn_ink_push_samples(
                     None
                 };
                 let next = wet.points.get(idx + 1).copied();
-                wet.render_points
-                    .push(make_render_point(prev, wet.points[idx], next, style));
+                wet.render_points.push(make_render_point(
+                    prev,
+                    wet.points[idx],
+                    next,
+                    style,
+                    gamma,
+                ));
             }
             changed = true;
         }
@@ -247,9 +275,54 @@ pub extern "C" fn sn_ink_push_samples(
                 {
                     let prev = wet.points.last().copied();
                     wet.render_points
-                        .push(make_render_point(prev, raw, None, wet.style));
+                        .push(make_render_point(prev, raw, None, wet.style, gamma));
                     wet.raw_tail = Some(raw);
                     changed = true;
+                }
+            }
+        }
+
+        // Optional damped-velocity Nib Prediction (wet ink render buffer ONLY -> 0.00px wet-to-dry shift)
+        if eng.nib_prediction_enabled && !straight && !wet.shape_locked {
+            let tip_pair = match (wet.raw_tail, wet.points.len()) {
+                (Some(rt), n) if n >= 1 => Some((wet.points[n - 1], rt)),
+                (None, n) if n >= 2 => Some((wet.points[n - 2], wet.points[n - 1])),
+                _ => None,
+            };
+            if let Some((p_prev, p_curr)) = tip_pair {
+                let dt = p_curr.timestamp_ms.saturating_sub(p_prev.timestamp_ms);
+                if (1..=40).contains(&dt) {
+                    let inv_dt = 1.0 / (dt as f64);
+                    let vx = (p_curr.pos.x - p_prev.pos.x) * inv_dt;
+                    let vy = (p_curr.pos.y - p_prev.pos.y) * inv_dt;
+                    let speed = vx.hypot(vy);
+                    if speed > 0.08 {
+                        // ~8 ms damped look-ahead (1 frame @ 120Hz / 2 frames @ 240Hz), clamped <= 18 px
+                        let mut dx = vx * 5.76;
+                        let mut dy = vy * 5.76;
+                        let dist = dx.hypot(dy);
+                        if dist > 18.0 {
+                            let scale = 18.0 / dist;
+                            dx *= scale;
+                            dy *= scale;
+                        }
+                        let pred = StrokePoint::new(
+                            PagePoint::sanitized(p_curr.pos.x + dx, p_curr.pos.y + dy),
+                            p_curr.pressure,
+                            p_curr.tilt_x,
+                            p_curr.tilt_y,
+                            p_curr.timestamp_ms.saturating_add(8),
+                        );
+                        wet.render_points.push(make_render_point(
+                            Some(p_curr),
+                            pred,
+                            None,
+                            wet.style,
+                            gamma,
+                        ));
+                        wet.predicted_tail_count = 1;
+                        changed = true;
+                    }
                 }
             }
         }
@@ -309,7 +382,13 @@ pub extern "C" fn sn_ink_try_hold_shape(engine: *mut SnEngine) -> bool {
         wet.recognized_origin = recognized_desc;
         wet.points = recognized;
         wet.raw_tail = None;
-        fill_render_points(&wet.points, wet.style, &mut wet.render_points);
+        wet.predicted_tail_count = 0;
+        fill_render_points(
+            &wet.points,
+            wet.style,
+            eng.pressure_gamma,
+            &mut wet.render_points,
+        );
         wet.wet_serial = wet.wet_serial.wrapping_add(1).max(1);
         true
     })
@@ -381,6 +460,57 @@ pub extern "C" fn sn_ink_end(engine: *mut SnEngine, force_straight_line: bool) -
                     SnCommitResult::default()
                 }
             };
+        }
+
+        // Optional Scribble-to-Erase gesture: rapid zig-zag over existing ink atomically erases
+        // those strokes (single Undo step) instead of committing a messy scribble stroke.
+        // Never fires on blank paper!
+        if eng.scribble_erase_enabled
+            && !wet.shape_locked
+            && !straight
+            && eng.ink_mode == FfiInkMode::Freehand
+        {
+            if let Some(srect) = detect_scribble_gesture(&wet.points) {
+                let query_rect = srect.expanded(6.0);
+                let hit_strokes: Vec<Stroke> = eng
+                    .doc
+                    .pages()
+                    .get(wet.page_index)
+                    .map(|page| {
+                        page.strokes_in_rect_ordered(query_rect)
+                            .into_iter()
+                            .filter(|st| {
+                                st.points.iter().any(|pt| query_rect.contains_point(pt.pos))
+                            })
+                            .cloned()
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                if !hit_strokes.is_empty() {
+                    let cmd = Command::ReplaceStrokes {
+                        page_id: wet.page_id,
+                        removed: hit_strokes,
+                        added: Vec::new(),
+                    };
+                    return match eng.undo.apply(&mut eng.doc, cmd) {
+                        Ok(Some(reg)) => {
+                            eng.bump_page_gen(wet.page_id);
+                            eng.dirty = true;
+                            SnCommitResult {
+                                committed: true,
+                                page_index: wet.page_index as i32,
+                                stroke_id: 0,
+                                dirty_rect: reg.rect.into(),
+                            }
+                        }
+                        Ok(None) => SnCommitResult::default(),
+                        Err(e) => {
+                            eng.last_error = e.to_string();
+                            SnCommitResult::default()
+                        }
+                    };
+                }
+            }
         }
 
         let final_points = if wet.shape_locked {
@@ -1051,12 +1181,13 @@ pub extern "C" fn sn_page_for_each_stroke_in_rect(
             .filter(|s| s.page_id == page_id)
             .map(|s| &s.stroke_ids);
 
+        let gamma = eng.pressure_gamma;
         let scratch = &mut eng.scratch_points;
         let page = &eng.doc.pages()[page_index];
 
         if full_page {
             for stroke in page.strokes_in_order() {
-                fill_render_points(&stroke.points, stroke.style, scratch);
+                fill_render_points(&stroke.points, stroke.style, gamma, scratch);
                 let view = SnStrokeView {
                     id: stroke.id.0,
                     style: stroke.style.into(),
@@ -1069,7 +1200,7 @@ pub extern "C" fn sn_page_for_each_stroke_in_rect(
             }
         } else {
             for stroke in page.strokes_in_rect_ordered(query) {
-                fill_render_points(&stroke.points, stroke.style, scratch);
+                fill_render_points(&stroke.points, stroke.style, gamma, scratch);
                 let view = SnStrokeView {
                     id: stroke.id.0,
                     style: stroke.style.into(),
@@ -1108,8 +1239,9 @@ pub extern "C" fn sn_page_get_stroke_by_id(
             .selection
             .as_ref()
             .is_some_and(|s| s.page_id == page_id && s.stroke_ids.contains(&stroke.id));
+        let gamma = eng.pressure_gamma;
         let scratch = &mut eng.scratch_points;
-        fill_render_points(&stroke.points, stroke.style, scratch);
+        fill_render_points(&stroke.points, stroke.style, gamma, scratch);
         let view = SnStrokeView {
             id: stroke.id.0,
             style: stroke.style.into(),

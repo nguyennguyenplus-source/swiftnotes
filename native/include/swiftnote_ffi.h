@@ -11,7 +11,7 @@ extern "C" {
 typedef struct SnEngine SnEngine;
 
 /* Monotonic ABI contract version checked against `sn_abi_version()` */
-#define SN_ABI_VERSION 3u
+#define SN_ABI_VERSION 4u
 
 /* Brush kind constants */
 #define SN_BRUSH_PEN                0u
@@ -344,6 +344,19 @@ typedef struct SnOutlineItem {
     uint8_t depth;
 } SnOutlineItem;
 
+typedef struct SnInkPrefs {
+    bool  nib_prediction_enabled;
+    bool  scribble_erase_enabled;
+    bool  laser_spotlight;
+    float pressure_gamma;
+} SnInkPrefs;
+
+typedef struct SnSearchHit {
+    size_t   page_index;
+    uint64_t entity_id;
+    bool     is_pdf;
+} SnSearchHit;
+
 typedef struct SnAbiLayout {
     uint32_t abi_version;
     uint32_t struct_count;
@@ -368,6 +381,8 @@ typedef struct SnAbiLayout {
     size_t   sz_vault_settings;
     size_t   sz_library_entry;
     size_t   sz_outline_item;
+    size_t   sz_ink_prefs;
+    size_t   sz_search_hit;
 } SnAbiLayout;
 
 typedef void (*SnStrokeCallback)(const SnStrokeView* stroke, void* user_data);
@@ -585,6 +600,10 @@ bool   sn_doc_load_swnote_recovery(SnEngine* engine, const char* path_utf8, cons
 void   sn_doc_lock_and_close(SnEngine* engine);
 size_t sn_doc_refresh_outline(SnEngine* engine);
 bool   sn_doc_get_outline_item(const SnEngine* engine, size_t index, SnOutlineItem* out_item, char* out_title, size_t title_cap);
+void   sn_ink_prefs_get(const SnEngine* engine, SnInkPrefs* out_prefs);
+void   sn_ink_prefs_set(SnEngine* engine, SnInkPrefs prefs);
+size_t sn_doc_search(SnEngine* engine, const char* query_utf8);
+bool   sn_doc_search_get_hit(const SnEngine* engine, size_t index, SnSearchHit* out_hit, char* out_snippet, size_t snippet_cap);
 bool   sn_doc_embed_pdf_file(SnEngine* engine, const char* pdf_path_utf8, char* out_sha256, size_t sha_cap);
 bool   sn_doc_embed_pdf_bytes(SnEngine* engine, const char* filename_utf8, const uint8_t* pdf_bytes, size_t pdf_len, char* out_sha256, size_t sha_cap);
 bool   sn_doc_append_lazy_pdf_page(SnEngine* engine, size_t page_index, const char* pdf_sha256, uint32_t pdf_page_index, double pdf_w_pt, double pdf_h_pt);

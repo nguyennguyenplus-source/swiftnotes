@@ -10,7 +10,7 @@ A fast, lightweight, completely free handwriting and note-taking app for student
 
 [![CI](https://github.com/nguyennguyenplus-source/swiftnotes/actions/workflows/ci.yml/badge.svg)](https://github.com/nguyennguyenplus-source/swiftnotes/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/nguyennguyenplus-source/swiftnotes?include_prereleases&label=version)](https://github.com/nguyennguyenplus-source/swiftnotes/releases)
-[![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11%20%7C%20Linux%20(WIP)-0078D4)](#download)
+[![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11%20%7C%20Linux%20x64-0078D4)](#download)
 [![License](https://img.shields.io/badge/license-PolyForm%20Noncommercial%201.0.0-blue)](LICENSE)
 
 [Download](#download) · [Features](#features) · [Shortcuts](#keyboard-shortcuts) · [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [FAQ](#faq)
@@ -84,14 +84,14 @@ Click the **Swift note** logo to open your Notebook Library with instant **Vietn
 
 ## Download
 
-> Swift note is in active development (`v0.8.5`). Portable Windows builds and checksums are published on the [Releases](https://github.com/nguyennguyenplus-source/swiftnotes/releases) page.
+> Swift note is in active development (`v0.9.0`). Portable Windows & Linux x64 builds and checksums are published on the [Releases](https://github.com/nguyennguyenplus-source/swiftnotes/releases) page.
 
 | Platform | Status |
 |---|---|
-| Windows 10 / 11 (64-bit) | Available now (Direct2D 1.3 + DirectWrite) |
-| Linux (64-bit) | In development (C++20 Skia/Vulkan backend planned; legacy GTK4 prototype in workspace) |
+| Windows 10 / 11 (64-bit) | Available now (Direct2D 1.3 + DirectWrite + `WM_POINTER` 240Hz+) |
+| Linux (64-bit, Wayland & X11) | Available now (Native C++20 GTK4 + Cairo + Pango + Poppler-GLib; Skia/Vulkan GPU upgrade planned for `v0.9.2`) |
 
-**Recommended:** a Windows device with a pen or touch screen. Mouse and trackpad also work.
+**Recommended:** a Windows or Linux device with a stylus or touch screen. Mouse and trackpad also work.
 
 <details>
 <summary><strong>Build from source (Developers)</strong></summary>
