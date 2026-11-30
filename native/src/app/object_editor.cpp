@@ -252,6 +252,14 @@ void SwiftNoteApp::commit_ctx_size_edit() {
 }
 
 void SwiftNoteApp::on_text_char(uint32_t codepoint) {
+    if (open_flyout_ == FlyoutKind::SecurityModal) {
+        handle_security_modal_char(codepoint);
+        return;
+    }
+    if (open_flyout_ == FlyoutKind::RecentNotes) {
+        handle_library_char(codepoint);
+        return;
+    }
     if (ctx_size_editing_) {
         if (codepoint >= '0' && codepoint <= '9' && ctx_size_buf_.size() < 3) {
             ctx_size_buf_.push_back(static_cast<char>(codepoint));

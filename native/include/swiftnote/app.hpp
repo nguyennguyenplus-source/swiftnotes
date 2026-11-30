@@ -24,6 +24,7 @@ enum class FlyoutKind : uint8_t {
     PaperConfig,
     Settings,
     Pages,
+    SecurityModal,
 };
 
 enum class SettingsTab : uint8_t {
@@ -31,6 +32,14 @@ enum class SettingsTab : uint8_t {
     PensInk = 1,
     Shortcuts = 2,
     Canvas = 3,
+    VaultSecurity = 4,
+};
+
+enum class SecurityModalMode : uint8_t {
+    EncryptNote = 0,
+    UnlockNote = 1,
+    ChangePassphrase = 2,
+    ShowRecoveryKey = 3,
 };
 
 enum class SidebarMode : uint8_t {
@@ -130,7 +139,12 @@ public:
     void on_key_up(uint32_t vk_or_key);
     void on_text_char(uint32_t codepoint);
     void on_double_click(float screen_x, float screen_y);
-    [[nodiscard]] bool is_editing_text() const noexcept { return text_edit_active_ || ctx_size_editing_; }
+    void on_window_minimized();
+    [[nodiscard]] bool is_editing_text() const noexcept {
+        return text_edit_active_ || ctx_size_editing_ ||
+               open_flyout_ == FlyoutKind::RecentNotes ||
+               open_flyout_ == FlyoutKind::SecurityModal;
+    }
 
     // Frame tick & render (strict 2-phase GPU pipeline).
     void render_frame();
@@ -179,11 +193,22 @@ private:
     void sync_hsv_from_active_slot();
     void apply_hsv_to_active_slot();
 
-    // macOS Inset-Grouped 4-Tab Settings Modal (settings_modal.cpp)
+    // macOS Inset-Grouped 5-Tab Settings Modal & E2EE Security Modal (settings_modal.cpp)
     void render_settings_modal(IGpuRenderer& r);
     bool handle_settings_modal_click(float sx, float sy);
     bool handle_settings_modal_drag(float sx, float sy);
     bool handle_settings_rebind_key(uint32_t vk);
+    void open_security_modal(SecurityModalMode mode, std::string target_path = {});
+    void render_security_modal(IGpuRenderer& r);
+    bool handle_security_modal_click(float sx, float sy);
+    bool handle_security_modal_key(uint32_t vk, bool ctrl);
+    void handle_security_modal_char(uint32_t codepoint);
+    void submit_security_modal();
+
+    // Notebook Library helpers (Vietnamese accent-insensitive search & pin)
+    void refresh_library_cache();
+    bool handle_library_key(uint32_t vk, bool ctrl);
+    void handle_library_char(uint32_t codepoint);
 
     // Adaptive GPU Page Preview Sidebar (sidebar.cpp)
     void prepare_sidebar_thumbnails();
@@ -271,8 +296,8 @@ private:
     int   pressed_action_ = 0;         // currently depressed toolbar action
     float press_scale_ = 1.0f;         // 1.0 -> 0.92 tactile press depression
     float settings_tab_anim_ = 0.0f;   // smooth sliding sidebar selection pill
-    // Animated iOS switch positions [0]=blackboard, [1]=focus, [2]=hold_shape, [3]=back_to_pen, [4]=palm_rej, [5]=paper_all, [6]=auto_save, [7]=eraser_pencil_only
-    std::array<float, 8> switch_anim_{0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 1.0f, 1.0f, 0.0f};
+    // Animated iOS switch positions [0]=blackboard, [1]=focus, [2]=hold_shape, [3]=back_to_pen, [4]=palm_rej, [5]=paper_all, [6]=auto_save, [7]=eraser_pencil_only, [8]=cloud_conflict_safe, [9]=e2ee_auto_lock
+    std::array<float, 10> switch_anim_{0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 1.0f, 1.0f, 0.0f, 1.0f, 0.0f};
     // Smooth sliding segmented-control pills [0]=theme, [1]=sidebar, [2]=lang, [3]=stabilizer, [4]=brush_kind, [5]=pattern
     std::array<float, 6> seg_anim_{0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
 
@@ -450,6 +475,37 @@ private:
     RectF                       dwell_slider_rect_{};
     RectF                       scrollbar_track_rect_{};
     RectF                       scrollbar_thumb_rect_{};
+
+    // Notebook Library & E2EE Security Modal state
+    struct LibraryItemView {
+        std::string path;
+        std::string title;
+        uint32_t    kind = SN_LIB_DOC_SWNOTE;
+        uint32_t    page_count = 0;
+        bool        encrypted = false;
+        bool        has_pdf = false;
+        bool        pinned = false;
+    };
+    struct CloudFolderItem {
+        uint32_t    provider = SN_CLOUD_LOCAL;
+        std::string label;
+        std::string path;
+    };
+    std::string                  library_query_;
+    uint32_t                     library_filter_ = SN_LIB_FILTER_ALL;
+    int32_t                      library_scroll_idx_ = 0;
+    std::vector<LibraryItemView> library_items_;
+    std::vector<CloudFolderItem> cloud_folders_;
+
+    SecurityModalMode security_mode_ = SecurityModalMode::EncryptNote;
+    std::string       security_target_path_;
+    std::string       security_input_a_;
+    std::string       security_input_b_;
+    int               security_active_field_ = 0;
+    bool              security_show_secret_ = false;
+    bool              security_use_recovery_ = false;
+    std::string       security_recovery_key_;
+    std::string       security_error_;
 
     // Pre-allocated scratch buffer for zero-alloc batched FFI input
     std::vector<SnInputSample> input_scratch_;

@@ -1,12 +1,12 @@
 <div align="center">
 
-<img src="docs/images/logo.svg" alt="Swift Note S" width="120">
+<img src="docs/images/logo.svg" alt="Swift note" width="120">
 
-# Swift Note S
+# Swift note
 
 **Write naturally. Ink that keeps up with your pen.**
 
-A fast, lightweight handwriting and note-taking app for students, teachers and anyone who thinks with a stylus.
+A fast, lightweight, completely free handwriting and note-taking app for students, researchers, teachers and anyone who thinks with a stylus.
 
 [![CI](https://github.com/nguyennguyenplus-source/swiftnotes/actions/workflows/ci.yml/badge.svg)](https://github.com/nguyennguyenplus-source/swiftnotes/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/nguyennguyenplus-source/swiftnotes?include_prereleases&label=version)](https://github.com/nguyennguyenplus-source/swiftnotes/releases)
@@ -21,13 +21,13 @@ A fast, lightweight handwriting and note-taking app for students, teachers and a
 
 ---
 
-## Why Swift Note S?
+## Why Swift note?
 
 - **Ink that feels like paper.** Strokes follow your pen with almost no delay, stay razor-sharp at any zoom level, and look the same while you write and after you lift the pen.
 - **Light on your computer.** It starts quickly, uses little memory, and uses `0%` CPU while you are not writing, so it will not drain your laptop battery.
 - **Made for study and STEM.** Perfect shapes, 3D solids, graph paper, Cornell notes and lossless PDF annotation are built in.
-- **Your notes are yours.** Everything is saved in one open `.swnote` file, with automatic background saving and no cloud account required.
-- **Vietnamese first-class.** Type with UniKey, EVKey or the Windows Vietnamese keyboard (Telex/VNI) directly in text boxes, with full Vietnamese UI localization.
+- **Private & Researcher-Ready (E2EE + Cloud Vault).** Everything is saved in open `.swnote` files with optional **Zero-Knowledge End-to-End Encryption (`Argon2id + AES-256-GCM`)**, recovery keys, and user-configurable **OneDrive / Google Drive / Local** vault folders with conflict-safe saving.
+- **Vietnamese first-class.** Type with UniKey, EVKey or the Windows Vietnamese keyboard (Telex/VNI) directly in text boxes, search your Notebook Library without typing accents (`"giai tich"` → `"Giải tích 1.swnote"`), and switch seamlessly between English and Vietnamese UI.
 
 ## Features
 
@@ -78,9 +78,13 @@ Open multi-page PDFs (even 1,000+ page textbooks with lazy GPU paging) and write
 
 A page sidebar shows thumbnails of every page. Drag to scroll with smooth momentum, jump to a page, and add pages as you go.
 
+### Notebook Library, Cloud Vault & End-to-End Encryption (E2EE)
+
+Click the **Swift note** logo to open your Notebook Library with instant **Vietnamese accent-insensitive search**, filter pills (`All`, `Pinned`, `Encrypted`, `PDF`), and pin-to-top favorites. Configure your Vault folder in **Settings → Vault & Security** (pick **OneDrive**, **Google Drive**, **Local Documents**, or any custom folder), enable **Cloud Conflict-Safe Save**, and optionally protect sensitive research notes with **Zero-Knowledge Per-Shard E2EE (`Argon2id + AES-256-GCM`)** and a 32-character Recovery Key.
+
 ## Download
 
-> Swift Note S is in active development (`v0.7.0`). Portable Windows builds and checksums are published on the [Releases](https://github.com/nguyennguyenplus-source/swiftnotes/releases) page.
+> Swift note is in active development (`v0.8.0`). Portable Windows builds and checksums are published on the [Releases](https://github.com/nguyennguyenplus-source/swiftnotes/releases) page.
 
 | Platform | Status |
 |---|---|
@@ -121,21 +125,21 @@ All single-key tool shortcuts can be customized inside **Settings → Shortcuts*
 
 ## Coming soon
 
-- Close-up writing area (`Z`) with palm guard and auto-advance
 - Vertical spacer (`V`) to insert or collapse space between notes
-- Interactive Ruler & Protractor (`R`) with stroke snapping
-- Cross-platform Linux C++20 GPU backend (Skia / Vulkan)
+- Interactive Ruler & Protractor (`R`) with angle readout and stroke snapping
+- PDF text highlighting, table of contents (outline), Split-View excerpts, and offline LaTeX
+- Cross-platform Linux C++20 GPU backend (Skia / Vulkan), followed by Android Native
 
 ## FAQ
 
 **Is it free?**
-Yes, for personal, educational and other noncommercial use. See [License](#license).
+Yes! Swift note is completely free for personal, educational and other noncommercial use. See [License](#license).
 
 **Do I need an account or internet connection?**
-No. Swift Note S works 100% offline and stores your notes on your own computer.
+No. Swift note works 100% offline and stores your notes locally or in your chosen OneDrive / Google Drive folder — with optional End-to-End Encryption.
 
 **Where are my notes stored?**
-In `.swnote` files you choose. The original PDF is embedded unchanged, so your annotations never alter it.
+In open `.swnote` files inside your chosen Vault folder (Local, OneDrive, Google Drive, or any custom directory). The original PDF is embedded unchanged, so your annotations never alter it.
 
 **Which pens are supported?**
 Any Windows Ink-compatible stylus (Surface Pen, Wacom, Huion, XP-Pen, and active pens on touch laptops).
@@ -148,6 +152,6 @@ Any Windows Ink-compatible stylus (Surface Pen, Wacom, Huion, XP-Pen, and active
 
 ## License
 
-Swift Note S is licensed under the [PolyForm Noncommercial License 1.0.0](LICENSE). It is free for noncommercial use, and commercial use requires separate permission. Bundled fonts and icons keep their own open-source licenses — see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+Swift note is licensed under the [PolyForm Noncommercial License 1.0.0](LICENSE). It is free for noncommercial use, and commercial use requires separate permission. Bundled fonts and icons keep their own open-source licenses — see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 <sub>Built with Rust and C++20 · Direct2D 1.3 / DirectWrite · `.swnote` document format</sub>

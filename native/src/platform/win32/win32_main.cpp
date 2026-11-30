@@ -453,16 +453,16 @@ std::string show_save_dialog(HWND hwnd, const std::string& default_name, SaveFil
     COMDLG_FILTERSPEC filters[2]{};
     const wchar_t* def_ext = L"swnote";
     if (kind == SaveFileKind::Swnote) {
-        filters[0] = {L"Swift Note Document (*.swnote)", L"*.swnote"};
+        filters[0] = {L"Swift note Document (*.swnote)", L"*.swnote"};
         def_ext = L"swnote";
     } else if (kind == SaveFileKind::Pdf) {
         filters[0] = {L"PDF Document (*.pdf)", L"*.pdf"};
         def_ext = L"pdf";
     } else if (kind == SaveFileKind::Xopp) {
-        filters[0] = {L"Xournal++ / Swift Note (*.xopp)", L"*.xopp"};
+        filters[0] = {L"Xournal++ / Swift note (*.xopp)", L"*.xopp"};
         def_ext = L"xopp";
     } else {
-        filters[0] = {L"Swift Note Editable PNG (*.png)", L"*.png"};
+        filters[0] = {L"Swift note Editable PNG (*.png)", L"*.png"};
         def_ext = L"png";
     }
     filters[1] = {L"All Files (*.*)", L"*.*"};
@@ -503,10 +503,10 @@ std::string show_open_dialog(HWND hwnd) {
 
     static constexpr COMDLG_FILTERSPEC kFilters[] = {
         {L"All Supported Notes (*.swnote;*.pdf;*.xopp;*.png)", L"*.swnote;*.pdf;*.xopp;*.png"},
-        {L"Swift Note Documents (*.swnote)", L"*.swnote"},
+        {L"Swift note Documents (*.swnote)", L"*.swnote"},
         {L"PDF Documents (*.pdf)", L"*.pdf"},
         {L"Xournal++ Notes (*.xopp)", L"*.xopp"},
-        {L"Swift Note Editable PNG (*.png)", L"*.png"},
+        {L"Swift note Editable PNG (*.png)", L"*.png"},
         {L"All Files (*.*)", L"*.*"},
     };
     dlg->SetFileTypes(static_cast<UINT>(std::size(kFilters)), kFilters);
@@ -515,6 +515,30 @@ std::string show_open_dialog(HWND hwnd) {
     DWORD opts = 0;
     if (SUCCEEDED(dlg->GetOptions(&opts))) {
         dlg->SetOptions(opts | FOS_FILEMUSTEXIST | FOS_PATHMUSTEXIST | FOS_NOCHANGEDIR);
+    }
+    if (SUCCEEDED(dlg->Show(hwnd))) {
+        ComPtr<IShellItem> item;
+        if (SUCCEEDED(dlg->GetResult(&item))) {
+            PWSTR wpath = nullptr;
+            if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &wpath)) && wpath) {
+                std::string out = wide_to_utf8(wpath);
+                CoTaskMemFree(wpath);
+                return out;
+            }
+        }
+    }
+    return {};
+}
+
+std::string show_pick_folder_dialog(HWND hwnd) {
+    using Microsoft::WRL::ComPtr;
+    ComPtr<IFileOpenDialog> dlg;
+    if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dlg)))) {
+        return {};
+    }
+    DWORD opts = 0;
+    if (SUCCEEDED(dlg->GetOptions(&opts))) {
+        dlg->SetOptions(opts | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_NOCHANGEDIR);
     }
     if (SUCCEEDED(dlg->Show(hwnd))) {
         ComPtr<IShellItem> item;
@@ -540,6 +564,10 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         return TRUE;
     }
     case WM_SIZE: {
+        if (st && st->app && wp == SIZE_MINIMIZED) {
+            st->app->on_window_minimized();
+            return 0;
+        }
         if (st && st->renderer && st->app && wp != SIZE_MINIMIZED) {
             const uint32_t w = LOWORD(lp);
             const uint32_t h = HIWORD(lp);
@@ -886,7 +914,7 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE, PWSTR, int cmd_show) {
         std::snprintf(
             boot_msg,
             sizeof(boot_msg),
-            "Swift Note S starting (abi_rust=%u, abi_header=%u)",
+            "Swift note S starting (abi_rust=%u, abi_header=%u)",
             rust_abi,
             static_cast<unsigned>(SN_ABI_VERSION)
         );
@@ -917,7 +945,7 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE, PWSTR, int cmd_show) {
     HWND hwnd = CreateWindowExW(
         0,
         kWindowClassName,
-        L"grid (1/1) - Swift Note S",
+        L"grid (1/1) - Swift note S",
         WS_OVERLAPPEDWINDOW,
         CW_USEDEFAULT,
         CW_USEDEFAULT,
@@ -958,7 +986,7 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE, PWSTR, int cmd_show) {
 
     state->renderer = std::make_unique<D2D1Renderer>();
     if (!state->renderer->initialize(hwnd, cw, ch, state->dpi)) {
-        MessageBoxW(hwnd, L"Failed to initialize Direct3D 11 / Direct2D 1.3 GPU engine.", L"Swift Note S", MB_ICONERROR);
+        MessageBoxW(hwnd, L"Failed to initialize Direct3D 11 / Direct2D 1.3 GPU engine.", L"Swift note S", MB_ICONERROR);
         DestroyWindow(hwnd);
         CoUninitialize();
         return 1;
@@ -967,6 +995,7 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE, PWSTR, int cmd_show) {
     PlatformHost host{};
     host.show_save_file_dialog = [hwnd](const std::string& def, SaveFileKind k) { return show_save_dialog(hwnd, def, k); };
     host.show_open_file_dialog = [hwnd]() { return show_open_dialog(hwnd); };
+    host.show_pick_folder_dialog = [hwnd]() { return show_pick_folder_dialog(hwnd); };
     host.probe_pdf_file = [](const std::string& path) { return probe_win32_pdf_file(path); };
     host.render_pdf_file = [](const std::string& path) { return render_win32_pdf_file(path, 1640); };
     host.rasterize_pdf_page_rgba = [](
@@ -1064,7 +1093,7 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE, PWSTR, int cmd_show) {
     clear_win32_pdf_cache();
     state.reset();
     shutdown_win32_pdf_worker();
-    log_win32_diag(DiagLevel::Info, "BOOT", "Swift Note S shutting down cleanly");
+    log_win32_diag(DiagLevel::Info, "BOOT", "Swift note S shutting down cleanly");
     shutdown_win32_diagnostics();
     CoUninitialize();
     return 0;

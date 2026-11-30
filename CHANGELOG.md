@@ -1,16 +1,38 @@
 # Changelog
 
-All notable changes to **Swift Note S (`swiftnotes`)** are documented in this file.
+All notable changes to **Swift note (`swiftnotes`)** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
-### Planned (v0.8.0+)
-- Close-Up Writing Area (`Z`) with Palm Guard and smooth auto-advance.
+### Planned (v0.8.5+)
 - Vertical Spacer (`V`) for inserting/collapsing whitespace across strokes, shapes, textboxes, and images.
-- Linux C++20 `IGpuRenderer` backend (Skia/Vulkan + Wayland/XInput2).
+- Interactive Ruler & Protractor (`R`) with angle readout and stroke snapping.
+- PDF Text Selection / Outline Bookmarks, Split-View Backlinks, and Offline LaTeX (`LaTeXEntity`).
+- Direct Cloud Delta Sync API (Google Drive / OneDrive / WebDAV) & Linux C++20 `IGpuRenderer` backend (Skia/Vulkan).
+
+## [0.8.0] - 2026-11-30
+
+### Added
+- **Per-Shard Zero-Knowledge End-to-End Encryption (E2EE) for `.swnote` (`swiftnote-core/src/crypto.rs`, `swnote.rs`):**
+  - Optional per-notebook encryption using pure-Rust **Argon2id** (memory-hard KDF) + **AES-256-GCM** (hardware AES-NI AEAD) with domain-bound AAD (`swnote:e2ee:v1:<doc_id>:<entry_name>`) preventing cross-document or cross-page substitution.
+  - Generates a 160-bit **32-character Crockford Base32 Recovery Key** (`XXXX-XXXX-...`) wrapping the same 256-bit DEK — enabling instant O(1) passphrase rotation without re-encrypting pages or PDFs, and full recovery if a passphrase is forgotten.
+  - **Zero-Reencryption PDF/Image Ciphertext Cache:** Immutable encrypted PDF and image blobs are cached in `VaultKeySession`, so background Auto-Save encrypts ONLY the tiny `manifest.json` + `.snpage` shards (`< 0.1 ms`, `0.00 ms` impact on 240Hz stylus inking).
+  - **Memory Hygiene (`zeroize`):** Encryption keys are wrapped in `Zeroizing<[u8; 32]>` and wiped immediately on lock/close or window minimize (when enabled in Settings).
+- **Cloud-Ready Vault (OneDrive / Google Drive / Custom Folder) & Conflict-Safe Save:**
+  - Automatically detects local **OneDrive**, **Google Drive**, and **Local Documents** vault paths, with full user customization inside **Settings → Vault & Security** (`Browse...` native Win32 folder picker + one-click cloud preset chips).
+  - **Cloud Conflict-Safe Save** (`save_swnote_cloud_safe`, toggleable in Settings): checks file length & mtime fingerprint before overwriting so externally synced edits from another device are preserved in a sibling conflict copy instead of silently lost.
+- **Notebook Library with Accent-Insensitive Vietnamese Search (`swiftnote-core/src/library.rs`, `toolbar.cpp`):**
+  - Upgraded the left-cluster brand menu into a streaming **Notebook Library** indexing `.swnote`, `.pdf`, and `.xopp` without loading strokes or PDFs into RAM.
+  - Instant Vietnamese diacritics-insensitive search (e.g. typing `"giai tich"` finds `"Giải tích 1.swnote"`), 4 filter pills (`All`, `Pinned`, `Encrypted`, `PDF`), pin/unpin stars, format/E2EE badges, and direct GPU **Unlock Passphrase / Recovery Key Modal**.
+- **5th Settings Tab — `Vault & Security` (`Kho lưu & Bảo mật`):**
+  - Every Vault, Cloud Conflict-Safe Save, Auto-Lock on Minimize, and E2EE option is 100% user-configurable in Settings and persisted atomically in `settings.json`.
+
+### Changed
+- **Brand Standardization:** Standardized official application branding to **Swift note** (lowercase `n`) across window titles, Settings, menus, `app.rc`, and documentation.
+- **C-ABI Contract:** Bumped `SN_ABI_VERSION` to `2` (`20` layout-verified `#[repr(C)]` structs) covering `SnVaultSettings` and `SnLibraryEntry`.
 
 ## [0.7.0] - 2026-11-30
 
@@ -254,7 +276,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `rtree_segment_eraser_10k_strokes`: ~32.9 µs
   - `render_512x512_tile_200_strokes`: ~6.07 ms (background worker thread)
 
-[Unreleased]: https://github.com/nguyennguyenplus-source/swiftnotes/compare/v0.7.0...HEAD
+[Unreleased]: https://github.com/nguyennguyenplus-source/swiftnotes/compare/v0.8.0...HEAD
+[0.8.0]: https://github.com/nguyennguyenplus-source/swiftnotes/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/nguyennguyenplus-source/swiftnotes/compare/v0.2.5...v0.7.0
 [0.2.5]: https://github.com/nguyennguyenplus-source/swiftnotes/compare/v0.2.4...v0.2.5
 [0.2.4]: https://github.com/nguyennguyenplus-source/swiftnotes/compare/v0.2.3...v0.2.4

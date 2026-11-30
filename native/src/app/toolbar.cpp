@@ -66,6 +66,12 @@ enum PopHitKind : int {
     kHitPaperApplyAllToggle,
     kHitPageJump,
     kHitPageAdd,
+    kHitLibFilter,
+    kHitLibClearQuery,
+    kHitLibOpenEntry,
+    kHitLibTogglePin,
+    kHitLibOpenVaultSettings,
+    kHitFileSecurityE2ee,
 };
 
 constexpr SnColor kQuickPalette[12] = {
@@ -728,32 +734,171 @@ void SwiftNoteApp::render_flyout(IGpuRenderer& r) {
     };
 
     if (open_flyout_ == FlyoutKind::RecentNotes) {
-        const size_t rc_cnt = sn_settings_recent_file_count(engine_);
-        const float list_h = rc_cnt > 0 ? (static_cast<float>(std::min<size_t>(rc_cnt, 6)) * 31.0f) : 34.0f;
-        begin_card({pill_left_rect_.x, pop_top, 286.0f, 108.0f + list_h});
-        float y = flyout_rect_.y + 12.0f;
-        const float ix = flyout_rect_.x + 10.0f;
-        const float iw = flyout_rect_.w - 20.0f;
+        const size_t total_items = library_items_.size();
+        const int32_t max_vis = 7;
+        const int32_t vis_count = std::min<int32_t>(static_cast<int32_t>(total_items), max_vis);
+        const float list_h = (vis_count > 0) ? (static_cast<float>(vis_count) * 38.0f) : 64.0f;
+        const float card_w = 408.0f;
+        const float card_h = 152.0f + list_h;
+        begin_card({pill_left_rect_.x, pop_top, card_w, card_h});
 
-        // Brand header inside switcher
-        r.draw_text("Swift Note S", {ix + 6.0f, y, iw - 12.0f, 20.0f}, 13.5f, thm.text_primary, true, 0);
-        y += 26.0f;
-        draw_row({ix, y, iw, 30.0f}, tr(vi, "New Note", "Ghi chú mới"), kHitFileNew, 0, false, false, "Ctrl+N"); y += 31.0f;
-        draw_row({ix, y, iw, 30.0f}, tr(vi, "Open .swnote / PDF / XOPP...", "Mở .swnote / PDF / XOPP..."), kHitFileOpen, 0, false, false, "Ctrl+O"); y += 35.0f;
-        r.draw_line(ix + 6.0f, y - 3.0f, ix + iw - 6.0f, y - 3.0f, thm.divider, 1.0f, false);
-        y += 3.0f;
-        if (rc_cnt == 0) {
-            r.draw_text(tr(vi, "No recent notes yet", "Chưa có tài liệu gần đây"), {ix + 8.0f, y, iw - 16.0f, 26.0f}, 11.5f, thm.text_secondary, false, 0);
+        const float ix = flyout_rect_.x + 12.0f;
+        const float iw = flyout_rect_.w - 24.0f;
+        float y = flyout_rect_.y + 12.0f;
+
+        // Top Row: Brand title + New / Open / Vault Settings compact pills
+        r.draw_text("Swift note", {ix + 2.0f, y, 118.0f, 26.0f}, 14.5f, thm.text_primary, true, 0);
+        const RectF btn_vault{ix + iw - 78.0f, y, 78.0f, 26.0f};
+        const RectF btn_open{btn_vault.x - 66.0f, y, 60.0f, 26.0f};
+        const RectF btn_new{btn_open.x - 66.0f, y, 60.0f, 26.0f};
+        popover_hits_.push_back({btn_new, kHitFileNew, 0});
+        popover_hits_.push_back({btn_open, kHitFileOpen, 0});
+        popover_hits_.push_back({btn_vault, kHitLibOpenVaultSettings, 0});
+
+        r.fill_rounded_rect(btn_new, 7.0f, btn_new.contains(hover_sx_, hover_sy_) ? thm.accent_hover : thm.accent);
+        r.draw_text(tr(vi, "+ New", "+ Mới"), btn_new, 11.2f, {1, 1, 1, 1}, true, 1);
+
+        r.fill_rounded_rect(btn_open, 7.0f, btn_open.contains(hover_sx_, hover_sy_) ? thm.hover_bg : thm.grouped_bg);
+        r.stroke_rounded_rect(btn_open, 7.0f, thm.divider, 1.0f);
+        r.draw_text(tr(vi, "Open", "Mở"), btn_open, 11.2f, thm.text_primary, true, 1);
+
+        r.fill_rounded_rect(btn_vault, 7.0f, btn_vault.contains(hover_sx_, hover_sy_) ? thm.hover_bg : thm.grouped_bg);
+        r.stroke_rounded_rect(btn_vault, 7.0f, thm.divider, 1.0f);
+        r.draw_text(tr(vi, "Vault...", "Kho sổ..."), btn_vault, 11.2f, thm.accent, true, 1);
+        y += 34.0f;
+
+        // Live Vietnamese Accent-Insensitive Search Bar
+        const RectF search_box{ix, y, iw, 32.0f};
+        r.fill_rounded_rect(search_box, 8.0f, thm.grouped_bg);
+        r.stroke_rounded_rect(search_box, 8.0f, thm.accent, 1.25f);
+        if (library_query_.empty()) {
+            r.draw_text(
+                tr(vi, "Search notes (accent-insensitive, e.g. \"giai tich\")...", "Tìm sổ không dấu (vd: \"giai tich\")..."),
+                {search_box.x + 10.0f, search_box.y, search_box.w - 34.0f, search_box.h},
+                11.4f, thm.text_disabled, false, 0
+            );
         } else {
-            for (size_t i = 0; i < rc_cnt && i < 6; ++i) {
-                char pbuf[512]{};
-                sn_settings_get_recent_file(engine_, i, pbuf, sizeof(pbuf));
-                draw_row({ix, y, iw, 30.0f}, basename_of(pbuf), kHitRecentOpen, static_cast<int>(i), current_file_path_ == pbuf);
-                y += 31.0f;
+            r.draw_text(
+                library_query_,
+                {search_box.x + 10.0f, search_box.y, search_box.w - 34.0f, search_box.h},
+                12.0f, thm.text_primary, false, 0
+            );
+            const RectF clr_btn{search_box.right() - 26.0f, search_box.y + 4.0f, 22.0f, 24.0f};
+            popover_hits_.push_back({clr_btn, kHitLibClearQuery, 0});
+            r.draw_icon(ToolbarIcon::Close, {clr_btn.x + 5.0f, clr_btn.y + 6.0f, 12.0f, 12.0f}, thm.text_secondary, false);
+        }
+        y += 40.0f;
+
+        // 4 Filter Pills (All / Pinned / Encrypted / PDF)
+        const char* flabels[4] = {
+            tr(vi, "All", "Tất cả"),
+            tr(vi, "Pinned", "Đã ghim"),
+            tr(vi, "Encrypted", "Mã hóa"),
+            "PDF",
+        };
+        const float fg_gap = 6.0f;
+        const float fw = (iw - fg_gap * 3.0f) * 0.25f;
+        for (uint32_t fi = 0; fi < 4; ++fi) {
+            const RectF frc{ix + static_cast<float>(fi) * (fw + fg_gap), y, fw, 26.0f};
+            popover_hits_.push_back({frc, kHitLibFilter, static_cast<int>(fi)});
+            const bool active = (library_filter_ == fi);
+            if (active) {
+                r.fill_rounded_rect(frc, 7.0f, thm.accent);
+                r.draw_text(flabels[fi], frc, 11.2f, {1, 1, 1, 1}, true, 1);
+            } else {
+                r.fill_rounded_rect(frc, 7.0f, frc.contains(hover_sx_, hover_sy_) ? thm.hover_bg : thm.grouped_bg);
+                r.draw_text(flabels[fi], frc, 11.2f, thm.text_secondary, false, 1);
+            }
+        }
+        y += 34.0f;
+
+        // Current Vault directory caption
+        char vbuf[512]{};
+        sn_vault_get_dir(engine_, vbuf, sizeof(vbuf));
+        std::string vshort = vbuf;
+        if (vshort.size() > 48) {
+            vshort = "..." + vshort.substr(vshort.size() - 45);
+        }
+        r.draw_text(vshort, {ix + 2.0f, y, iw - 4.0f, 16.0f}, 10.2f, thm.text_secondary, false, 0);
+        y += 20.0f;
+        r.draw_line(ix, y - 3.0f, ix + iw, y - 3.0f, thm.divider, 1.0f, false);
+
+        if (total_items == 0) {
+            r.draw_text(
+                library_query_.empty()
+                    ? tr(vi, "No notebooks in Vault yet. Save a note here or select OneDrive / Google Drive in Settings.", "Chưa có sổ nào trong Kho. Hãy lưu sổ vào đây hoặc chọn OneDrive / Google Drive trong Cài đặt.")
+                    : tr(vi, "No matching notebooks found.", "Không tìm thấy sổ nào khớp từ khóa."),
+                {ix + 4.0f, y + 6.0f, iw - 8.0f, 48.0f}, 11.4f, thm.text_secondary, false, 0
+            );
+        } else {
+            const int32_t max_scroll = std::max<int32_t>(0, static_cast<int32_t>(total_items) - max_vis);
+            if (library_scroll_idx_ > max_scroll) library_scroll_idx_ = max_scroll;
+            if (library_scroll_idx_ < 0) library_scroll_idx_ = 0;
+
+            for (int32_t row = 0; row < vis_count; ++row) {
+                const size_t idx = static_cast<size_t>(library_scroll_idx_ + row);
+                const auto& item = library_items_[idx];
+                const RectF row_rc{ix, y + 2.0f, iw - 30.0f, 34.0f};
+                const RectF pin_rc{row_rc.right() + 4.0f, y + 5.0f, 26.0f, 28.0f};
+                popover_hits_.push_back({row_rc, kHitLibOpenEntry, static_cast<int>(idx)});
+                popover_hits_.push_back({pin_rc, kHitLibTogglePin, static_cast<int>(idx)});
+
+                const bool is_cur = (current_file_path_ == item.path);
+                if (is_cur) {
+                    r.fill_rounded_rect(row_rc, 7.0f, thm.active_tint);
+                } else if (row_rc.contains(hover_sx_, hover_sy_)) {
+                    r.fill_rounded_rect(row_rc, 7.0f, thm.hover_bg);
+                }
+
+                // Title
+                const float badge_space = 96.0f;
+                r.draw_text(
+                    item.title,
+                    {row_rc.x + 8.0f, row_rc.y + 1.0f, row_rc.w - badge_space - 12.0f, 18.0f},
+                    12.2f, is_cur ? thm.accent : thm.text_primary, is_cur || item.pinned, 0
+                );
+
+                // Subtle metadata subtitle
+                char sub[64]{};
+                if (item.page_count > 0) {
+                    std::snprintf(sub, sizeof(sub), vi ? "%u trang" : "%u pages", item.page_count);
+                } else {
+                    std::snprintf(sub, sizeof(sub), "%s", item.kind == SN_LIB_DOC_PDF ? "PDF" : "XOPP");
+                }
+                r.draw_text(
+                    sub,
+                    {row_rc.x + 8.0f, row_rc.y + 18.0f, row_rc.w - badge_space - 12.0f, 14.0f},
+                    10.0f, thm.text_secondary, false, 0
+                );
+
+                // Format / E2EE badge pill on right of row
+                const RectF badge_rc{row_rc.right() - 62.0f, row_rc.y + 7.0f, 56.0f, 20.0f};
+                if (item.encrypted) {
+                    r.fill_rounded_rect(badge_rc, 5.0f, {0.12f, 0.56f, 0.34f, dark_ui ? 0.32f : 0.16f});
+                    r.draw_text("E2EE", badge_rc, 10.0f, {0.15f, 0.72f, 0.44f, 1.0f}, true, 1);
+                } else if (item.kind == SN_LIB_DOC_PDF || item.has_pdf) {
+                    r.fill_rounded_rect(badge_rc, 5.0f, {0.86f, 0.24f, 0.24f, dark_ui ? 0.28f : 0.14f});
+                    r.draw_text("PDF", badge_rc, 10.0f, {0.90f, 0.30f, 0.30f, 1.0f}, true, 1);
+                } else if (item.kind == SN_LIB_DOC_XOPP) {
+                    r.fill_rounded_rect(badge_rc, 5.0f, thm.grouped_bg);
+                    r.draw_text("XOPP", badge_rc, 10.0f, thm.text_secondary, true, 1);
+                } else {
+                    r.fill_rounded_rect(badge_rc, 5.0f, thm.grouped_bg);
+                    r.draw_text(".swnote", badge_rc, 9.6f, thm.text_secondary, false, 1);
+                }
+
+                // Pin button (star)
+                if (pin_rc.contains(hover_sx_, hover_sy_)) {
+                    r.fill_rounded_rect(pin_rc, 6.0f, thm.hover_bg);
+                }
+                const ColorF star_col = item.pinned ? ColorF{0.96f, 0.68f, 0.12f, 1.0f} : thm.text_disabled;
+                r.draw_text(item.pinned ? "\xE2\x98\x85" : "\xE2\x98\x86", pin_rc, 14.0f, star_col, false, 1);
+
+                y += 38.0f;
             }
         }
     } else if (open_flyout_ == FlyoutKind::MainMenu) {
-        const float card_h = bb ? 380.0f : 318.0f;
+        const float card_h = bb ? 412.0f : 350.0f;
         begin_card({pill_left_rect_.x + 34.0f, pop_top, 306.0f, card_h});
         float y = flyout_rect_.y + 8.0f;
         const float ix = flyout_rect_.x + 8.0f;
@@ -763,7 +908,16 @@ void SwiftNoteApp::render_flyout(IGpuRenderer& r) {
         y += 4.0f;
         r.draw_line(ix + 6.0f, y - 2.0f, ix + iw - 6.0f, y - 2.0f, thm.divider, 1.0f, false);
         y += 4.0f;
-        draw_row({ix, y, iw, 30.0f}, tr(vi, "Save Swift Note (.swnote)", "Lưu Swift Note (.swnote)"), kHitFileSaveSwnote, 0, false, false, "Ctrl+S"); y += 31.0f;
+        draw_row({ix, y, iw, 30.0f}, tr(vi, "Save Swift note (.swnote)", "Lưu Swift note (.swnote)"), kHitFileSaveSwnote, 0, false, false, "Ctrl+S"); y += 31.0f;
+        const bool is_enc_doc = sn_doc_is_encrypted(engine_);
+        draw_row(
+            {ix, y, iw, 30.0f},
+            is_enc_doc
+                ? tr(vi, "Encryption Active (E2EE Settings)...", "Đang mã hóa E2EE (Cài đặt)...")
+                : tr(vi, "Encrypt This Note (E2EE)...", "Mã hóa sổ này (E2EE)..."),
+            kHitFileSecurityE2ee, 0, is_enc_doc, false
+        );
+        y += 31.0f;
         if (bb) {
             draw_row({ix, y, iw, 30.0f}, tr(vi, "Export Clean White PDF...", "Xuất PDF nền trắng..."), kHitFileExportPdfClean, 0, false); y += 31.0f;
             draw_row({ix, y, iw, 30.0f}, tr(vi, "Export Blackboard PDF...", "Xuất PDF bảng đen..."), kHitFileExportPdfBlackboard, 0, false, false, "Ctrl+Shift+E"); y += 31.0f;
@@ -1235,6 +1389,46 @@ bool SwiftNoteApp::handle_flyout_click(float sx, float sy) {
             }
             return true;
         }
+        case kHitLibFilter:
+            library_filter_ = static_cast<uint32_t>(std::clamp(h.arg, 0, 3));
+            library_scroll_idx_ = 0;
+            refresh_library_cache();
+            return true;
+        case kHitLibClearQuery:
+            library_query_.clear();
+            library_scroll_idx_ = 0;
+            refresh_library_cache();
+            return true;
+        case kHitLibOpenEntry: {
+            const size_t idx = static_cast<size_t>(h.arg);
+            if (idx < library_items_.size()) {
+                const std::string p = library_items_[idx].path;
+                open_flyout_ = FlyoutKind::None;
+                action_open_file_path(p);
+            }
+            return true;
+        }
+        case kHitLibTogglePin: {
+            const size_t idx = static_cast<size_t>(h.arg);
+            if (idx < library_items_.size()) {
+                sn_library_toggle_pin(engine_, library_items_[idx].path.c_str());
+                save_settings();
+                refresh_library_cache();
+            }
+            return true;
+        }
+        case kHitLibOpenVaultSettings:
+            settings_tab_ = SettingsTab::VaultSecurity;
+            open_flyout(FlyoutKind::Settings);
+            return true;
+        case kHitFileSecurityE2ee:
+            if (sn_doc_is_encrypted(engine_)) {
+                settings_tab_ = SettingsTab::VaultSecurity;
+                open_flyout(FlyoutKind::Settings);
+            } else {
+                open_security_modal(SecurityModalMode::EncryptNote);
+            }
+            return true;
         case kHitBrushKind: {
             SnBrushStyle st{};
             sn_tool_get_pen_slot(engine_, ts.active_pen_slot, &st);

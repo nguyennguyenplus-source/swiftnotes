@@ -149,6 +149,8 @@ SwiftNoteApp::SwiftNoteApp(PlatformHost host)
     autosave_queued_rev_ = ts.doc_rev;
     autosave_completed_rev_ = ts.doc_rev;
 
+    SnVaultSettings vs{};
+    sn_vault_get_settings(engine_, &vs);
     switch_anim_[0] = ts.blackboard_mode ? 1.0f : 0.0f;
     switch_anim_[1] = focus_mode_ ? 1.0f : 0.0f;
     switch_anim_[2] = ts.hold_to_shape_enabled ? 1.0f : 0.0f;
@@ -156,6 +158,9 @@ SwiftNoteApp::SwiftNoteApp(PlatformHost host)
     switch_anim_[4] = ts.pen_only_palm_rejection ? 1.0f : 0.0f;
     switch_anim_[5] = paper_apply_all_pages_ ? 1.0f : 0.0f;
     switch_anim_[6] = ts.auto_save_enabled ? 1.0f : 0.0f;
+    switch_anim_[7] = ts.eraser_pencil_only ? 1.0f : 0.0f;
+    switch_anim_[8] = vs.cloud_conflict_safe ? 1.0f : 0.0f;
+    switch_anim_[9] = vs.e2ee_auto_lock_minimize ? 1.0f : 0.0f;
 
     SnBrushStyle active_st{};
     sn_tool_get_pen_slot(engine_, ts.active_pen_slot, &active_st);
@@ -374,8 +379,134 @@ void SwiftNoteApp::open_flyout(FlyoutKind kind) {
     rebinding_shortcut_idx_ = -1;
     if (kind == FlyoutKind::PenConfig) {
         sync_hsv_from_active_slot();
+    } else if (kind == FlyoutKind::RecentNotes) {
+        library_scroll_idx_ = 0;
+        refresh_library_cache();
+    } else if (kind == FlyoutKind::Settings && settings_tab_ == SettingsTab::VaultSecurity) {
+        cloud_folders_.clear();
+        const size_t n = sn_vault_refresh_cloud_folders(engine_);
+        for (size_t i = 0; i < n; ++i) {
+            uint32_t prov = 0;
+            char lbuf[128]{};
+            char pbuf[512]{};
+            if (sn_vault_get_cloud_folder(engine_, i, &prov, lbuf, sizeof(lbuf), pbuf, sizeof(pbuf))) {
+                cloud_folders_.push_back({prov, lbuf, pbuf});
+            }
+        }
     }
     flyout_anim_ = 0.0f; // Trigger crisp Apple spring entrance!
+}
+
+void SwiftNoteApp::refresh_library_cache() {
+    library_items_.clear();
+    if (!engine_) return;
+    const size_t n = sn_library_scan(engine_, library_query_.c_str(), library_filter_);
+    library_items_.reserve(n);
+    for (size_t i = 0; i < n; ++i) {
+        SnLibraryEntry entry{};
+        char pbuf[512]{};
+        char tbuf[256]{};
+        if (sn_library_get_entry(engine_, i, &entry, pbuf, sizeof(pbuf), tbuf, sizeof(tbuf))) {
+            LibraryItemView item;
+            item.path = pbuf;
+            item.title = tbuf;
+            item.kind = entry.kind;
+            item.page_count = entry.page_count;
+            item.encrypted = entry.encrypted;
+            item.has_pdf = entry.has_pdf;
+            item.pinned = entry.pinned;
+            library_items_.push_back(std::move(item));
+        }
+    }
+}
+
+bool SwiftNoteApp::handle_library_key(uint32_t vk, bool ctrl) {
+    constexpr uint32_t kVkBack = 0x08;
+    constexpr uint32_t kVkReturn = 0x0D;
+    constexpr uint32_t kVkEscape = 0x1B;
+
+    if (vk == kVkEscape) {
+        if (!library_query_.empty()) {
+            library_query_.clear();
+            library_scroll_idx_ = 0;
+            refresh_library_cache();
+        } else {
+            open_flyout_ = FlyoutKind::None;
+        }
+        if (host_.request_redraw) host_.request_redraw();
+        return true;
+    }
+    if (vk == kVkReturn && !library_items_.empty()) {
+        const std::string target = library_items_[0].path;
+        open_flyout_ = FlyoutKind::None;
+        action_open_file_path(target);
+        return true;
+    }
+    if (vk == kVkBack) {
+        while (!library_query_.empty()) {
+            const unsigned char b = static_cast<unsigned char>(library_query_.back());
+            library_query_.pop_back();
+            if ((b & 0xC0u) != 0x80u) break;
+        }
+        library_scroll_idx_ = 0;
+        refresh_library_cache();
+        if (host_.request_redraw) host_.request_redraw();
+        return true;
+    }
+    if (ctrl && vk == 'V' && host_.read_clipboard_text) {
+        std::string pasted = host_.read_clipboard_text();
+        while (!pasted.empty() && (pasted.back() == '\r' || pasted.back() == '\n')) pasted.pop_back();
+        if (library_query_.size() + pasted.size() <= 96) {
+            library_query_ += pasted;
+            library_scroll_idx_ = 0;
+            refresh_library_cache();
+            if (host_.request_redraw) host_.request_redraw();
+        }
+        return true;
+    }
+    if (ctrl && (vk == 'N' || vk == 'O')) {
+        return false; // Let global Ctrl+N / Ctrl+O shortcuts work naturally!
+    }
+    return true;
+}
+
+void SwiftNoteApp::handle_library_char(uint32_t codepoint) {
+    if (codepoint < 32u || library_query_.size() >= 96) return;
+    if (codepoint <= 0x7Fu) {
+        library_query_.push_back(static_cast<char>(codepoint));
+    } else if (codepoint <= 0x7FFu) {
+        library_query_.push_back(static_cast<char>(0xC0u | (codepoint >> 6)));
+        library_query_.push_back(static_cast<char>(0x80u | (codepoint & 0x3Fu)));
+    } else if (codepoint <= 0xFFFFu) {
+        library_query_.push_back(static_cast<char>(0xE0u | (codepoint >> 12)));
+        library_query_.push_back(static_cast<char>(0x80u | ((codepoint >> 6) & 0x3Fu)));
+        library_query_.push_back(static_cast<char>(0x80u | (codepoint & 0x3Fu)));
+    } else if (codepoint <= 0x10FFFFu) {
+        library_query_.push_back(static_cast<char>(0xF0u | (codepoint >> 18)));
+        library_query_.push_back(static_cast<char>(0x80u | ((codepoint >> 12) & 0x3Fu)));
+        library_query_.push_back(static_cast<char>(0x80u | ((codepoint >> 6) & 0x3Fu)));
+        library_query_.push_back(static_cast<char>(0x80u | (codepoint & 0x3Fu)));
+    }
+    library_scroll_idx_ = 0;
+    refresh_library_cache();
+    if (host_.request_redraw) host_.request_redraw();
+}
+
+void SwiftNoteApp::on_window_minimized() {
+    if (!engine_) return;
+    SnVaultSettings vs{};
+    sn_vault_get_settings(engine_, &vs);
+    if (!vs.e2ee_auto_lock_minimize || !sn_doc_is_encrypted(engine_)) return;
+
+    if (!current_file_path_.empty() && has_ext_ci(current_file_path_, ".swnote")) {
+        (void)sn_doc_save_swnote(engine_, current_file_path_.c_str());
+    }
+    clear_recovery_draft();
+    sn_doc_lock_and_close(engine_);
+    current_file_path_.clear();
+    sync_autosave_revisions();
+    if (renderer_) renderer_->invalidate_all_caches();
+    sync_window_title();
 }
 
 void SwiftNoteApp::load_settings() {
@@ -528,11 +659,13 @@ void SwiftNoteApp::sync_window_title() {
     SnToolState ts{};
     sn_tool_get_state(engine_, &ts);
 
+    const bool is_enc = sn_doc_is_encrypted(engine_);
     char out[256]{};
     std::snprintf(
         out,
         sizeof(out),
-        "%s (%d/%zu)%s - Swift Note S",
+        "%s%s (%d/%zu)%s - Swift note S",
+        is_enc ? "[E2EE] " : "",
         title_buf[0] ? title_buf : "grid",
         cur,
         total,
@@ -640,7 +773,9 @@ void SwiftNoteApp::tick_animations(uint64_t now_ms) {
     if (engine_) {
         SnToolState ts{};
         sn_tool_get_state(engine_, &ts);
-        const float sw_targets[8] = {
+        SnVaultSettings vs{};
+        sn_vault_get_settings(engine_, &vs);
+        const float sw_targets[10] = {
             ts.blackboard_mode ? 1.0f : 0.0f,
             focus_mode_ ? 1.0f : 0.0f,
             ts.hold_to_shape_enabled ? 1.0f : 0.0f,
@@ -649,9 +784,11 @@ void SwiftNoteApp::tick_animations(uint64_t now_ms) {
             paper_apply_all_pages_ ? 1.0f : 0.0f,
             ts.auto_save_enabled ? 1.0f : 0.0f,
             ts.eraser_pencil_only ? 1.0f : 0.0f,
+            vs.cloud_conflict_safe ? 1.0f : 0.0f,
+            vs.e2ee_auto_lock_minimize ? 1.0f : 0.0f,
         };
         const float sw_alpha = 1.0f - std::exp(-20.0f * dtf);
-        for (size_t i = 0; i < 8; ++i) {
+        for (size_t i = 0; i < 10; ++i) {
             if (std::abs(switch_anim_[i] - sw_targets[i]) > 0.004f) {
                 switch_anim_[i] += (sw_targets[i] - switch_anim_[i]) * sw_alpha;
                 if (std::abs(switch_anim_[i] - sw_targets[i]) <= 0.004f) switch_anim_[i] = sw_targets[i];
@@ -794,7 +931,9 @@ bool SwiftNoteApp::needs_continuous_animation() const noexcept {
     if (engine_) {
         SnToolState ts{};
         sn_tool_get_state(engine_, &ts);
-        const float sw_targets[8] = {
+        SnVaultSettings vs{};
+        sn_vault_get_settings(engine_, &vs);
+        const float sw_targets[10] = {
             ts.blackboard_mode ? 1.0f : 0.0f,
             focus_mode_ ? 1.0f : 0.0f,
             ts.hold_to_shape_enabled ? 1.0f : 0.0f,
@@ -803,8 +942,10 @@ bool SwiftNoteApp::needs_continuous_animation() const noexcept {
             paper_apply_all_pages_ ? 1.0f : 0.0f,
             ts.auto_save_enabled ? 1.0f : 0.0f,
             ts.eraser_pencil_only ? 1.0f : 0.0f,
+            vs.cloud_conflict_safe ? 1.0f : 0.0f,
+            vs.e2ee_auto_lock_minimize ? 1.0f : 0.0f,
         };
-        for (size_t i = 0; i < 8; ++i) {
+        for (size_t i = 0; i < 10; ++i) {
             if (std::abs(switch_anim_[i] - sw_targets[i]) > 0.004f) return true;
         }
         SnBrushStyle active_st{};
@@ -1046,8 +1187,19 @@ void SwiftNoteApp::on_pointer_down(const PointerPacket& pkt) {
         }
     }
 
-    // 2. Open Settings Modal or Popover interaction
+    // 2. Open Settings Modal, Security Modal, or Popover interaction
     if (open_flyout_ != FlyoutKind::None) {
+        if (open_flyout_ == FlyoutKind::SecurityModal) {
+            if (flyout_rect_.contains(pkt.screen_x, pkt.screen_y)) {
+                handle_security_modal_click(pkt.screen_x, pkt.screen_y);
+            } else if (security_mode_ != SecurityModalMode::ShowRecoveryKey) {
+                security_input_a_.clear();
+                security_input_b_.clear();
+                open_flyout_ = FlyoutKind::None;
+            }
+            if (host_.request_redraw) host_.request_redraw();
+            return;
+        }
         if (open_flyout_ == FlyoutKind::Settings) {
             if (flyout_rect_.contains(pkt.screen_x, pkt.screen_y)) {
                 if (handle_settings_modal_click(pkt.screen_x, pkt.screen_y)) {
@@ -1661,6 +1813,15 @@ void SwiftNoteApp::on_pointer_cancel(uint32_t pointer_id) {
 
 void SwiftNoteApp::on_mouse_wheel(float screen_x, float screen_y, float delta_y, bool ctrl, bool shift) {
     if (!engine_) return;
+    if (open_flyout_ == FlyoutKind::RecentNotes && flyout_rect_.contains(screen_x, screen_y)) {
+        const int32_t max_scroll = std::max<int32_t>(0, static_cast<int32_t>(library_items_.size()) - 7);
+        library_scroll_idx_ = std::clamp(library_scroll_idx_ - (delta_y > 0.0f ? 1 : -1), 0, max_scroll);
+        if (host_.request_redraw) host_.request_redraw();
+        return;
+    }
+    if (open_flyout_ == FlyoutKind::SecurityModal) {
+        return;
+    }
     scroll_vel_x_ = 0.0;
     scroll_vel_y_ = 0.0;
     smooth_scroll_active_ = false;
@@ -1714,6 +1875,16 @@ void SwiftNoteApp::on_key_down(uint32_t key, bool ctrl, bool shift, bool alt) {
     if (!engine_) return;
     if (key == kKeyShift) shift_held_ = true;
     if (key == kKeySpace) space_held_ = true;
+
+    if (open_flyout_ == FlyoutKind::SecurityModal) {
+        handle_security_modal_key(key, ctrl);
+        return;
+    }
+    if (open_flyout_ == FlyoutKind::RecentNotes) {
+        if (handle_library_key(key, ctrl)) {
+            return;
+        }
+    }
 
     if (open_flyout_ == FlyoutKind::Settings && rebinding_shortcut_idx_ >= 0) {
         if (handle_settings_rebind_key(key)) {
@@ -1941,13 +2112,27 @@ void SwiftNoteApp::action_save_swnote(bool save_as) {
         path = host_.show_save_file_dialog(def, SaveFileKind::Swnote);
         if (path.empty()) return;
     }
-    if (sn_doc_save_swnote(engine_, path.c_str())) {
-        current_file_path_ = path;
+    char actual_buf[1024]{};
+    bool was_conflict = false;
+    if (sn_doc_save_swnote_ex(engine_, path.c_str(), actual_buf, sizeof(actual_buf), &was_conflict)) {
+        current_file_path_ = actual_buf[0] ? std::string(actual_buf) : path;
         clear_recovery_draft();
         sync_autosave_revisions();
-        sn_settings_add_recent_file(engine_, path.c_str());
+        sn_settings_add_recent_file(engine_, current_file_path_.c_str());
         save_settings();
-        show_toast(tr(vi, "Saved Swift Note (.swnote)", "Đã lưu Swift Note (.swnote)"), 1900);
+        if (was_conflict) {
+            show_toast(
+                tr(vi, "Cloud conflict detected — saved safe copy", "Phát hiện xung đột đám mây — đã lưu bản sao an toàn"),
+                3600
+            );
+        } else {
+            show_toast(
+                sn_doc_is_encrypted(engine_)
+                    ? tr(vi, "Saved encrypted Swift note (.swnote)", "Đã lưu sổ mã hóa Swift note (.swnote)")
+                    : tr(vi, "Saved Swift note (.swnote)", "Đã lưu Swift note (.swnote)"),
+                1900
+            );
+        }
         sync_window_title();
     } else {
         char ebuf[256]{};
@@ -2113,6 +2298,11 @@ void SwiftNoteApp::action_open_file_path(const std::string& path) {
     const bool vi = is_vi();
 
     if (has_ext_ci(path, ".swnote")) {
+        if (sn_swnote_file_is_encrypted(path.c_str())) {
+            open_security_modal(SecurityModalMode::UnlockNote, path);
+            if (host_.request_redraw) host_.request_redraw();
+            return;
+        }
         if (sn_doc_load_swnote(engine_, path.c_str())) {
             current_file_path_ = path;
             clear_recovery_draft();
@@ -2124,7 +2314,7 @@ void SwiftNoteApp::action_open_file_path(const std::string& path) {
             update_sidebar_target();
             clamp_camera();
             sync_window_title();
-            show_toast(tr(vi, "Opened Swift Note (.swnote)", "Đã mở tệp Swift Note (.swnote)"), 2000);
+            show_toast(tr(vi, "Opened Swift note (.swnote)", "Đã mở tệp Swift note (.swnote)"), 2000);
         } else {
             char ebuf[256]{};
             sn_last_error(engine_, ebuf, sizeof(ebuf));
@@ -2585,8 +2775,10 @@ void SwiftNoteApp::render_frame() {
         render_toolbar(*renderer_);
     }
 
-    // Active Popover / macOS Inset-Grouped Settings Modal
-    if (open_flyout_ == FlyoutKind::Settings) {
+    // Active Popover / macOS Inset-Grouped Settings Modal / E2EE Security Modal
+    if (open_flyout_ == FlyoutKind::SecurityModal) {
+        render_security_modal(*renderer_);
+    } else if (open_flyout_ == FlyoutKind::Settings) {
         render_settings_modal(*renderer_);
     } else if (open_flyout_ != FlyoutKind::None) {
         render_flyout(*renderer_);

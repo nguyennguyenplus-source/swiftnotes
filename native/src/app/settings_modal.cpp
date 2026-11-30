@@ -37,6 +37,21 @@ enum SetHitKind : int {
     kSetExportXopp,
     kSetExportWhitePng,
     kSetExportBlackboardPng,
+    kSetVaultPickFolder,
+    kSetVaultCloudPreset,
+    kSetVaultConflictSafe,
+    kSetVaultAutoLock,
+    kSetVaultEncryptDoc,
+    kSetVaultChangePass,
+    kSetVaultLockNow,
+    kSetVaultDisableEnc,
+    kSecClose,
+    kSecFieldA,
+    kSecFieldB,
+    kSecToggleReveal,
+    kSecToggleRecovery,
+    kSecSubmit,
+    kSecCopyRecovery,
 };
 
 struct ShortcutRowDef {
@@ -71,6 +86,62 @@ std::string format_shortcut_key(uint8_t key) {
 
 inline float clamp_f(float v, float lo, float hi) noexcept {
     return v < lo ? lo : (v > hi ? hi : v);
+}
+
+bool ends_with_swnote_ci(const std::string& path) {
+    if (path.size() < 7) return false;
+    const char* ext = ".swnote";
+    const size_t off = path.size() - 7;
+    for (size_t i = 0; i < 7; ++i) {
+        char a = path[off + i];
+        if (a >= 'A' && a <= 'Z') a = static_cast<char>(a - 'A' + 'a');
+        if (a != ext[i]) return false;
+    }
+    return true;
+}
+
+void append_utf8_cp(std::string& dst, uint32_t cp) {
+    if (cp <= 0x7Fu) {
+        dst.push_back(static_cast<char>(cp));
+    } else if (cp <= 0x7FFu) {
+        dst.push_back(static_cast<char>(0xC0u | (cp >> 6)));
+        dst.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+    } else if (cp <= 0xFFFFu) {
+        dst.push_back(static_cast<char>(0xE0u | (cp >> 12)));
+        dst.push_back(static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu)));
+        dst.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+    } else if (cp <= 0x10FFFFu) {
+        dst.push_back(static_cast<char>(0xF0u | (cp >> 18)));
+        dst.push_back(static_cast<char>(0x80u | ((cp >> 12) & 0x3Fu)));
+        dst.push_back(static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu)));
+        dst.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+    }
+}
+
+void pop_utf8_char(std::string& s) {
+    while (!s.empty()) {
+        const unsigned char b = static_cast<unsigned char>(s.back());
+        s.pop_back();
+        if ((b & 0xC0u) != 0x80u) break;
+    }
+}
+
+std::string mask_secret_utf8(const std::string& s) {
+    size_t chars = 0;
+    for (unsigned char b : s) {
+        if ((b & 0xC0u) != 0x80u) ++chars;
+    }
+    std::string out;
+    out.reserve(chars * 3);
+    for (size_t i = 0; i < chars; ++i) {
+        out += "\xE2\x80\xA2"; // U+2022 bullet
+    }
+    return out;
+}
+
+std::string basename_utf8_modal(const std::string& p) {
+    const size_t pos = p.find_last_of("\\/");
+    return (pos == std::string::npos) ? p : p.substr(pos + 1);
 }
 
 } // namespace
@@ -108,23 +179,24 @@ void SwiftNoteApp::render_settings_modal(IGpuRenderer& r) {
     const RectF brand_sq{card.x + 18.0f, card.y + 18.0f, 28.0f, 28.0f};
     r.fill_rounded_rect(brand_sq, 8.0f, thm.logo_bg);
     r.draw_brand_logo({brand_sq.x + 4.5f, brand_sq.y + 4.5f, 19.0f, 19.0f}, thm.logo_fg);
-    r.draw_text("Swift Note S", {brand_sq.right() + 10.0f, card.y + 17.0f, kNavW - 62.0f, 16.0f}, 13.0f, thm.text_primary, true, 0);
-    r.draw_text(tr(vi, "Version 0.7.0", "Phiên bản 0.7.0"), {brand_sq.right() + 10.0f, card.y + 33.0f, kNavW - 62.0f, 14.0f}, 10.6f, thm.text_secondary, false, 0);
+    r.draw_text("Swift note S", {brand_sq.right() + 10.0f, card.y + 17.0f, kNavW - 62.0f, 16.0f}, 13.0f, thm.text_primary, true, 0);
+    r.draw_text(tr(vi, "Version 0.8.0", "Phiên bản 0.8.0"), {brand_sq.right() + 10.0f, card.y + 33.0f, kNavW - 62.0f, 14.0f}, 10.6f, thm.text_secondary, false, 0);
 
-    // Sliding Apple-blue active selection pill behind the 4 nav tabs!
+    // Sliding Apple-blue active selection pill behind the 5 nav tabs!
     const float nav_top = card.y + 68.0f;
     const float nav_stride = 38.0f;
     const RectF active_pill{card.x + 12.0f, nav_top + settings_tab_anim_ * nav_stride, kNavW - 24.0f, 34.0f};
     r.fill_rounded_rect(active_pill, 8.0f, thm.accent);
 
     struct NavDef { const char* en; const char* vn; ToolbarIcon icon; };
-    const NavDef navs[4] = {
-        {"Appearance", "Giao diện",    ToolbarIcon::Color},
-        {"Pens & Ink", "Bút & Mực",    ToolbarIcon::PenNib},
-        {"Shortcuts",  "Phím tắt",     ToolbarIcon::Keyboard},
-        {"Canvas",     "Trang & Xuất", ToolbarIcon::Canvas},
+    const NavDef navs[5] = {
+        {"Appearance",      "Giao diện",         ToolbarIcon::Color},
+        {"Pens & Ink",      "Bút & Mực",         ToolbarIcon::PenNib},
+        {"Shortcuts",       "Phím tắt",          ToolbarIcon::Keyboard},
+        {"Canvas",          "Trang & Xuất",      ToolbarIcon::Canvas},
+        {"Vault & Security","Kho lưu & Bảo mật", ToolbarIcon::Save},
     };
-    for (int t = 0; t < 4; ++t) {
+    for (int t = 0; t < 5; ++t) {
         const RectF tr_rc{card.x + 12.0f, nav_top + t * nav_stride, kNavW - 24.0f, 34.0f};
         popover_hits_.push_back({tr_rc, kSetTab, t});
         const bool sel = (static_cast<int>(settings_tab_) == t);
@@ -133,7 +205,7 @@ void SwiftNoteApp::render_settings_modal(IGpuRenderer& r) {
         }
         const ColorF fg = sel ? ColorF{1, 1, 1, 1} : thm.text_primary;
         r.draw_icon(navs[t].icon, {tr_rc.x + 10.0f, tr_rc.y + 8.5f, 17.0f, 17.0f}, sel ? fg : thm.text_secondary, sel);
-        r.draw_text(vi ? navs[t].vn : navs[t].en, {tr_rc.x + 34.0f, tr_rc.y, tr_rc.w - 40.0f, tr_rc.h}, 12.6f, fg, sel, 0);
+        r.draw_text(vi ? navs[t].vn : navs[t].en, {tr_rc.x + 34.0f, tr_rc.y, tr_rc.w - 40.0f, tr_rc.h}, 12.2f, fg, sel, 0);
     }
 
     // Footer build & license tag in left sidebar
@@ -408,12 +480,138 @@ void SwiftNoteApp::render_settings_modal(IGpuRenderer& r) {
             }
         };
 
-        draw_export_btn({rx + 14.0f, y + 12.0f, half_w, 34.0f}, tr(vi, "Save Swift Note (.swnote)", "Lưu Swift Note (.swnote)"), kSetSaveSwnote, true);
+        draw_export_btn({rx + 14.0f, y + 12.0f, half_w, 34.0f}, tr(vi, "Save Swift note (.swnote)", "Lưu Swift note (.swnote)"), kSetSaveSwnote, true);
         draw_export_btn({rx + 14.0f + half_w + 12.0f, y + 12.0f, half_w, 34.0f}, tr(vi, "Export Vector PDF (Print)", "Xuất PDF Vector (In ấn)"), kSetExportPdfWhite, false);
         draw_export_btn({rx + 14.0f, y + 58.0f, half_w, 34.0f}, tr(vi, "Export Blackboard PDF", "Xuất PDF Bảng đen"), kSetExportPdfBlackboard, false);
         draw_export_btn({rx + 14.0f + half_w + 12.0f, y + 58.0f, half_w, 34.0f}, tr(vi, "Save Xournal++ (.xopp)", "Lưu Xournal++ (.xopp)"), kSetExportXopp, false);
         draw_export_btn({rx + 14.0f, y + 104.0f, half_w, 34.0f}, tr(vi, "Export Editable PNG", "Xuất PNG nền trắng"), kSetExportWhitePng, false);
         draw_export_btn({rx + 14.0f + half_w + 12.0f, y + 104.0f, half_w, 34.0f}, tr(vi, "Export Blackboard PNG", "Xuất PNG Bảng đen"), kSetExportBlackboardPng, false);
+    } else if (settings_tab_ == SettingsTab::VaultSecurity) {
+        SnVaultSettings vs{};
+        sn_vault_get_settings(engine_, &vs);
+        char vbuf[512]{};
+        sn_vault_get_dir(engine_, vbuf, sizeof(vbuf));
+        const std::string cur_vault = vbuf;
+
+        // 1. Vault & Cloud Sync Folder (User-configurable: Local / OneDrive / Google Drive / Custom)
+        r.draw_text(tr(vi, "NOTEBOOK VAULT & CLOUD SYNC FOLDER", "THƯ MỤC KHO SỔ & ĐỒNG BỘ ĐÁM MÂY"),
+            {rx + 4.0f, y, rw, 16.0f}, 10.6f, thm.text_secondary, true, 0);
+        y += 20.0f;
+        draw_group_box(y, 128.0f);
+
+        // Current path pill + Browse button
+        const RectF path_box{rx + 14.0f, y + 12.0f, rw - 118.0f, 32.0f};
+        r.fill_rounded_rect(path_box, 7.0f, thm.card_bg);
+        r.stroke_rounded_rect(path_box, 7.0f, thm.divider, 1.0f);
+        std::string shown_path = cur_vault;
+        if (shown_path.size() > 44) {
+            shown_path = "..." + shown_path.substr(shown_path.size() - 41);
+        }
+        r.draw_text(shown_path, {path_box.x + 10.0f, path_box.y, path_box.w - 16.0f, path_box.h}, 11.4f, thm.text_primary, false, 0);
+
+        const RectF browse_btn{path_box.right() + 8.0f, y + 12.0f, 82.0f, 32.0f};
+        popover_hits_.push_back({browse_btn, kSetVaultPickFolder, 0});
+        r.fill_rounded_rect(browse_btn, 7.0f, browse_btn.contains(hover_sx_, hover_sy_) ? thm.hover_bg : thm.card_bg);
+        r.stroke_rounded_rect(browse_btn, 7.0f, thm.divider, 1.0f);
+        r.draw_text(tr(vi, "Browse...", "Chọn..."), browse_btn, 11.8f, thm.text_primary, true, 1);
+
+        // Quick-pick detected cloud folders (Local / OneDrive / Google Drive)
+        r.draw_text(tr(vi, "Quick Select (Detected on this PC):", "Chọn nhanh (Tự nhận diện trên máy):"),
+            {rx + 14.0f, y + 52.0f, rw - 28.0f, 16.0f}, 10.8f, thm.text_secondary, false, 0);
+
+        const size_t n_cloud = std::min<size_t>(cloud_folders_.size(), 3);
+        const float chip_gap = 8.0f;
+        const float chip_w = n_cloud > 0
+            ? (rw - 28.0f - chip_gap * static_cast<float>(n_cloud - 1)) / static_cast<float>(n_cloud)
+            : (rw - 28.0f);
+        for (size_t i = 0; i < n_cloud; ++i) {
+            const RectF chip{rx + 14.0f + static_cast<float>(i) * (chip_w + chip_gap), y + 74.0f, chip_w, 34.0f};
+            const bool active = (cloud_folders_[i].path == cur_vault);
+            popover_hits_.push_back({chip, kSetVaultCloudPreset, static_cast<int>(i)});
+            if (active) {
+                r.fill_rounded_rect(chip, 8.0f, thm.accent);
+                r.draw_text(cloud_folders_[i].label, chip, 11.6f, {1, 1, 1, 1}, true, 1);
+            } else {
+                r.fill_rounded_rect(chip, 8.0f, chip.contains(hover_sx_, hover_sy_) ? thm.hover_bg : thm.card_bg);
+                r.stroke_rounded_rect(chip, 8.0f, thm.divider, 1.0f);
+                r.draw_text(cloud_folders_[i].label, chip, 11.6f, thm.text_primary, true, 1);
+            }
+        }
+        y += 144.0f;
+
+        // 2. User-customizable Sync & Security Switches
+        r.draw_text(tr(vi, "SYNC & PRIVACY OPTIONS", "TÙY CHỌN ĐỒNG BỘ & QUYỀN RIÊNG TƯ"),
+            {rx + 4.0f, y, rw, 16.0f}, 10.6f, thm.text_secondary, true, 0);
+        y += 20.0f;
+        draw_group_box(y, 102.0f);
+
+        // Switch 1: Cloud Conflict-Safe Save
+        draw_toggle_in_group(
+            y + 2.0f,
+            tr(vi, "Cloud Conflict-Safe Save (OneDrive / GDrive)", "Chống xung đột đám mây (OneDrive / GDrive)"),
+            tr(vi, "Creates a safe copy if another device modified the file", "Tự tạo bản sao an toàn nếu máy khác vừa sửa tệp"),
+            switch_anim_[8],
+            kSetVaultConflictSafe
+        );
+        r.draw_line(rx + 14.0f, y + 51.0f, rx + rw - 14.0f, y + 51.0f, thm.divider, 1.0f, false);
+
+        // Switch 2: Auto-lock encrypted notes on minimize
+        draw_toggle_in_group(
+            y + 52.0f,
+            tr(vi, "Auto-Lock Encrypted Notes on Minimize", "Tự khóa sổ mã hóa khi thu nhỏ cửa sổ"),
+            tr(vi, "Saves, wipes keys from RAM, and clears canvas", "Lưu tự động, xóa khóa khỏi RAM và làm trống trang"),
+            switch_anim_[9],
+            kSetVaultAutoLock
+        );
+        y += 118.0f;
+
+        // 3. Current Document End-to-End Encryption (Zero-Knowledge AES-256-GCM)
+        const bool is_enc = sn_doc_is_encrypted(engine_);
+        r.draw_text(tr(vi, "CURRENT NOTE ENCRYPTION (ZERO-KNOWLEDGE E2EE)", "MÃ HÓA ĐẦU CUỐI SỔ HIỆN TẠI (AES-256-GCM)"),
+            {rx + 4.0f, y, rw, 16.0f}, 10.6f, thm.text_secondary, true, 0);
+        y += 20.0f;
+        draw_group_box(y, 108.0f);
+
+        const ColorF badge_bg = is_enc
+            ? ColorF{0.10f, 0.56f, 0.34f, dark_ui ? 0.28f : 0.14f}
+            : (dark_ui ? ColorF{1.0f, 1.0f, 1.0f, 0.08f} : ColorF{0.0f, 0.0f, 0.0f, 0.06f});
+        const ColorF badge_fg = is_enc ? ColorF{0.15f, 0.72f, 0.44f, 1.0f} : thm.text_secondary;
+        const RectF status_pill{rx + 14.0f, y + 12.0f, rw - 28.0f, 30.0f};
+        r.fill_rounded_rect(status_pill, 7.0f, badge_bg);
+        r.draw_text(
+            is_enc
+                ? tr(vi, "Protected · Argon2id + AES-256-GCM Per-Shard E2EE", "Đang bảo vệ · Mã hóa đầu cuối Argon2id + AES-256-GCM")
+                : tr(vi, "Standard .swnote (Unencrypted) · Optional E2EE available", "Tệp .swnote tiêu chuẩn (Chưa mã hóa) · Có thể bật E2EE"),
+            {status_pill.x + 10.0f, status_pill.y, status_pill.w - 20.0f, status_pill.h},
+            11.4f, badge_fg, true, 0
+        );
+
+        if (!is_enc) {
+            const RectF enc_btn{rx + 14.0f, y + 54.0f, rw - 28.0f, 38.0f};
+            popover_hits_.push_back({enc_btn, kSetVaultEncryptDoc, 0});
+            r.fill_rounded_rect(enc_btn, 8.0f, enc_btn.contains(hover_sx_, hover_sy_) ? thm.accent_hover : thm.accent);
+            r.draw_text(tr(vi, "Encrypt This Note with Passphrase (E2EE)...", "Mã hóa sổ này bằng mật khẩu (E2EE)..."),
+                enc_btn, 12.2f, {1, 1, 1, 1}, true, 1);
+        } else {
+            const float bw = (rw - 44.0f) / 3.0f;
+            const RectF b1{rx + 14.0f, y + 54.0f, bw, 38.0f};
+            const RectF b2{b1.right() + 8.0f, y + 54.0f, bw, 38.0f};
+            const RectF b3{b2.right() + 8.0f, y + 54.0f, bw, 38.0f};
+            popover_hits_.push_back({b1, kSetVaultChangePass, 0});
+            popover_hits_.push_back({b2, kSetVaultLockNow, 0});
+            popover_hits_.push_back({b3, kSetVaultDisableEnc, 0});
+
+            r.fill_rounded_rect(b1, 8.0f, b1.contains(hover_sx_, hover_sy_) ? thm.hover_bg : thm.card_bg);
+            r.stroke_rounded_rect(b1, 8.0f, thm.divider, 1.0f);
+            r.draw_text(tr(vi, "Change Pass", "Đổi mật khẩu"), b1, 11.6f, thm.text_primary, true, 1);
+
+            r.fill_rounded_rect(b2, 8.0f, b2.contains(hover_sx_, hover_sy_) ? thm.accent_hover : thm.accent);
+            r.draw_text(tr(vi, "Lock & Close", "Khóa ngay"), b2, 11.6f, {1, 1, 1, 1}, true, 1);
+
+            r.fill_rounded_rect(b3, 8.0f, b3.contains(hover_sx_, hover_sy_) ? thm.hover_bg : thm.card_bg);
+            r.stroke_rounded_rect(b3, 8.0f, thm.danger, 1.0f);
+            r.draw_text(tr(vi, "Disable E2EE", "Gỡ mã hóa"), b3, 11.6f, thm.danger, true, 1);
+        }
     }
 }
 
@@ -434,8 +632,20 @@ bool SwiftNoteApp::handle_settings_modal_click(float sx, float sy) {
             rebinding_shortcut_idx_ = -1;
             return true;
         case kSetTab:
-            settings_tab_ = static_cast<SettingsTab>(std::clamp(h.arg, 0, 3));
+            settings_tab_ = static_cast<SettingsTab>(std::clamp(h.arg, 0, 4));
             rebinding_shortcut_idx_ = -1;
+            if (settings_tab_ == SettingsTab::VaultSecurity) {
+                cloud_folders_.clear();
+                const size_t n = sn_vault_refresh_cloud_folders(engine_);
+                for (size_t i = 0; i < n; ++i) {
+                    uint32_t prov = 0;
+                    char lbuf[128]{};
+                    char pbuf[512]{};
+                    if (sn_vault_get_cloud_folder(engine_, i, &prov, lbuf, sizeof(lbuf), pbuf, sizeof(pbuf))) {
+                        cloud_folders_.push_back({prov, lbuf, pbuf});
+                    }
+                }
+            }
             return true;
         case kSetLayout:
             sn_settings_set_toolbar_layout(engine_, static_cast<uint32_t>(h.arg));
@@ -537,6 +747,78 @@ bool SwiftNoteApp::handle_settings_modal_click(float sx, float sy) {
             open_flyout_ = FlyoutKind::None;
             action_save_png_themed(true, true);
             return true;
+        case kSetVaultPickFolder: {
+            if (host_.show_pick_folder_dialog) {
+                const std::string picked = host_.show_pick_folder_dialog();
+                if (!picked.empty()) {
+                    sn_vault_set_dir(engine_, picked.c_str());
+                    save_settings();
+                    refresh_library_cache();
+                    show_toast(tr(is_vi(), "Vault folder updated", "Đã cập nhật thư mục Kho sổ"), 1800);
+                }
+            }
+            return true;
+        }
+        case kSetVaultCloudPreset: {
+            const size_t idx = static_cast<size_t>(h.arg);
+            if (idx < cloud_folders_.size()) {
+                sn_vault_set_dir(engine_, cloud_folders_[idx].path.c_str());
+                save_settings();
+                refresh_library_cache();
+                show_toast(
+                    std::string(tr(is_vi(), "Vault switched to ", "Đã chuyển Kho sổ sang ")) + cloud_folders_[idx].label,
+                    1800
+                );
+            }
+            return true;
+        }
+        case kSetVaultConflictSafe: {
+            SnVaultSettings vs{};
+            sn_vault_get_settings(engine_, &vs);
+            vs.cloud_conflict_safe = !vs.cloud_conflict_safe;
+            sn_vault_set_settings(engine_, vs);
+            save_settings();
+            return true;
+        }
+        case kSetVaultAutoLock: {
+            SnVaultSettings vs{};
+            sn_vault_get_settings(engine_, &vs);
+            vs.e2ee_auto_lock_minimize = !vs.e2ee_auto_lock_minimize;
+            sn_vault_set_settings(engine_, vs);
+            save_settings();
+            return true;
+        }
+        case kSetVaultEncryptDoc:
+            open_security_modal(SecurityModalMode::EncryptNote);
+            return true;
+        case kSetVaultChangePass:
+            open_security_modal(SecurityModalMode::ChangePassphrase);
+            return true;
+        case kSetVaultLockNow:
+            if (!current_file_path_.empty() && ends_with_swnote_ci(current_file_path_)) {
+                (void)sn_doc_save_swnote(engine_, current_file_path_.c_str());
+            }
+            clear_recovery_draft();
+            sn_doc_lock_and_close(engine_);
+            current_file_path_.clear();
+            sync_autosave_revisions();
+            if (renderer_) renderer_->invalidate_all_caches();
+            fit_width_initially();
+            update_sidebar_target();
+            clamp_camera();
+            sync_window_title();
+            open_flyout_ = FlyoutKind::None;
+            show_toast(tr(is_vi(), "Encrypted note locked & key wiped from RAM", "Đã khóa sổ mật & xóa khóa khỏi RAM"), 2200);
+            return true;
+        case kSetVaultDisableEnc:
+            if (sn_doc_disable_encryption(engine_)) {
+                if (!current_file_path_.empty() && ends_with_swnote_ci(current_file_path_)) {
+                    (void)sn_doc_save_swnote(engine_, current_file_path_.c_str());
+                }
+                sync_window_title();
+                show_toast(tr(is_vi(), "Encryption removed from current note", "Đã gỡ mã hóa khỏi sổ hiện tại"), 2000);
+            }
+            return true;
         default:
             break;
         }
@@ -585,6 +867,384 @@ bool SwiftNoteApp::handle_settings_rebind_key(uint32_t vk) {
     rebinding_shortcut_idx_ = -1;
     show_toast(tr(is_vi(), "Shortcut updated", "Đã cập nhật phím tắt"), 1300);
     return true;
+}
+
+void SwiftNoteApp::open_security_modal(SecurityModalMode mode, std::string target_path) {
+    security_mode_ = mode;
+    security_target_path_ = std::move(target_path);
+    security_input_a_.clear();
+    security_input_b_.clear();
+    security_active_field_ = 0;
+    security_show_secret_ = false;
+    security_use_recovery_ = false;
+    security_error_.clear();
+    if (mode != SecurityModalMode::ShowRecoveryKey) {
+        security_recovery_key_.clear();
+    }
+    open_flyout_ = FlyoutKind::SecurityModal;
+    flyout_anim_ = 0.0f;
+}
+
+void SwiftNoteApp::render_security_modal(IGpuRenderer& r) {
+    popover_hits_.clear();
+    const bool dark_ui = effective_dark_ui();
+    const bool vi = is_vi();
+    const UiTheme thm = make_ui_theme(dark_ui);
+
+    const float scrim_a = (dark_ui ? 0.62f : 0.34f) * flyout_anim_;
+    r.fill_rect({0.0f, 0.0f, viewport_w_, viewport_h_}, {0.04f, 0.05f, 0.08f, scrim_a});
+
+    const float mw = std::min(460.0f, viewport_w_ - 32.0f);
+    const float mh = (security_mode_ == SecurityModalMode::ShowRecoveryKey) ? 286.0f : 318.0f;
+    const float dy = (1.0f - flyout_anim_) * 10.0f;
+    const RectF card{(viewport_w_ - mw) * 0.5f, (viewport_h_ - mh) * 0.5f + dy, mw, mh};
+    flyout_rect_ = card;
+
+    r.draw_elevation_shadow(card, 14.0f, 3, dark_ui);
+    r.fill_rounded_rect(card, 14.0f, thm.card_bg);
+    r.stroke_rounded_rect(card, 14.0f, thm.card_border, 1.0f);
+
+    const float px = card.x + 22.0f;
+    const float pw = card.w - 44.0f;
+    float y = card.y + 20.0f;
+
+    // Header + Close button
+    const char* title = "";
+    switch (security_mode_) {
+    case SecurityModalMode::EncryptNote:
+        title = tr(vi, "Encrypt Note (E2EE)", "Mã hóa sổ (E2EE)");
+        break;
+    case SecurityModalMode::UnlockNote:
+        title = tr(vi, "Unlock Encrypted Note", "Mở khóa sổ mã hóa");
+        break;
+    case SecurityModalMode::ChangePassphrase:
+        title = tr(vi, "Change Passphrase", "Đổi mật khẩu sổ");
+        break;
+    case SecurityModalMode::ShowRecoveryKey:
+        title = tr(vi, "Save Your Recovery Key", "Lưu Mã Khôi Phục Của Bạn");
+        break;
+    }
+    r.draw_text(title, {px, y, pw - 34.0f, 24.0f}, 16.0f, thm.text_primary, true, 0);
+
+    const RectF close_btn{card.right() - 40.0f, card.y + 16.0f, 26.0f, 26.0f};
+    popover_hits_.push_back({close_btn, kSecClose, 0});
+    r.fill_circle(close_btn.x + 13.0f, close_btn.y + 13.0f, 12.5f, close_btn.contains(hover_sx_, hover_sy_) ? thm.hover_bg : thm.grouped_bg);
+    r.draw_icon(ToolbarIcon::Close, {close_btn.x + 6.5f, close_btn.y + 6.5f, 13.0f, 13.0f}, thm.text_secondary, false);
+    y += 30.0f;
+
+    if (security_mode_ == SecurityModalMode::ShowRecoveryKey) {
+        r.draw_text(
+            tr(vi,
+               "Zero-Knowledge E2EE is now active. Store this 32-character Recovery Key safely — if you forget your passphrase, this is the ONLY way to recover your note.",
+               "Mã hóa đầu cuối E2EE đã bật. Hãy lưu kỹ Mã Khôi Phục 32 ký tự này — nếu quên mật khẩu, đây là cách DUY NHẤT để mở lại sổ."),
+            {px, y, pw, 48.0f}, 11.4f, thm.text_secondary, false, 0
+        );
+        y += 58.0f;
+
+        const RectF key_box{px, y, pw, 54.0f};
+        r.fill_rounded_rect(key_box, 10.0f, thm.grouped_bg);
+        r.stroke_rounded_rect(key_box, 10.0f, thm.accent, 1.5f);
+        r.draw_text(security_recovery_key_, key_box, 13.2f, thm.text_primary, true, 1);
+        y += 70.0f;
+
+        const float bw = (pw - 12.0f) * 0.5f;
+        const RectF copy_btn{px, y, bw, 38.0f};
+        const RectF done_btn{px + bw + 12.0f, y, bw, 38.0f};
+        popover_hits_.push_back({copy_btn, kSecCopyRecovery, 0});
+        popover_hits_.push_back({done_btn, kSecClose, 0});
+
+        r.fill_rounded_rect(copy_btn, 8.0f, copy_btn.contains(hover_sx_, hover_sy_) ? thm.hover_bg : thm.grouped_bg);
+        r.stroke_rounded_rect(copy_btn, 8.0f, thm.divider, 1.0f);
+        r.draw_text(tr(vi, "Copy Recovery Key", "Sao chép mã"), copy_btn, 12.2f, thm.text_primary, true, 1);
+
+        r.fill_rounded_rect(done_btn, 8.0f, done_btn.contains(hover_sx_, hover_sy_) ? thm.accent_hover : thm.accent);
+        r.draw_text(tr(vi, "I Saved It · Done", "Đã lưu · Hoàn tất"), done_btn, 12.2f, {1, 1, 1, 1}, true, 1);
+        return;
+    }
+
+    // Subtitle
+    std::string sub;
+    if (security_mode_ == SecurityModalMode::UnlockNote) {
+        sub = basename_utf8_modal(security_target_path_);
+    } else if (security_mode_ == SecurityModalMode::EncryptNote) {
+        sub = tr(vi, "Argon2id + AES-256-GCM · 0ms impact on 240Hz inking", "Argon2id + AES-256-GCM · Không ảnh hưởng độ mượt nét bút");
+    } else {
+        sub = tr(vi, "Rotates encryption wrapper instantly without re-encrypting PDFs", "Đổi mật khẩu tức thì mà không cần mã hóa lại tệp PDF");
+    }
+    r.draw_text(sub, {px, y, pw, 18.0f}, 11.4f, thm.text_secondary, false, 0);
+    y += 26.0f;
+
+    auto draw_input_field = [&](const char* label, const std::string& value, int field_idx, int hit_kind, bool secret_mask) {
+        r.draw_text(label, {px, y, pw, 16.0f}, 11.2f, thm.text_secondary, true, 0);
+        y += 20.0f;
+        const RectF box{px, y, pw, 36.0f};
+        popover_hits_.push_back({box, hit_kind, field_idx});
+        const bool focused = (security_active_field_ == field_idx);
+        r.fill_rounded_rect(box, 8.0f, thm.grouped_bg);
+        r.stroke_rounded_rect(box, 8.0f, focused ? thm.accent : thm.divider, focused ? 1.6f : 1.0f);
+        const std::string display = (secret_mask && !security_show_secret_) ? mask_secret_utf8(value) : value;
+        if (display.empty()) {
+            r.draw_text(
+                focused ? tr(vi, "Type here...", "Nhập tại đây...") : "",
+                {box.x + 12.0f, box.y, box.w - 24.0f, box.h}, 12.0f, thm.text_disabled, false, 0
+            );
+        } else {
+            r.draw_text(display, {box.x + 12.0f, box.y, box.w - 24.0f, box.h}, 12.4f, thm.text_primary, false, 0);
+        }
+        y += 46.0f;
+    };
+
+    if (security_mode_ == SecurityModalMode::UnlockNote) {
+        draw_input_field(
+            security_use_recovery_
+                ? tr(vi, "Recovery Key (XXXX-XXXX-...)", "Mã Khôi Phục (XXXX-XXXX-...)")
+                : tr(vi, "Passphrase", "Mật khẩu mở khóa"),
+            security_input_a_, 0, kSecFieldA, !security_use_recovery_
+        );
+        // Mode switch pill (Passphrase <-> Recovery Key)
+        const RectF rec_toggle{px, y, pw * 0.56f, 28.0f};
+        popover_hits_.push_back({rec_toggle, kSecToggleRecovery, 0});
+        r.fill_rounded_rect(rec_toggle, 7.0f, rec_toggle.contains(hover_sx_, hover_sy_) ? thm.hover_bg : thm.grouped_bg);
+        r.stroke_rounded_rect(rec_toggle, 7.0f, thm.divider, 1.0f);
+        r.draw_text(
+            security_use_recovery_
+                ? tr(vi, "Use Passphrase Instead", "Dùng mật khẩu thay thế")
+                : tr(vi, "Use Recovery Key Instead", "Dùng Mã Khôi Phục thay thế"),
+            rec_toggle, 11.2f, thm.accent, true, 1
+        );
+
+        const RectF rev_btn{rec_toggle.right() + 10.0f, y, pw - rec_toggle.w - 10.0f, 28.0f};
+        popover_hits_.push_back({rev_btn, kSecToggleReveal, 0});
+        r.fill_rounded_rect(rev_btn, 7.0f, rev_btn.contains(hover_sx_, hover_sy_) ? thm.hover_bg : thm.grouped_bg);
+        r.stroke_rounded_rect(rev_btn, 7.0f, thm.divider, 1.0f);
+        r.draw_text(
+            security_show_secret_ ? tr(vi, "Hide", "Ẩn") : tr(vi, "Show", "Hiện"),
+            rev_btn, 11.2f, thm.text_secondary, true, 1
+        );
+        y += 42.0f;
+    } else {
+        draw_input_field(
+            security_mode_ == SecurityModalMode::ChangePassphrase
+                ? tr(vi, "New Passphrase", "Mật khẩu mới")
+                : tr(vi, "Passphrase (min 6 characters)", "Mật khẩu (tối thiểu 6 ký tự)"),
+            security_input_a_, 0, kSecFieldA, true
+        );
+        draw_input_field(
+            tr(vi, "Confirm Passphrase", "Nhập lại mật khẩu"),
+            security_input_b_, 1, kSecFieldB, true
+        );
+        const RectF rev_btn{px, y - 4.0f, 128.0f, 26.0f};
+        popover_hits_.push_back({rev_btn, kSecToggleReveal, 0});
+        r.fill_rounded_rect(rev_btn, 6.0f, rev_btn.contains(hover_sx_, hover_sy_) ? thm.hover_bg : thm.grouped_bg);
+        r.draw_text(
+            security_show_secret_ ? tr(vi, "Hide characters", "Ẩn ký tự") : tr(vi, "Show characters", "Hiện ký tự"),
+            rev_btn, 11.0f, thm.text_secondary, false, 1
+        );
+        y += 28.0f;
+    }
+
+    if (!security_error_.empty()) {
+        r.draw_text(security_error_, {px, y, pw, 18.0f}, 11.2f, thm.danger, true, 0);
+    }
+
+    // Bottom Action Buttons
+    const float by = card.bottom() - 52.0f;
+    const float bw = (pw - 12.0f) * 0.5f;
+    const RectF cancel_btn{px, by, bw, 36.0f};
+    const RectF ok_btn{px + bw + 12.0f, by, bw, 36.0f};
+    popover_hits_.push_back({cancel_btn, kSecClose, 0});
+    popover_hits_.push_back({ok_btn, kSecSubmit, 0});
+
+    r.fill_rounded_rect(cancel_btn, 8.0f, cancel_btn.contains(hover_sx_, hover_sy_) ? thm.hover_bg : thm.grouped_bg);
+    r.stroke_rounded_rect(cancel_btn, 8.0f, thm.divider, 1.0f);
+    r.draw_text(tr(vi, "Cancel", "Hủy"), cancel_btn, 12.2f, thm.text_primary, true, 1);
+
+    r.fill_rounded_rect(ok_btn, 8.0f, ok_btn.contains(hover_sx_, hover_sy_) ? thm.accent_hover : thm.accent);
+    const char* ok_label = (security_mode_ == SecurityModalMode::UnlockNote)
+        ? tr(vi, "Unlock", "Mở khóa")
+        : (security_mode_ == SecurityModalMode::ChangePassphrase
+               ? tr(vi, "Update Passphrase", "Cập nhật mật khẩu")
+               : tr(vi, "Enable E2EE", "Bật mã hóa E2EE"));
+    r.draw_text(ok_label, ok_btn, 12.2f, {1, 1, 1, 1}, true, 1);
+}
+
+void SwiftNoteApp::submit_security_modal() {
+    if (!engine_) return;
+    const bool vi = is_vi();
+    security_error_.clear();
+
+    if (security_mode_ == SecurityModalMode::UnlockNote) {
+        if (security_input_a_.empty()) {
+            security_error_ = tr(vi, "Please enter passphrase or recovery key", "Vui lòng nhập mật khẩu hoặc mã khôi phục");
+            return;
+        }
+        const bool ok = security_use_recovery_
+            ? sn_doc_load_swnote_recovery(engine_, security_target_path_.c_str(), security_input_a_.c_str())
+            : sn_doc_load_swnote_passphrase(engine_, security_target_path_.c_str(), security_input_a_.c_str());
+        if (ok) {
+            current_file_path_ = security_target_path_;
+            clear_recovery_draft();
+            sync_autosave_revisions();
+            sn_settings_add_recent_file(engine_, current_file_path_.c_str());
+            save_settings();
+            if (renderer_) renderer_->invalidate_all_caches();
+            fit_width_initially();
+            update_sidebar_target();
+            clamp_camera();
+            sync_window_title();
+            security_input_a_.clear();
+            open_flyout_ = FlyoutKind::None;
+            show_toast(tr(vi, "Unlocked encrypted Swift note (.swnote)", "Đã mở khóa sổ mã hóa Swift note"), 2000);
+        } else {
+            security_error_ = tr(vi, "Incorrect passphrase or recovery key", "Sai mật khẩu hoặc mã khôi phục");
+        }
+        return;
+    }
+
+    if (security_input_a_.size() < 6) {
+        security_error_ = tr(vi, "Passphrase must be at least 6 characters", "Mật khẩu cần tối thiểu 6 ký tự");
+        return;
+    }
+    if (security_input_a_ != security_input_b_) {
+        security_error_ = tr(vi, "Passphrases do not match", "Mật khẩu nhập lại không khớp");
+        return;
+    }
+
+    if (security_mode_ == SecurityModalMode::EncryptNote) {
+        char rec_buf[64]{};
+        if (sn_doc_enable_encryption(engine_, security_input_a_.c_str(), rec_buf, sizeof(rec_buf))) {
+            security_input_a_.clear();
+            security_input_b_.clear();
+            security_recovery_key_ = rec_buf;
+            if (!current_file_path_.empty() && ends_with_swnote_ci(current_file_path_)) {
+                (void)sn_doc_save_swnote(engine_, current_file_path_.c_str());
+            }
+            sync_window_title();
+            open_security_modal(SecurityModalMode::ShowRecoveryKey);
+        } else {
+            char ebuf[256]{};
+            sn_last_error(engine_, ebuf, sizeof(ebuf));
+            security_error_ = ebuf[0] ? ebuf : tr(vi, "Encryption failed", "Mã hóa thất bại");
+        }
+    } else if (security_mode_ == SecurityModalMode::ChangePassphrase) {
+        if (sn_doc_change_passphrase(engine_, security_input_a_.c_str())) {
+            security_input_a_.clear();
+            security_input_b_.clear();
+            if (!current_file_path_.empty() && ends_with_swnote_ci(current_file_path_)) {
+                (void)sn_doc_save_swnote(engine_, current_file_path_.c_str());
+            }
+            open_flyout_ = FlyoutKind::None;
+            show_toast(tr(vi, "Passphrase updated cleanly", "Đã cập nhật mật khẩu thành công"), 2000);
+        } else {
+            security_error_ = tr(vi, "Could not update passphrase", "Không thể đổi mật khẩu");
+        }
+    }
+}
+
+bool SwiftNoteApp::handle_security_modal_click(float sx, float sy) {
+    for (const auto& h : popover_hits_) {
+        if (!h.rect.contains(sx, sy)) continue;
+        switch (h.kind) {
+        case kSecClose:
+            security_input_a_.clear();
+            security_input_b_.clear();
+            security_recovery_key_.clear();
+            open_flyout_ = FlyoutKind::None;
+            return true;
+        case kSecFieldA:
+            security_active_field_ = 0;
+            return true;
+        case kSecFieldB:
+            security_active_field_ = 1;
+            return true;
+        case kSecToggleReveal:
+            security_show_secret_ = !security_show_secret_;
+            return true;
+        case kSecToggleRecovery:
+            security_use_recovery_ = !security_use_recovery_;
+            security_input_a_.clear();
+            security_error_.clear();
+            return true;
+        case kSecSubmit:
+            submit_security_modal();
+            return true;
+        case kSecCopyRecovery:
+            if (host_.write_clipboard_text && !security_recovery_key_.empty()) {
+                host_.write_clipboard_text(security_recovery_key_);
+                show_toast(tr(is_vi(), "Recovery Key copied to clipboard", "Đã sao chép Mã Khôi Phục"), 1800);
+            }
+            return true;
+        default:
+            break;
+        }
+    }
+    return true;
+}
+
+bool SwiftNoteApp::handle_security_modal_key(uint32_t vk, bool ctrl) {
+    constexpr uint32_t kVkBack = 0x08;
+    constexpr uint32_t kVkTab = 0x09;
+    constexpr uint32_t kVkReturn = 0x0D;
+    constexpr uint32_t kVkEscape = 0x1B;
+
+    if (vk == kVkEscape) {
+        security_input_a_.clear();
+        security_input_b_.clear();
+        security_recovery_key_.clear();
+        open_flyout_ = FlyoutKind::None;
+        if (host_.request_redraw) host_.request_redraw();
+        return true;
+    }
+    if (security_mode_ == SecurityModalMode::ShowRecoveryKey) {
+        if (vk == kVkReturn) {
+            security_recovery_key_.clear();
+            open_flyout_ = FlyoutKind::None;
+            if (host_.request_redraw) host_.request_redraw();
+        }
+        return true;
+    }
+    if (vk == kVkTab && security_mode_ != SecurityModalMode::UnlockNote) {
+        security_active_field_ = (security_active_field_ == 0) ? 1 : 0;
+        if (host_.request_redraw) host_.request_redraw();
+        return true;
+    }
+    if (vk == kVkReturn) {
+        submit_security_modal();
+        if (host_.request_redraw) host_.request_redraw();
+        return true;
+    }
+    std::string& target = (security_active_field_ == 1 && security_mode_ != SecurityModalMode::UnlockNote)
+        ? security_input_b_
+        : security_input_a_;
+    if (vk == kVkBack) {
+        pop_utf8_char(target);
+        security_error_.clear();
+        if (host_.request_redraw) host_.request_redraw();
+        return true;
+    }
+    if (ctrl && vk == 'V' && host_.read_clipboard_text) {
+        std::string pasted = host_.read_clipboard_text();
+        while (!pasted.empty() && (pasted.back() == '\r' || pasted.back() == '\n')) pasted.pop_back();
+        if (target.size() + pasted.size() <= 128) {
+            target += pasted;
+            security_error_.clear();
+            if (host_.request_redraw) host_.request_redraw();
+        }
+        return true;
+    }
+    return true;
+}
+
+void SwiftNoteApp::handle_security_modal_char(uint32_t codepoint) {
+    if (security_mode_ == SecurityModalMode::ShowRecoveryKey) return;
+    if (codepoint < 32u) return;
+    std::string& target = (security_active_field_ == 1 && security_mode_ != SecurityModalMode::UnlockNote)
+        ? security_input_b_
+        : security_input_a_;
+    if (target.size() >= 128) return;
+    append_utf8_cp(target, codepoint);
+    security_error_.clear();
+    if (host_.request_redraw) host_.request_redraw();
 }
 
 } // namespace swiftnote
