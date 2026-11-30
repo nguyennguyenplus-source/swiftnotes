@@ -11,13 +11,18 @@
 use std::collections::{BTreeMap, HashSet};
 use std::fs::File;
 use std::io::{Read, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
 
+use flate2::read::DeflateDecoder;
+use flate2::write::DeflateEncoder;
+use flate2::Compression;
 use serde::{Deserialize, Serialize};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
+use crate::crypto::{CryptoHeader, VaultKeySession, CRYPTO_HEADER_ENTRY};
 use crate::{
     sha256_hex, write_atomic_with, Color, CoreError, Document, ImageEntity, ImageId, Page, PageId,
     PageSize, PaperTemplate, PdfAsset, PdfPageRef, ShapeEntity, Stroke, TextEntity,
@@ -98,23 +103,222 @@ struct SwnotePageFile {
     extensions: BTreeMap<String, serde_json::Value>,
 }
 
+/// Lightweight metadata fingerprint of a `.swnote` file on disk for cloud conflict detection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FileFingerprint {
+    pub len: u64,
+    pub modified_ms: u64,
+}
+
+impl FileFingerprint {
+    #[must_use]
+    pub fn capture(path: &Path) -> Option<Self> {
+        let meta = std::fs::metadata(path).ok()?;
+        let modified_ms = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map_or(0, |d| d.as_millis() as u64);
+        Some(Self {
+            len: meta.len(),
+            modified_ms,
+        })
+    }
+}
+
+/// Outcome of a cloud-safe atomic `.swnote` save.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SaveOutcome {
+    /// Saved cleanly to the requested destination path.
+    Saved {
+        path: PathBuf,
+        fingerprint: Option<FileFingerprint>,
+    },
+    /// External cloud modification detected (e.g. OneDrive / Google Drive synced from another PC);
+    /// saved to a non-destructive conflict sibling path instead of overwriting remote edits.
+    SavedConflictCopy {
+        path: PathBuf,
+        fingerprint: Option<FileFingerprint>,
+    },
+}
+
+/// Streaming header-only summary of a `.swnote` file (never loads strokes or embedded PDFs).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SwnoteSummary {
+    pub title: String,
+    pub page_count: u32,
+    pub encrypted: bool,
+    pub has_pdf: bool,
+}
+
+/// Fast O(1) check whether a `.swnote` file is E2EE encrypted (checks for `crypto_header.json`).
+pub fn is_swnote_encrypted(path: &Path) -> Result<bool, CoreError> {
+    let file =
+        File::open(path).map_err(|e| CoreError::Storage(format!("open swnote failed: {e}")))?;
+    let mut archive = ZipArchive::new(file)
+        .map_err(|e| CoreError::Storage(format!("invalid swnote zip archive: {e}")))?;
+    let encrypted = archive.by_name(CRYPTO_HEADER_ENTRY).is_ok();
+    Ok(encrypted)
+}
+
+/// Reads lightweight metadata from a `.swnote` file without loading strokes, images, or PDFs.
+pub fn read_swnote_summary(path: &Path) -> Result<SwnoteSummary, CoreError> {
+    let file =
+        File::open(path).map_err(|e| CoreError::Storage(format!("open swnote failed: {e}")))?;
+    let mut archive = ZipArchive::new(file)
+        .map_err(|e| CoreError::Storage(format!("invalid swnote zip archive: {e}")))?;
+
+    if archive.by_name(CRYPTO_HEADER_ENTRY).is_ok() {
+        let mut page_count: u32 = 0;
+        let mut has_pdf = false;
+        for i in 0..archive.len() {
+            if let Ok(entry) = archive.by_index_raw(i) {
+                let name = entry.name();
+                if name.starts_with("pages/") && name.ends_with(".snpage.enc") {
+                    page_count = page_count.saturating_add(1);
+                } else if name.starts_with("assets/pdf/") && name.ends_with(".pdf.enc") {
+                    has_pdf = true;
+                }
+            }
+        }
+        let stem = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("Encrypted Note")
+            .to_string();
+        return Ok(SwnoteSummary {
+            title: stem,
+            page_count: page_count.max(1),
+            encrypted: true,
+            has_pdf,
+        });
+    }
+
+    let manifest: SwnoteManifest = {
+        let mut mf = archive
+            .by_name("manifest.json")
+            .map_err(|e| CoreError::Storage(format!("missing manifest.json: {e}")))?;
+        let mut buf = Vec::new();
+        mf.read_to_end(&mut buf)
+            .map_err(|e| CoreError::Storage(format!("read manifest.json: {e}")))?;
+        serde_json::from_slice(&buf)
+            .map_err(|e| CoreError::Storage(format!("parse manifest.json: {e}")))?
+    };
+
+    Ok(SwnoteSummary {
+        title: manifest.title,
+        page_count: manifest.page_order.len() as u32,
+        encrypted: false,
+        has_pdf: !manifest.pdf_assets.is_empty(),
+    })
+}
+
 /// Saves `doc` atomically to a unified `.swnote` ZIP container (unique `.sntmp` -> `sync_all` -> `rename`).
 pub fn save_swnote_atomic(
     doc: &Document,
     path: &Path,
     thumbnail_png: Option<&[u8]>,
 ) -> Result<(), CoreError> {
+    save_swnote_maybe_encrypted_atomic(doc, path, thumbnail_png, None)
+}
+
+/// Saves `doc` atomically using Per-Shard Zero-Knowledge E2EE (`VaultKeySession`).
+pub fn save_swnote_encrypted_atomic(
+    doc: &Document,
+    path: &Path,
+    session: &VaultKeySession,
+) -> Result<(), CoreError> {
+    save_swnote_maybe_encrypted_atomic(doc, path, None, Some(session))
+}
+
+/// Saves `doc` atomically with optional E2EE session.
+pub fn save_swnote_maybe_encrypted_atomic(
+    doc: &Document,
+    path: &Path,
+    thumbnail_png: Option<&[u8]>,
+    session: Option<&VaultKeySession>,
+) -> Result<(), CoreError> {
     write_atomic_with(
         path,
-        |tmp_path| write_swnote_to_file(doc, tmp_path, thumbnail_png),
+        |tmp_path| write_swnote_to_file(doc, tmp_path, thumbnail_png, session),
         |e| CoreError::Storage(format!("atomic swnote save failed: {e}")),
     )
+}
+
+/// Cloud-conflict-safe atomic save for OneDrive / Google Drive / Syncthing vaults.
+///
+/// If `conflict_safe` is enabled and `expected_fp` no longer matches the file on disk (indicating
+/// another device synced changes while this note was open), writes to a sibling conflict copy
+/// instead of silently overwriting the remote edits.
+pub fn save_swnote_cloud_safe(
+    doc: &Document,
+    path: &Path,
+    thumbnail_png: Option<&[u8]>,
+    session: Option<&VaultKeySession>,
+    expected_fp: Option<FileFingerprint>,
+    conflict_safe: bool,
+) -> Result<SaveOutcome, CoreError> {
+    if conflict_safe {
+        if let (Some(expected), Some(actual)) = (expected_fp, FileFingerprint::capture(path)) {
+            if actual != expected {
+                let conflict_path = make_conflict_sibling_path(path);
+                save_swnote_maybe_encrypted_atomic(doc, &conflict_path, thumbnail_png, session)?;
+                let fp = FileFingerprint::capture(&conflict_path);
+                return Ok(SaveOutcome::SavedConflictCopy {
+                    path: conflict_path,
+                    fingerprint: fp,
+                });
+            }
+        }
+    }
+    save_swnote_maybe_encrypted_atomic(doc, path, thumbnail_png, session)?;
+    let fp = FileFingerprint::capture(path);
+    Ok(SaveOutcome::Saved {
+        path: path.to_path_buf(),
+        fingerprint: fp,
+    })
+}
+
+fn make_conflict_sibling_path(path: &Path) -> PathBuf {
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("note");
+    let ext = path
+        .extension()
+        .and_then(|s| s.to_str())
+        .unwrap_or("swnote");
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let mut candidate = parent.join(format!("{stem} (Conflict {secs}).{ext}"));
+    let mut seq = 1u32;
+    while candidate.exists() && seq < 1000 {
+        candidate = parent.join(format!("{stem} (Conflict {secs}-{seq}).{ext}"));
+        seq += 1;
+    }
+    candidate
+}
+
+fn deflate_bytes(raw: &[u8]) -> Result<Vec<u8>, CoreError> {
+    let mut enc = DeflateEncoder::new(Vec::new(), Compression::default());
+    enc.write_all(raw)
+        .map_err(|e| CoreError::Storage(format!("deflate write: {e}")))?;
+    enc.finish()
+        .map_err(|e| CoreError::Storage(format!("deflate finish: {e}")))
+}
+
+fn inflate_bytes(compressed: &[u8]) -> Result<Vec<u8>, CoreError> {
+    let mut dec = DeflateDecoder::new(compressed);
+    let mut out = Vec::new();
+    dec.read_to_end(&mut out)
+        .map_err(|e| CoreError::Storage(format!("inflate failed: {e}")))?;
+    Ok(out)
 }
 
 fn write_swnote_to_file(
     doc: &Document,
     file_path: &Path,
     thumbnail_png: Option<&[u8]>,
+    session: Option<&VaultKeySession>,
 ) -> Result<(), CoreError> {
     let file = File::create(file_path)
         .map_err(|e| CoreError::Storage(format!("create swnote tmp failed: {e}")))?;
@@ -128,6 +332,16 @@ fn write_swnote_to_file(
         .map_err(|e| CoreError::Storage(format!("zip mimetype start: {e}")))?;
     zip.write_all(SWNOTE_MIMETYPE.as_bytes())
         .map_err(|e| CoreError::Storage(format!("zip mimetype write: {e}")))?;
+
+    // 1b. If E2EE enabled, write unencrypted `crypto_header.json` (contains zero plaintext note data)
+    if let Some(sess) = session {
+        let header_json = serde_json::to_vec_pretty(sess.header())
+            .map_err(|e| CoreError::Storage(format!("serialize crypto header: {e}")))?;
+        zip.start_file(CRYPTO_HEADER_ENTRY, stored)
+            .map_err(|e| CoreError::Storage(format!("zip crypto header start: {e}")))?;
+        zip.write_all(&header_json)
+            .map_err(|e| CoreError::Storage(format!("zip crypto header write: {e}")))?;
+    }
 
     // 2. Collect referenced PDFs (prune unreferenced orphan PDFs so deleted PDF pages don't bloat files)
     let mut referenced_pdfs: HashSet<String> = HashSet::new();
@@ -144,11 +358,21 @@ fn write_swnote_to_file(
                 sha256: sha.clone(),
                 filename: asset.filename.clone(),
             });
-            let entry_name = format!("assets/pdf/{sha}.pdf");
-            zip.start_file(&entry_name, stored)
-                .map_err(|e| CoreError::Storage(format!("zip pdf start: {e}")))?;
-            zip.write_all(&asset.bytes)
-                .map_err(|e| CoreError::Storage(format!("zip pdf write: {e}")))?;
+            let logical_name = format!("assets/pdf/{sha}.pdf");
+            if let Some(sess) = session {
+                let enc_name = format!("{logical_name}.enc");
+                let cache_key = format!("pdf:{sha}");
+                let ct = sess.encrypt_or_reuse_asset(&cache_key, &logical_name, &asset.bytes)?;
+                zip.start_file(&enc_name, stored)
+                    .map_err(|e| CoreError::Storage(format!("zip enc pdf start: {e}")))?;
+                zip.write_all(&ct)
+                    .map_err(|e| CoreError::Storage(format!("zip enc pdf write: {e}")))?;
+            } else {
+                zip.start_file(&logical_name, stored)
+                    .map_err(|e| CoreError::Storage(format!("zip pdf start: {e}")))?;
+                zip.write_all(&asset.bytes)
+                    .map_err(|e| CoreError::Storage(format!("zip pdf write: {e}")))?;
+            }
         }
     }
 
@@ -162,11 +386,22 @@ fn write_swnote_to_file(
         for img in page.images() {
             let sha = sha256_hex(&img.png_bytes);
             if written_imgs.insert(sha.clone()) {
-                let entry_name = format!("assets/img/{sha}.png");
-                zip.start_file(&entry_name, stored)
-                    .map_err(|e| CoreError::Storage(format!("zip img start: {e}")))?;
-                zip.write_all(&img.png_bytes)
-                    .map_err(|e| CoreError::Storage(format!("zip img write: {e}")))?;
+                let logical_name = format!("assets/img/{sha}.png");
+                if let Some(sess) = session {
+                    let enc_name = format!("{logical_name}.enc");
+                    let cache_key = format!("img:{sha}");
+                    let ct =
+                        sess.encrypt_or_reuse_asset(&cache_key, &logical_name, &img.png_bytes)?;
+                    zip.start_file(&enc_name, stored)
+                        .map_err(|e| CoreError::Storage(format!("zip enc img start: {e}")))?;
+                    zip.write_all(&ct)
+                        .map_err(|e| CoreError::Storage(format!("zip enc img write: {e}")))?;
+                } else {
+                    zip.start_file(&logical_name, stored)
+                        .map_err(|e| CoreError::Storage(format!("zip img start: {e}")))?;
+                    zip.write_all(&img.png_bytes)
+                        .map_err(|e| CoreError::Storage(format!("zip img write: {e}")))?;
+                }
             }
             img_refs.push(SwnoteImageRef {
                 id: img.id,
@@ -201,11 +436,21 @@ fn write_swnote_to_file(
         };
         let page_json = serde_json::to_vec(&page_file)
             .map_err(|e| CoreError::Storage(format!("serialize snpage: {e}")))?;
-        let page_name = format!("pages/p_{}.snpage", page.id.0);
-        zip.start_file(&page_name, deflated)
-            .map_err(|e| CoreError::Storage(format!("zip snpage start: {e}")))?;
-        zip.write_all(&page_json)
-            .map_err(|e| CoreError::Storage(format!("zip snpage write: {e}")))?;
+        let logical_page = format!("pages/p_{}.snpage", page.id.0);
+        if let Some(sess) = session {
+            let compressed = deflate_bytes(&page_json)?;
+            let ct = sess.encrypt_entry(&logical_page, &compressed)?;
+            let enc_page = format!("{logical_page}.enc");
+            zip.start_file(&enc_page, stored)
+                .map_err(|e| CoreError::Storage(format!("zip enc snpage start: {e}")))?;
+            zip.write_all(&ct)
+                .map_err(|e| CoreError::Storage(format!("zip enc snpage write: {e}")))?;
+        } else {
+            zip.start_file(&logical_page, deflated)
+                .map_err(|e| CoreError::Storage(format!("zip snpage start: {e}")))?;
+            zip.write_all(&page_json)
+                .map_err(|e| CoreError::Storage(format!("zip snpage write: {e}")))?;
+        }
     }
 
     // 4. Manifest
@@ -220,18 +465,27 @@ fn write_swnote_to_file(
     };
     let manifest_json = serde_json::to_vec_pretty(&manifest)
         .map_err(|e| CoreError::Storage(format!("serialize manifest: {e}")))?;
-    zip.start_file("manifest.json", deflated)
-        .map_err(|e| CoreError::Storage(format!("zip manifest start: {e}")))?;
-    zip.write_all(&manifest_json)
-        .map_err(|e| CoreError::Storage(format!("zip manifest write: {e}")))?;
+    if let Some(sess) = session {
+        let compressed = deflate_bytes(&manifest_json)?;
+        let ct = sess.encrypt_entry("manifest.json", &compressed)?;
+        zip.start_file("manifest.json.enc", stored)
+            .map_err(|e| CoreError::Storage(format!("zip enc manifest start: {e}")))?;
+        zip.write_all(&ct)
+            .map_err(|e| CoreError::Storage(format!("zip enc manifest write: {e}")))?;
+    } else {
+        zip.start_file("manifest.json", deflated)
+            .map_err(|e| CoreError::Storage(format!("zip manifest start: {e}")))?;
+        zip.write_all(&manifest_json)
+            .map_err(|e| CoreError::Storage(format!("zip manifest write: {e}")))?;
 
-    // 5. Optional fast preview thumbnail
-    if let Some(thumb) = thumbnail_png {
-        if !thumb.is_empty() {
-            zip.start_file("thumbnail.png", stored)
-                .map_err(|e| CoreError::Storage(format!("zip thumb start: {e}")))?;
-            zip.write_all(thumb)
-                .map_err(|e| CoreError::Storage(format!("zip thumb write: {e}")))?;
+        // 5. Optional fast preview thumbnail (strictly omitted for E2EE notes for zero-knowledge privacy)
+        if let Some(thumb) = thumbnail_png {
+            if !thumb.is_empty() {
+                zip.start_file("thumbnail.png", stored)
+                    .map_err(|e| CoreError::Storage(format!("zip thumb start: {e}")))?;
+                zip.write_all(thumb)
+                    .map_err(|e| CoreError::Storage(format!("zip thumb write: {e}")))?;
+            }
         }
     }
 
@@ -243,15 +497,77 @@ fn write_swnote_to_file(
     Ok(())
 }
 
-/// Loads a unified `.swnote` ZIP container into a `Document`, preserving embedded PDFs & extensions.
+/// Loads an unencrypted `.swnote` ZIP container into a `Document`.
+/// Returns `Err(CoreError::EncryptedDocument)` if the file is E2EE encrypted.
 pub fn load_swnote(path: &Path) -> Result<Document, CoreError> {
     let file =
         File::open(path).map_err(|e| CoreError::Storage(format!("open swnote failed: {e}")))?;
     let mut archive = ZipArchive::new(file)
         .map_err(|e| CoreError::Storage(format!("invalid swnote zip archive: {e}")))?;
+    if archive.by_name(CRYPTO_HEADER_ENTRY).is_ok() {
+        return Err(CoreError::EncryptedDocument);
+    }
+    read_swnote_from_archive(&mut archive, None)
+}
 
-    // 1. Read manifest.json
-    let manifest: SwnoteManifest = {
+/// Unlocks and loads an E2EE encrypted `.swnote` document using a passphrase.
+pub fn load_swnote_with_passphrase(
+    path: &Path,
+    passphrase: &str,
+) -> Result<(Document, VaultKeySession), CoreError> {
+    let file =
+        File::open(path).map_err(|e| CoreError::Storage(format!("open swnote failed: {e}")))?;
+    let mut archive = ZipArchive::new(file)
+        .map_err(|e| CoreError::Storage(format!("invalid swnote zip archive: {e}")))?;
+    let header = read_crypto_header(&mut archive)?;
+    let session = VaultKeySession::unlock_with_passphrase(header, passphrase)?;
+    let doc = read_swnote_from_archive(&mut archive, Some(&session))?;
+    Ok((doc, session))
+}
+
+/// Unlocks and loads an E2EE encrypted `.swnote` document using its Recovery Key.
+pub fn load_swnote_with_recovery_key(
+    path: &Path,
+    recovery_key: &str,
+) -> Result<(Document, VaultKeySession), CoreError> {
+    let file =
+        File::open(path).map_err(|e| CoreError::Storage(format!("open swnote failed: {e}")))?;
+    let mut archive = ZipArchive::new(file)
+        .map_err(|e| CoreError::Storage(format!("invalid swnote zip archive: {e}")))?;
+    let header = read_crypto_header(&mut archive)?;
+    let session = VaultKeySession::unlock_with_recovery_key(header, recovery_key)?;
+    let doc = read_swnote_from_archive(&mut archive, Some(&session))?;
+    Ok((doc, session))
+}
+
+fn read_crypto_header(archive: &mut ZipArchive<File>) -> Result<CryptoHeader, CoreError> {
+    let mut hf = archive
+        .by_name(CRYPTO_HEADER_ENTRY)
+        .map_err(|e| CoreError::Storage(format!("missing {CRYPTO_HEADER_ENTRY}: {e}")))?;
+    let mut buf = Vec::new();
+    hf.read_to_end(&mut buf)
+        .map_err(|e| CoreError::Storage(format!("read {CRYPTO_HEADER_ENTRY}: {e}")))?;
+    serde_json::from_slice(&buf)
+        .map_err(|e| CoreError::Storage(format!("parse {CRYPTO_HEADER_ENTRY}: {e}")))
+}
+
+fn read_swnote_from_archive(
+    archive: &mut ZipArchive<File>,
+    session: Option<&VaultKeySession>,
+) -> Result<Document, CoreError> {
+    // 1. Read manifest.json (or manifest.json.enc)
+    let manifest: SwnoteManifest = if let Some(sess) = session {
+        let mut mf = archive
+            .by_name("manifest.json.enc")
+            .map_err(|e| CoreError::Storage(format!("missing manifest.json.enc: {e}")))?;
+        let mut ct = Vec::new();
+        mf.read_to_end(&mut ct)
+            .map_err(|e| CoreError::Storage(format!("read manifest.json.enc: {e}")))?;
+        let compressed = sess.decrypt_entry("manifest.json", &ct)?;
+        let raw = inflate_bytes(&compressed)?;
+        serde_json::from_slice(&raw)
+            .map_err(|e| CoreError::Storage(format!("parse manifest.json.enc: {e}")))?
+    } else {
         let mut mf = archive
             .by_name("manifest.json")
             .map_err(|e| CoreError::Storage(format!("missing manifest.json: {e}")))?;
@@ -262,19 +578,34 @@ pub fn load_swnote(path: &Path) -> Result<Document, CoreError> {
             .map_err(|e| CoreError::Storage(format!("parse manifest.json: {e}")))?
     };
 
-    // 2. Load embedded raw PDFs into Arc<[u8]> vault (zero-copy sharing; fail loudly if corrupt/missing!)
+    // 2. Load embedded raw PDFs into Arc<[u8]> vault (zero-copy sharing; pre-populate ciphertext cache!)
     let mut pdf_assets: BTreeMap<String, PdfAsset> = BTreeMap::new();
     for entry in &manifest.pdf_assets {
-        let zip_name = format!("assets/pdf/{}.pdf", entry.sha256);
-        let mut pf = archive.by_name(&zip_name).map_err(|e| {
-            CoreError::Storage(format!("missing embedded pdf asset {zip_name}: {e}"))
-        })?;
-        let mut bytes = Vec::with_capacity(pf.size() as usize);
-        pf.read_to_end(&mut bytes)
-            .map_err(|e| CoreError::Storage(format!("read embedded pdf {zip_name}: {e}")))?;
+        let logical_name = format!("assets/pdf/{}.pdf", entry.sha256);
+        let bytes = if let Some(sess) = session {
+            let zip_name = format!("{logical_name}.enc");
+            let mut pf = archive.by_name(&zip_name).map_err(|e| {
+                CoreError::Storage(format!("missing embedded pdf asset {zip_name}: {e}"))
+            })?;
+            let mut ct = Vec::with_capacity(pf.size() as usize);
+            pf.read_to_end(&mut ct)
+                .map_err(|e| CoreError::Storage(format!("read embedded pdf {zip_name}: {e}")))?;
+            let plain = sess.decrypt_entry(&logical_name, &ct)?;
+            sess.cache_encrypted_asset(format!("pdf:{}", entry.sha256), ct);
+            plain
+        } else {
+            let mut pf = archive.by_name(&logical_name).map_err(|e| {
+                CoreError::Storage(format!("missing embedded pdf asset {logical_name}: {e}"))
+            })?;
+            let mut raw = Vec::with_capacity(pf.size() as usize);
+            pf.read_to_end(&mut raw).map_err(|e| {
+                CoreError::Storage(format!("read embedded pdf {logical_name}: {e}"))
+            })?;
+            raw
+        };
         if bytes.is_empty() {
             return Err(CoreError::Storage(format!(
-                "empty embedded pdf asset {zip_name}"
+                "empty embedded pdf asset {logical_name}"
             )));
         }
         pdf_assets.insert(
@@ -292,16 +623,28 @@ pub fn load_swnote(path: &Path) -> Result<Document, CoreError> {
     let mut pages = Vec::with_capacity(manifest.page_order.len());
 
     for page_id_num in &manifest.page_order {
-        let entry_name = format!("pages/p_{page_id_num}.snpage");
-        let pf: SwnotePageFile = {
+        let logical_page = format!("pages/p_{page_id_num}.snpage");
+        let pf: SwnotePageFile = if let Some(sess) = session {
+            let entry_name = format!("{logical_page}.enc");
             let mut zf = archive
                 .by_name(&entry_name)
                 .map_err(|e| CoreError::Storage(format!("missing page shard {entry_name}: {e}")))?;
+            let mut ct = Vec::new();
+            zf.read_to_end(&mut ct)
+                .map_err(|e| CoreError::Storage(format!("read page shard {entry_name}: {e}")))?;
+            let compressed = sess.decrypt_entry(&logical_page, &ct)?;
+            let raw = inflate_bytes(&compressed)?;
+            serde_json::from_slice(&raw)
+                .map_err(|e| CoreError::Storage(format!("parse page shard {entry_name}: {e}")))?
+        } else {
+            let mut zf = archive.by_name(&logical_page).map_err(|e| {
+                CoreError::Storage(format!("missing page shard {logical_page}: {e}"))
+            })?;
             let mut buf = Vec::new();
             zf.read_to_end(&mut buf)
-                .map_err(|e| CoreError::Storage(format!("read page shard {entry_name}: {e}")))?;
+                .map_err(|e| CoreError::Storage(format!("read page shard {logical_page}: {e}")))?;
             serde_json::from_slice(&buf)
-                .map_err(|e| CoreError::Storage(format!("parse page shard {entry_name}: {e}")))?
+                .map_err(|e| CoreError::Storage(format!("parse page shard {logical_page}: {e}")))?
         };
 
         let mut page = Page::new(pf.id, pf.size);
@@ -318,16 +661,33 @@ pub fn load_swnote(path: &Path) -> Result<Document, CoreError> {
             let png_bytes = if let Some(cached) = img_cache.get(&img_ref.asset_sha256) {
                 cached.clone()
             } else {
-                let img_entry = format!("assets/img/{}.png", img_ref.asset_sha256);
-                let mut izf = archive.by_name(&img_entry).map_err(|e| {
-                    CoreError::Storage(format!("missing image asset {img_entry}: {e}"))
-                })?;
-                let mut loaded = Vec::with_capacity(izf.size() as usize);
-                izf.read_to_end(&mut loaded).map_err(|e| {
-                    CoreError::Storage(format!("read image asset {img_entry}: {e}"))
-                })?;
+                let logical_img = format!("assets/img/{}.png", img_ref.asset_sha256);
+                let loaded = if let Some(sess) = session {
+                    let img_entry = format!("{logical_img}.enc");
+                    let mut izf = archive.by_name(&img_entry).map_err(|e| {
+                        CoreError::Storage(format!("missing image asset {img_entry}: {e}"))
+                    })?;
+                    let mut ct = Vec::with_capacity(izf.size() as usize);
+                    izf.read_to_end(&mut ct).map_err(|e| {
+                        CoreError::Storage(format!("read image asset {img_entry}: {e}"))
+                    })?;
+                    let plain = sess.decrypt_entry(&logical_img, &ct)?;
+                    sess.cache_encrypted_asset(format!("img:{}", img_ref.asset_sha256), ct);
+                    plain
+                } else {
+                    let mut izf = archive.by_name(&logical_img).map_err(|e| {
+                        CoreError::Storage(format!("missing image asset {logical_img}: {e}"))
+                    })?;
+                    let mut raw = Vec::with_capacity(izf.size() as usize);
+                    izf.read_to_end(&mut raw).map_err(|e| {
+                        CoreError::Storage(format!("read image asset {logical_img}: {e}"))
+                    })?;
+                    raw
+                };
                 if loaded.is_empty() {
-                    return Err(CoreError::Storage(format!("empty image asset {img_entry}")));
+                    return Err(CoreError::Storage(format!(
+                        "empty image asset {logical_img}"
+                    )));
                 }
                 img_cache.insert(img_ref.asset_sha256.clone(), loaded.clone());
                 loaded
@@ -593,5 +953,109 @@ mod tests {
 
         let _ = std::fs::remove_file(&tmp_missing_pdf);
         let _ = std::fs::remove_file(&tmp_missing_img);
+    }
+
+    #[test]
+    fn encrypted_swnote_roundtrip_hides_plaintext_and_supports_recovery_and_conflict_copy() {
+        use crate::crypto::KdfParams;
+
+        let tmp = std::env::temp_dir().join("swiftnote_v08_e2ee_test.swnote");
+        let _ = std::fs::remove_file(&tmp);
+
+        let mut doc = Document::new("Mật mã học nghiên cứu 2026");
+        let fake_pdf =
+            b"%PDF-1.4\n1 0 obj << /Title (Top Secret Paper) >> endobj\n%%EOF\n".to_vec();
+        let pdf_sha = doc.embed_pdf_asset("secret_paper.pdf", fake_pdf.clone());
+        let p1_id = doc.pages()[0].id;
+        {
+            let p1 = doc.page_mut(p1_id).unwrap();
+            p1.pdf_bg = Some(PdfPageRef {
+                asset_sha256: pdf_sha.clone(),
+                page_index: 0,
+            });
+            let sid = p1.alloc_stroke_id();
+            let stroke = Stroke::new(
+                sid,
+                BrushStyle::new(BrushKind::Pen, Color::BLUE, 1.2, 0.7),
+                vec![
+                    StrokePoint::simple(10.0, 20.0, 0.6),
+                    StrokePoint::simple(80.0, 90.0, 0.8),
+                ],
+            )
+            .unwrap();
+            p1.insert_stroke(stroke);
+        }
+
+        let (session, recovery_key) =
+            VaultKeySession::create_new_with_params("LabPass#2026", KdfParams::fast_for_tests())
+                .unwrap();
+        save_swnote_encrypted_atomic(&doc, &tmp, &session).unwrap();
+
+        assert!(is_swnote_encrypted(&tmp).unwrap());
+        let summary = read_swnote_summary(&tmp).unwrap();
+        assert!(summary.encrypted);
+        assert!(summary.has_pdf);
+        assert_eq!(summary.page_count, 1);
+
+        // Zero plaintext leak check: raw ZIP bytes must NOT contain title or PDF magic
+        let raw_disk = std::fs::read(&tmp).unwrap();
+        let raw_lossy = String::from_utf8_lossy(&raw_disk);
+        assert!(!raw_lossy.contains("Top Secret Paper"));
+        assert!(!raw_lossy.contains("secret_paper.pdf"));
+
+        // Plain load_swnote must cleanly report EncryptedDocument
+        assert!(matches!(
+            load_swnote(&tmp),
+            Err(CoreError::EncryptedDocument)
+        ));
+
+        // Wrong passphrase must fail
+        assert!(matches!(
+            load_swnote_with_passphrase(&tmp, "wrong-pass"),
+            Err(CoreError::InvalidCredentials)
+        ));
+
+        // Unlock with passphrase restores everything bit-for-bit
+        let (loaded, _sess2) = load_swnote_with_passphrase(&tmp, "LabPass#2026").unwrap();
+        assert_eq!(loaded.title, "Mật mã học nghiên cứu 2026");
+        assert_eq!(loaded.pages().len(), 1);
+        assert_eq!(loaded.pages()[0].stroke_count(), 1);
+        assert_eq!(
+            loaded.pdf_assets.get(&pdf_sha).unwrap().bytes.as_ref(),
+            fake_pdf.as_slice()
+        );
+
+        // Unlock with recovery key also works
+        let (loaded_rec, sess_rec) = load_swnote_with_recovery_key(&tmp, &recovery_key).unwrap();
+        assert_eq!(loaded_rec.title, doc.title);
+
+        // Cloud conflict-safe save: simulate external modification by passing a stale fingerprint
+        let stale_fp = FileFingerprint {
+            len: 1,
+            modified_ms: 1,
+        };
+        let outcome = save_swnote_cloud_safe(
+            &loaded_rec,
+            &tmp,
+            None,
+            Some(&sess_rec),
+            Some(stale_fp),
+            true,
+        )
+        .unwrap();
+        match outcome {
+            SaveOutcome::SavedConflictCopy {
+                path: conflict_path,
+                ..
+            } => {
+                assert!(conflict_path.exists());
+                assert_ne!(conflict_path, tmp);
+                assert!(is_swnote_encrypted(&conflict_path).unwrap());
+                let _ = std::fs::remove_file(&conflict_path);
+            }
+            SaveOutcome::Saved { .. } => panic!("expected conflict copy on stale fingerprint"),
+        }
+
+        let _ = std::fs::remove_file(&tmp);
     }
 }

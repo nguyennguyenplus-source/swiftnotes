@@ -16,4 +16,13 @@ pub enum CoreError {
 
     #[error("storage error: {0}")]
     Storage(String),
+
+    #[error("encryption error: {0}")]
+    Crypto(String),
+
+    #[error("document is encrypted; unlock passphrase or recovery key required")]
+    EncryptedDocument,
+
+    #[error("invalid passphrase or recovery key")]
+    InvalidCredentials,
 }

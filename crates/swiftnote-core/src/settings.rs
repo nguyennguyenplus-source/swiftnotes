@@ -95,6 +95,14 @@ pub struct AppSettings {
     pub auto_save_enabled: bool,
     pub shortcuts: ShortcutSettings,
     pub recent_files: Vec<String>,
+    /// User-configurable Vault / Library directory (empty = default local Documents/Swift note).
+    pub vault_dir: String,
+    /// User-configurable cloud conflict-safe save protection for OneDrive / Google Drive folders.
+    pub cloud_conflict_safe: bool,
+    /// User-configurable auto-lock for encrypted notebooks when window is minimized.
+    pub e2ee_auto_lock_minimize: bool,
+    /// Pinned notebook paths shown at the top of the Notebook Library.
+    pub pinned_notebooks: Vec<String>,
 }
 
 impl AppSettings {
@@ -138,6 +146,9 @@ impl AppSettings {
         self.hold_to_shape_ms = self.hold_to_shape_ms.clamp(180, 1200);
         self.recent_files.retain(|s| !s.trim().is_empty());
         self.recent_files.truncate(MAX_RECENT_FILES);
+        self.vault_dir = self.vault_dir.trim().to_string();
+        self.pinned_notebooks.retain(|s| !s.trim().is_empty());
+        self.pinned_notebooks.truncate(128);
     }
 
     #[must_use]
@@ -181,6 +192,10 @@ impl Default for AppSettings {
             auto_save_enabled: true,
             shortcuts: ShortcutSettings::default(),
             recent_files: Vec::new(),
+            vault_dir: String::new(),
+            cloud_conflict_safe: true,
+            e2ee_auto_lock_minimize: false,
+            pinned_notebooks: Vec::new(),
         }
     }
 }

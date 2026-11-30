@@ -2,11 +2,13 @@
 
 pub mod brush;
 pub mod coords;
+pub mod crypto;
 pub mod document;
 pub mod entities;
 pub mod eraser;
 pub mod error;
 pub mod history;
+pub mod library;
 pub mod media;
 pub mod settings;
 pub mod shape;
@@ -21,6 +23,10 @@ pub use brush::{
     BrushKind, BrushStyle, Color, EraserMode, EraserSize, InputMode, PaperTemplate, StrokePattern,
 };
 pub use coords::{CanvasPoint, PagePoint, Rect, ScreenPoint, ViewportTransform};
+pub use crypto::{
+    normalize_recovery_key, CryptoHeader, KdfParams, VaultKeySession, CRYPTO_CIPHER_ID,
+    CRYPTO_HEADER_ENTRY, CRYPTO_KDF_ID, CRYPTO_SCHEMA_VERSION,
+};
 pub use document::{sha256_hex, Document, Page, PageId, PageSize, PdfAsset, PdfPageRef};
 pub use entities::{ShapeEdge, ShapeEntity, ShapeId, ShapeKind, TextAlign, TextEntity, TextId};
 pub use eraser::{
@@ -30,6 +36,11 @@ pub use eraser::{
 };
 pub use error::CoreError;
 pub use history::{Command, DirtyRegion, UndoStack};
+pub use library::{
+    default_local_vault_dir, detect_cloud_folders, fold_vietnamese_ascii, matches_vietnamese_query,
+    normalize_path_key, scan_library_folder, CloudFolderInfo, CloudProviderKind, LibraryDocKind,
+    LibraryEntry, LibraryFilter,
+};
 pub use media::{decode_base64, encode_base64, normalize_clipboard_rgba, ImageEntity, ImageId};
 pub use settings::{
     AppLanguage, AppSettings, ShortcutSettings, ToolbarLayout, UiThemeMode, MAX_PEN_SLOTS,
@@ -47,6 +58,11 @@ pub use stroke::{
     compute_bounds, effective_radius, StabilizerPreset, Stroke, StrokeId, StrokeOutlineBuilder,
     StrokePoint, StrokeSmoother,
 };
-pub use swnote::{load_swnote, save_swnote_atomic, SWNOTE_FORMAT_VERSION, SWNOTE_MIMETYPE};
+pub use swnote::{
+    is_swnote_encrypted, load_swnote, load_swnote_with_passphrase, load_swnote_with_recovery_key,
+    read_swnote_summary, save_swnote_atomic, save_swnote_cloud_safe, save_swnote_encrypted_atomic,
+    save_swnote_maybe_encrypted_atomic, FileFingerprint, SaveOutcome, SwnoteSummary,
+    SWNOTE_FORMAT_VERSION, SWNOTE_MIMETYPE,
+};
 pub use tool::{ActiveTool, ToolState};
 pub use xopp::{load_xopp, save_xopp, XoppLoadResult};
