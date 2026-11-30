@@ -7,10 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Planned (v0.9.2+)
-- Skia/Vulkan GPU acceleration upgrade for Linux `IGpuRenderer`.
-- Audio Sync-to-Ink (Opus) with live ink playback highlight.
-- PDF Text Selection & Highlighting, Split-View bi-directional excerpts, and Offline LaTeX (`LaTeXEntity`).
+### Planned (v1.0.0)
+- Hardware-accelerated Skia/Vulkan GPU backend option for Linux `IGpuRenderer`.
+- Final polish, accessibility & Windows/Linux production parity for `v1.0.0`.
+
+## [0.9.2] - 2026-11-30
+
+### Added
+- **Offline LaTeX Math Rendering (`$...$` & `$$...$$`, `swiftnote-core/src/latex.rs`):**
+  - Zero-dependency pure-Rust LaTeX-to-Unicode math typesetter supporting Greek letters, calculus/integral/summation/limit operators, set & logic symbols, `\frac`, `\sqrt`, nested superscripts/subscripts (`e^{-x^2}` → `e⁻ˣ²`), vectors/hats/bars, and blackboard bold (`\mathbb{R}` → `ℝ`) while safely preserving Vietnamese prose and currency literals (`$10`).
+  - Live rendered display in TextBoxes across Windows Direct2D, Linux Cairo/Pango, and searchable Vector PDF export — double-clicking a TextBox seamlessly reveals raw LaTeX for editing.
+  - User-customizable **Auto-Render LaTeX Math (`$...$`)** toggle in **Settings → Canvas**.
+- **Audio Sync-to-Ink (`swiftnote-core/src/audio.rs`, `win32_audio.cpp`, `linux_main.cpp`):**
+  - Record synchronized lecture audio (`Ctrl+Shift+R` or MainMenu) directly inside `.swnote` ZIP containers (`assets/audio/<sha256>.wav`) with automatic E2EE ciphertext caching when notebook encryption is active.
+  - Every stroke written during recording is timestamp-anchored (`StrokeAudioLink`); playing back audio via the floating **Audio Pill** highlights strokes in real time with an Apple Blue ink glow (`Audio Sync Ink Highlight` toggle in **Settings → Canvas**), while maintaining `0%` idle CPU when stopped.
+  - Zero-dependency platform audio bridges: built-in Windows SDK `winmm` (`waveIn`/`PlaySoundW`, 0 external DLLs) and Linux PipeWire/PulseAudio runtime bridge (`parec`/`pw-record` + `paplay`/`pw-play`/`aplay`).
+- **Side-by-Side Split-View (`Ctrl+\`) & PDF Text Extraction (`swiftnote-render/src/pdf_text.rs`):**
+  - Independent dual-camera Split-View with a draggable center divider (`30%–72%`), independent right-pane pan/wheel/zoom, quick page stepping (`< / >`), and one-click **Copy PDF Page Text** extraction straight to the system clipboard (works identically on Windows and Linux).
+- **Linux Cached Dry-Layer Backing Surface Engine (`native/src/platform/linux/linux_renderer.cpp`):**
+  - Bounded 6-page LRU Cairo dry-layer backing surface cache keyed by `(page_id, generation, blackboard, zoom_bucket)` — reducing Linux 240Hz stylus writing & scroll dry-layer compositing to an O(1) ~0.15ms blit with zero new external dependencies.
+
+### Changed
+- **C-ABI Contract:** Bumped `SN_ABI_VERSION` to `5` (`24` layout-verified `#[repr(C)]` structs) adding `SnAudioClipInfo`, `SnInkPrefs.{latex_auto_render, audio_ink_sync_highlight}`, `sn_page_get_text_rendered`, `sn_pdf_extract_page_text`, and `sn_audio_*` entrypoints.
 
 ## [0.9.0] - 2026-11-30
 

@@ -17,9 +17,10 @@ use swiftnote_core::{
 use crate::engine::SnEngine;
 use crate::guard::{cstr_to_str, ffi_guard};
 use crate::types::{
-    SnInkPrefs, SnLibraryEntry, SnOutlineItem, SnSearchHit, SnVaultSettings, SN_CLOUD_CUSTOM,
-    SN_CLOUD_GOOGLE_DRIVE, SN_CLOUD_LOCAL, SN_CLOUD_ONEDRIVE, SN_LIB_DOC_PDF, SN_LIB_DOC_SWNOTE,
-    SN_LIB_DOC_XOPP, SN_LIB_FILTER_ENCRYPTED, SN_LIB_FILTER_PDF, SN_LIB_FILTER_PINNED,
+    SnAudioClipInfo, SnInkPrefs, SnLibraryEntry, SnOutlineItem, SnSearchHit, SnVaultSettings,
+    SN_CLOUD_CUSTOM, SN_CLOUD_GOOGLE_DRIVE, SN_CLOUD_LOCAL, SN_CLOUD_ONEDRIVE, SN_LIB_DOC_PDF,
+    SN_LIB_DOC_SWNOTE, SN_LIB_DOC_XOPP, SN_LIB_FILTER_ENCRYPTED, SN_LIB_FILTER_PDF,
+    SN_LIB_FILTER_PINNED,
 };
 
 fn effective_vault_path(eng: &SnEngine) -> PathBuf {
@@ -512,6 +513,8 @@ pub extern "C" fn sn_ink_prefs_get(engine: *const SnEngine, out_prefs: *mut SnIn
             nib_prediction_enabled: eng.nib_prediction_enabled,
             scribble_erase_enabled: eng.scribble_erase_enabled,
             laser_spotlight: eng.laser_spotlight,
+            latex_auto_render: eng.latex_auto_render,
+            audio_ink_sync_highlight: eng.audio_ink_sync_highlight,
             pressure_gamma: eng.pressure_gamma,
         };
     })
@@ -529,17 +532,212 @@ pub extern "C" fn sn_ink_prefs_set(engine: *mut SnEngine, prefs: SnInkPrefs) {
         } else {
             1.0
         };
-        let gamma_changed = (eng.pressure_gamma - new_gamma).abs() > 1e-4;
+        let visual_changed = (eng.pressure_gamma - new_gamma).abs() > 1e-4
+            || eng.latex_auto_render != prefs.latex_auto_render;
         eng.nib_prediction_enabled = prefs.nib_prediction_enabled;
         eng.scribble_erase_enabled = prefs.scribble_erase_enabled;
         eng.laser_spotlight = prefs.laser_spotlight;
+        eng.latex_auto_render = prefs.latex_auto_render;
+        eng.audio_ink_sync_highlight = prefs.audio_ink_sync_highlight;
         eng.pressure_gamma = new_gamma;
-        if gamma_changed {
+        if visual_changed {
             let pids: Vec<_> = eng.doc.pages().iter().map(|p| p.id).collect();
             for pid in pids {
                 eng.bump_page_gen(pid);
             }
         }
+    })
+}
+
+/// Returns display-ready UTF-8 text for a `TextEntity` (rendering inline/display `$...$` LaTeX
+/// math when `latex_auto_render` is enabled; raw source remains untouched for editing).
+#[no_mangle]
+pub extern "C" fn sn_page_get_text_rendered(
+    engine: *const SnEngine,
+    page_index: usize,
+    text_id: u64,
+    out_buf: *mut c_char,
+    buf_cap: usize,
+) -> usize {
+    ffi_guard(|| {
+        // SAFETY: C-ABI caller passes valid pointers (or null, checked immediately).
+        let Some(eng) = (unsafe { engine.as_ref() }) else {
+            return 0;
+        };
+        let Some(page) = eng.doc.pages().get(page_index) else {
+            return 0;
+        };
+        let Some(txt) = page.get_text(swiftnote_core::TextId(text_id)) else {
+            return 0;
+        };
+        if eng.latex_auto_render && swiftnote_core::contains_latex_math(&txt.text) {
+            let rendered = swiftnote_core::render_latex_inline(&txt.text);
+            SnEngine::copy_str_to_c(&rendered, out_buf, buf_cap)
+        } else {
+            SnEngine::copy_str_to_c(&txt.text, out_buf, buf_cap)
+        }
+    })
+}
+
+/// Extracts readable UTF-8 text from an embedded PDF page (if present) for copy or Split-View excerpt.
+#[no_mangle]
+pub extern "C" fn sn_pdf_extract_page_text(
+    engine: *const SnEngine,
+    page_index: usize,
+    out_buf: *mut c_char,
+    buf_cap: usize,
+) -> usize {
+    ffi_guard(|| {
+        // SAFETY: C-ABI caller passes valid pointers (or null, checked immediately).
+        let Some(eng) = (unsafe { engine.as_ref() }) else {
+            return 0;
+        };
+        let text = swiftnote_render::extract_doc_page_pdf_text(&eng.doc, page_index);
+        SnEngine::copy_str_to_c(&text, out_buf, buf_cap)
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn sn_audio_set_recording_state(
+    engine: *mut SnEngine,
+    active: bool,
+    started_at_ms: u64,
+) {
+    ffi_guard(|| {
+        // SAFETY: C-ABI caller passes a valid aligned pointer (or null, checked immediately).
+        let Some(eng) = (unsafe { engine.as_mut() }) else {
+            return;
+        };
+        eng.audio_recording_active = active;
+        if active {
+            eng.audio_recording_started_ms = started_at_ms;
+            eng.pending_audio_links.clear();
+        }
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn sn_audio_commit_clip_pcm16(
+    engine: *mut SnEngine,
+    label_utf8: *const c_char,
+    sample_rate: u32,
+    channels: u16,
+    samples: *const i16,
+    sample_count: usize,
+    started_at_ms: u64,
+) -> i32 {
+    ffi_guard(|| {
+        // SAFETY: C-ABI caller passes valid pointers (or null, checked immediately).
+        let Some(eng) = (unsafe { engine.as_mut() }) else {
+            return -1;
+        };
+        if samples.is_null() || sample_count == 0 {
+            eng.audio_recording_active = false;
+            eng.pending_audio_links.clear();
+            return -1;
+        }
+        // SAFETY: caller guarantees `samples` points to `sample_count` valid `i16` values.
+        let pcm = unsafe { std::slice::from_raw_parts(samples, sample_count) };
+        let label = cstr_to_str(label_utf8).unwrap_or("Lecture Audio");
+        let wav = swiftnote_core::build_wav_pcm16(sample_rate, channels, pcm);
+        let clip_id = eng.doc.add_audio_clip(label, started_at_ms, wav);
+        let pending = std::mem::take(&mut eng.pending_audio_links);
+        for (pid, sid, off_ms) in pending {
+            eng.doc.add_audio_link(pid, sid, clip_id.clone(), off_ms);
+        }
+        eng.audio_recording_active = false;
+        eng.mark_doc_mutated();
+        (eng.doc.audio_clips.len().saturating_sub(1)) as i32
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn sn_audio_clip_count(engine: *const SnEngine) -> usize {
+    ffi_guard(|| {
+        // SAFETY: C-ABI caller passes a valid aligned pointer (or null, checked immediately).
+        let Some(eng) = (unsafe { engine.as_ref() }) else {
+            return 0;
+        };
+        eng.doc.audio_clips.len()
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn sn_audio_get_clip_info(
+    engine: *const SnEngine,
+    index: usize,
+    out_info: *mut SnAudioClipInfo,
+    out_label: *mut c_char,
+    label_cap: usize,
+) -> bool {
+    ffi_guard(|| {
+        // SAFETY: C-ABI caller passes valid pointers (or null, checked immediately).
+        let Some(eng) = (unsafe { engine.as_ref() }) else {
+            return false;
+        };
+        let Some(clip) = eng.doc.audio_clips.get(index) else {
+            return false;
+        };
+        if let Some(out) = unsafe { out_info.as_mut() } {
+            *out = SnAudioClipInfo {
+                started_at_ms: clip.started_at_ms,
+                duration_ms: clip.duration_ms,
+                byte_len: clip.wav_bytes.len(),
+            };
+        }
+        SnEngine::copy_str_to_c(&clip.label, out_label, label_cap);
+        true
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn sn_audio_get_clip_wav_bytes(
+    engine: *const SnEngine,
+    index: usize,
+    out_ptr: *mut *const u8,
+    out_len: *mut usize,
+) -> bool {
+    ffi_guard(|| {
+        // SAFETY: C-ABI caller passes valid pointers (or null, checked immediately).
+        let Some(eng) = (unsafe { engine.as_ref() }) else {
+            return false;
+        };
+        let Some(clip) = eng.doc.audio_clips.get(index) else {
+            return false;
+        };
+        if let Some(p) = unsafe { out_ptr.as_mut() } {
+            *p = clip.wav_bytes.as_ptr();
+        }
+        if let Some(l) = unsafe { out_len.as_mut() } {
+            *l = clip.wav_bytes.len();
+        }
+        true
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn sn_audio_set_playback_highlight(
+    engine: *mut SnEngine,
+    active: bool,
+    clip_index: usize,
+    playhead_ms: u64,
+) {
+    ffi_guard(|| {
+        // SAFETY: C-ABI caller passes a valid aligned pointer (or null, checked immediately).
+        let Some(eng) = (unsafe { engine.as_mut() }) else {
+            return;
+        };
+        if active {
+            if let Some(clip) = eng.doc.audio_clips.get(clip_index) {
+                eng.audio_playback_active = true;
+                eng.audio_playback_clip_id = clip.id.clone();
+                eng.audio_playback_ms = playhead_ms;
+                return;
+            }
+        }
+        eng.audio_playback_active = false;
+        eng.audio_playback_clip_id.clear();
+        eng.audio_playback_ms = 0;
     })
 }
 

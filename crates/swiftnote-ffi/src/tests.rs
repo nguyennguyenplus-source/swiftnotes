@@ -590,7 +590,7 @@ fn ffi_abi_version_and_layout_match_rust_sizes() {
     sn_abi_layout(&mut layout);
     assert_eq!(layout, SnAbiLayout::current());
     assert_eq!(layout.abi_version, SN_ABI_VERSION);
-    assert_eq!(layout.struct_count, 23);
+    assert_eq!(layout.struct_count, 24);
     assert!(layout.sz_rect > 0);
     assert!(layout.sz_tool_state > 0);
     assert!(layout.sz_vault_settings > 0);
@@ -598,6 +598,7 @@ fn ffi_abi_version_and_layout_match_rust_sizes() {
     assert!(layout.sz_outline_item > 0);
     assert!(layout.sz_ink_prefs > 0);
     assert!(layout.sz_search_hit > 0);
+    assert!(layout.sz_audio_clip_info > 0);
 }
 
 #[test]
@@ -786,13 +787,17 @@ fn ffi_v090_ink_prefs_prediction_scribble_erase_and_search() {
     let eng = sn_engine_new();
     assert!(!eng.is_null());
 
-    // 1. ABI v4 layout check
+    // 1. ABI v5 layout check
     let mut layout = SnAbiLayout::default();
     sn_abi_layout(&mut layout);
-    assert_eq!(layout.abi_version, 4);
-    assert_eq!(layout.struct_count, 23);
+    assert_eq!(layout.abi_version, 5);
+    assert_eq!(layout.struct_count, 24);
     assert_eq!(layout.sz_ink_prefs, std::mem::size_of::<SnInkPrefs>());
     assert_eq!(layout.sz_search_hit, std::mem::size_of::<SnSearchHit>());
+    assert_eq!(
+        layout.sz_audio_clip_info,
+        std::mem::size_of::<SnAudioClipInfo>()
+    );
 
     // 2. Ink prefs roundtrip + gamma clamping
     let mut prefs = SnInkPrefs::default();
@@ -935,4 +940,225 @@ fn ffi_v090_ink_prefs_prediction_scribble_erase_and_search() {
     assert!(snip.contains("giải tích"));
 
     sn_engine_free(eng);
+}
+
+#[test]
+fn ffi_v092_latex_render_audio_sync_and_swnote_roundtrip() {
+    let eng = sn_engine_new();
+    assert!(!eng.is_null());
+
+    // 1. LaTeX auto-render toggle in SnInkPrefs + sn_page_get_text_rendered
+    let mut prefs = SnInkPrefs::default();
+    sn_ink_prefs_get(eng, &mut prefs);
+    assert!(prefs.latex_auto_render);
+    assert!(prefs.audio_ink_sync_highlight);
+
+    let font = std::ffi::CString::new("Plus Jakarta Sans").unwrap();
+    let tid = sn_text_create(
+        eng,
+        0,
+        60.0,
+        60.0,
+        360.0,
+        48.0,
+        SnColor {
+            r: 0,
+            g: 0,
+            b: 0,
+            a: 255,
+        },
+        font.as_ptr(),
+        18.0,
+    );
+    assert!(tid > 0);
+    let raw_latex = std::ffi::CString::new(r"Tích phân: $$\int_0^\infty e^{-x^2} dx$$").unwrap();
+    assert!(sn_text_set_content(
+        eng,
+        0,
+        tid,
+        raw_latex.as_ptr(),
+        48.0,
+        true
+    ));
+
+    let mut out_buf = [0 as c_char; 256];
+    let n1 = sn_page_get_text_rendered(eng, 0, tid, out_buf.as_mut_ptr(), out_buf.len());
+    assert!(n1 > 0);
+    let rendered = unsafe { CStr::from_ptr(out_buf.as_ptr()) }
+        .to_str()
+        .unwrap();
+    assert!(
+        rendered.contains('∫'),
+        "expected integral sign, got {rendered:?}"
+    );
+    assert!(
+        rendered.contains('∞'),
+        "expected infinity sign, got {rendered:?}"
+    );
+    assert!(!rendered.contains("$$"));
+
+    // Turning latex_auto_render off returns raw LaTeX verbatim
+    prefs.latex_auto_render = false;
+    sn_ink_prefs_set(eng, prefs);
+    let n2 = sn_page_get_text_rendered(eng, 0, tid, out_buf.as_mut_ptr(), out_buf.len());
+    assert!(n2 > 0);
+    let raw_back = unsafe { CStr::from_ptr(out_buf.as_ptr()) }
+        .to_str()
+        .unwrap();
+    assert!(raw_back.contains(r"\int_0^\infty"));
+
+    // 2. Audio Sync-to-Ink: record session -> draw stroke -> commit PCM16 -> save/load .swnote (plain & E2EE)
+    sn_audio_set_recording_state(eng, true, 1000);
+    let p0 = SnInputSample {
+        canvas_x: -200.0,
+        canvas_y: 120.0,
+        pressure: 0.6,
+        tilt_x: 0.0,
+        tilt_y: 0.0,
+        timestamp_ms: 1450,
+    };
+    assert_eq!(sn_ink_begin(eng, p0, false), 0);
+    let samples = [
+        SnInputSample {
+            canvas_x: -160.0,
+            canvas_y: 120.0,
+            pressure: 0.6,
+            tilt_x: 0.0,
+            tilt_y: 0.0,
+            timestamp_ms: 1480,
+        },
+        SnInputSample {
+            canvas_x: -120.0,
+            canvas_y: 120.0,
+            pressure: 0.6,
+            tilt_x: 0.0,
+            tilt_y: 0.0,
+            timestamp_ms: 1510,
+        },
+    ];
+    assert!(sn_ink_push_samples(
+        eng,
+        samples.as_ptr(),
+        samples.len(),
+        false
+    ));
+    let commit = sn_ink_end(eng, false);
+    assert!(commit.committed);
+    assert!(commit.stroke_id > 0);
+
+    // Commit 1 second of 16kHz mono PCM16 audio
+    let pcm: Vec<i16> = (0..16_000).map(|i| ((i % 64) as i16) * 120).collect();
+    let label = std::ffi::CString::new("Bài giảng 1").unwrap();
+    let clip_idx = sn_audio_commit_clip_pcm16(
+        eng,
+        label.as_ptr(),
+        16_000,
+        1,
+        pcm.as_ptr(),
+        pcm.len(),
+        1_700_000_000_000,
+    );
+    assert_eq!(clip_idx, 0);
+    assert_eq!(sn_audio_clip_count(eng), 1);
+
+    let mut info = SnAudioClipInfo::default();
+    let mut lbl_buf = [0 as c_char; 64];
+    assert!(sn_audio_get_clip_info(
+        eng,
+        0,
+        &mut info,
+        lbl_buf.as_mut_ptr(),
+        lbl_buf.len()
+    ));
+    assert_eq!(info.started_at_ms, 1_700_000_000_000);
+    assert_eq!(info.duration_ms, 1000);
+    assert_eq!(info.byte_len, 44 + 16_000 * 2);
+
+    // Save plain .swnote and reload in fresh engine
+    let tmp_plain = std::env::temp_dir().join(format!(
+        "swiftnote_v092_audio_plain_{}.swnote",
+        std::process::id()
+    ));
+    let c_plain = std::ffi::CString::new(tmp_plain.to_str().unwrap()).unwrap();
+    assert!(sn_doc_save_swnote(eng, c_plain.as_ptr()));
+
+    // Also test E2EE encrypted .swnote audio roundtrip!
+    let pw = std::ffi::CString::new("SwiftNoteV092!").unwrap();
+    let mut rec_buf = [0 as c_char; 128];
+    assert!(sn_doc_enable_encryption(
+        eng,
+        pw.as_ptr(),
+        rec_buf.as_mut_ptr(),
+        rec_buf.len()
+    ));
+    let tmp_enc = std::env::temp_dir().join(format!(
+        "swiftnote_v092_audio_enc_{}.swnote",
+        std::process::id()
+    ));
+    let c_enc = std::ffi::CString::new(tmp_enc.to_str().unwrap()).unwrap();
+    assert!(sn_doc_save_swnote(eng, c_enc.as_ptr()));
+
+    let eng2 = sn_engine_new();
+    assert!(sn_doc_load_swnote_passphrase(
+        eng2,
+        c_enc.as_ptr(),
+        pw.as_ptr()
+    ));
+    assert_eq!(sn_audio_clip_count(eng2), 1);
+
+    let mut wav_ptr: *const u8 = std::ptr::null();
+    let mut wav_len: usize = 0;
+    assert!(sn_audio_get_clip_wav_bytes(
+        eng2,
+        0,
+        &mut wav_ptr,
+        &mut wav_len
+    ));
+    assert!(!wav_ptr.is_null());
+    assert_eq!(wav_len, 44 + 16_000 * 2);
+
+    // Playback highlight near offset ~500ms highlights the linked stroke via view.selected!
+    sn_audio_set_playback_highlight(eng2, true, 0, 500);
+    extern "C" fn collect_selected(view: *const SnStrokeView, ud: *mut c_void) {
+        let v = unsafe { &*view };
+        let out = unsafe { &mut *(ud as *mut Vec<(u64, bool)>) };
+        out.push((v.id, v.selected));
+    }
+    let mut seen: Vec<(u64, bool)> = Vec::new();
+    let q = SnRect {
+        min_x: 0.0,
+        min_y: 0.0,
+        max_x: 900.0,
+        max_y: 1100.0,
+    };
+    sn_page_for_each_stroke_meta_in_rect(
+        eng2,
+        0,
+        q,
+        Some(collect_selected),
+        (&mut seen as *mut Vec<(u64, bool)>).cast::<c_void>(),
+    );
+    assert_eq!(seen.len(), 1);
+    assert!(
+        seen[0].1,
+        "stroke drawn at t=510ms must glow selected when playback is at 500ms"
+    );
+
+    // Moving playback away (> 2000ms) clears glow highlight
+    sn_audio_set_playback_highlight(eng2, true, 0, 3000);
+    seen.clear();
+    sn_page_for_each_stroke_meta_in_rect(
+        eng2,
+        0,
+        q,
+        Some(collect_selected),
+        (&mut seen as *mut Vec<(u64, bool)>).cast::<c_void>(),
+    );
+    assert_eq!(seen.len(), 1);
+    assert!(!seen[0].1);
+
+    let _ = std::fs::remove_file(&tmp_plain);
+    let _ = std::fs::remove_file(&tmp_enc);
+    sn_engine_free(eng);
+    sn_engine_free(eng2);
 }

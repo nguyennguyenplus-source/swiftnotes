@@ -33,6 +33,7 @@ static_assert(std::is_standard_layout_v<SnLibraryEntry>, "SnLibraryEntry must be
 static_assert(std::is_standard_layout_v<SnOutlineItem>, "SnOutlineItem must be standard-layout");
 static_assert(std::is_standard_layout_v<SnInkPrefs>, "SnInkPrefs must be standard-layout");
 static_assert(std::is_standard_layout_v<SnSearchHit>, "SnSearchHit must be standard-layout");
+static_assert(std::is_standard_layout_v<SnAudioClipInfo>, "SnAudioClipInfo must be standard-layout");
 static_assert(std::is_standard_layout_v<SnAbiLayout>, "SnAbiLayout must be standard-layout");
 
 namespace {
@@ -79,10 +80,11 @@ void test_abi_v4_contract() {
     CHECK(sn_abi_version() == SN_ABI_VERSION, "sn_abi_version matches SN_ABI_VERSION");
     SnAbiLayout rust{};
     sn_abi_layout(&rust);
-    CHECK(rust.abi_version == 4u, "ABI version is 4");
-    CHECK(rust.struct_count == 23u, "All 23 repr(C) structs verified");
+    CHECK(rust.abi_version == 5u, "ABI version is 5");
+    CHECK(rust.struct_count == 24u, "All 24 repr(C) structs verified");
     CHECK(rust.sz_ink_prefs == sizeof(SnInkPrefs), "sizeof(SnInkPrefs) matches Rust");
     CHECK(rust.sz_search_hit == sizeof(SnSearchHit), "sizeof(SnSearchHit) matches Rust");
+    CHECK(rust.sz_audio_clip_info == sizeof(SnAudioClipInfo), "sizeof(SnAudioClipInfo) matches Rust");
     CHECK(rust.sz_outline_item == sizeof(SnOutlineItem), "sizeof(SnOutlineItem) matches Rust");
     CHECK(rust.sz_tool_state == sizeof(SnToolState), "sizeof(SnToolState) matches Rust");
 }

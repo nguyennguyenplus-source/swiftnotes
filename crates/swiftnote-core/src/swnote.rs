@@ -24,8 +24,9 @@ use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
 use crate::crypto::{CryptoHeader, VaultKeySession, CRYPTO_HEADER_ENTRY};
 use crate::{
-    sha256_hex, write_atomic_with, Color, CoreError, Document, ImageEntity, ImageId, Page, PageId,
-    PageSize, PaperTemplate, PdfAsset, PdfPageRef, ShapeEntity, Stroke, TextEntity,
+    sha256_hex, write_atomic_with, AudioClip, Color, CoreError, Document, ImageEntity, ImageId,
+    Page, PageId, PageSize, PaperTemplate, PdfAsset, PdfPageRef, ShapeEntity, Stroke,
+    StrokeAudioLink, TextEntity,
 };
 
 pub const SWNOTE_FORMAT_VERSION: u32 = 1;
@@ -38,6 +39,15 @@ struct SwnotePdfEntry {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+struct SwnoteAudioEntry {
+    id: String,
+    label: String,
+    sha256: String,
+    started_at_ms: u64,
+    duration_ms: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 struct SwnoteManifest {
     format_version: u32,
     #[serde(default = "default_created_by")]
@@ -47,6 +57,10 @@ struct SwnoteManifest {
     page_order: Vec<u64>,
     #[serde(default)]
     pdf_assets: Vec<SwnotePdfEntry>,
+    #[serde(default)]
+    audio_clips: Vec<SwnoteAudioEntry>,
+    #[serde(default)]
+    audio_links: Vec<StrokeAudioLink>,
     #[serde(flatten)]
     extensions: BTreeMap<String, serde_json::Value>,
 }
@@ -453,6 +467,36 @@ fn write_swnote_to_file(
         }
     }
 
+    // 2b. Write embedded Audio Sync-to-Ink WAV clips (compressed or encrypted-cached under E2EE!)
+    let mut audio_entries = Vec::with_capacity(doc.audio_clips.len());
+    let mut written_audio: HashSet<String> = HashSet::new();
+    for clip in &doc.audio_clips {
+        audio_entries.push(SwnoteAudioEntry {
+            id: clip.id.clone(),
+            label: clip.label.clone(),
+            sha256: clip.sha256.clone(),
+            started_at_ms: clip.started_at_ms,
+            duration_ms: clip.duration_ms,
+        });
+        if written_audio.insert(clip.sha256.clone()) {
+            let logical_name = format!("assets/audio/{}.wav", clip.sha256);
+            if let Some(sess) = session {
+                let enc_name = format!("{logical_name}.enc");
+                let cache_key = format!("audio:{}", clip.sha256);
+                let ct = sess.encrypt_or_reuse_asset(&cache_key, &logical_name, &clip.wav_bytes)?;
+                zip.start_file(&enc_name, stored)
+                    .map_err(|e| CoreError::Storage(format!("zip enc audio start: {e}")))?;
+                zip.write_all(&ct)
+                    .map_err(|e| CoreError::Storage(format!("zip enc audio write: {e}")))?;
+            } else {
+                zip.start_file(&logical_name, deflated)
+                    .map_err(|e| CoreError::Storage(format!("zip audio start: {e}")))?;
+                zip.write_all(&clip.wav_bytes)
+                    .map_err(|e| CoreError::Storage(format!("zip audio write: {e}")))?;
+            }
+        }
+    }
+
     // 4. Manifest
     let manifest = SwnoteManifest {
         format_version: SWNOTE_FORMAT_VERSION,
@@ -461,6 +505,8 @@ fn write_swnote_to_file(
         page_gap: doc.page_gap,
         page_order,
         pdf_assets: pdf_entries,
+        audio_clips: audio_entries,
+        audio_links: doc.audio_links.clone(),
         extensions: doc.extensions.clone(),
     };
     let manifest_json = serde_json::to_vec_pretty(&manifest)
@@ -718,8 +764,46 @@ fn read_swnote_from_archive(
         pages.push(page);
     }
 
+    // 2b. Load embedded Audio Sync-to-Ink clips (if present)
+    let mut audio_clips = Vec::with_capacity(manifest.audio_clips.len());
+    for entry in &manifest.audio_clips {
+        let logical_name = format!("assets/audio/{}.wav", entry.sha256);
+        let loaded = if let Some(sess) = session {
+            let zip_name = format!("{logical_name}.enc");
+            if let Ok(mut af) = archive.by_name(&zip_name) {
+                let mut ct = Vec::with_capacity(af.size() as usize);
+                af.read_to_end(&mut ct)
+                    .map_err(|e| CoreError::Storage(format!("read audio {zip_name}: {e}")))?;
+                let plain = sess.decrypt_entry(&logical_name, &ct)?;
+                sess.cache_encrypted_asset(format!("audio:{}", entry.sha256), ct);
+                Some(plain)
+            } else {
+                None
+            }
+        } else if let Ok(mut af) = archive.by_name(&logical_name) {
+            let mut raw = Vec::with_capacity(af.size() as usize);
+            af.read_to_end(&mut raw)
+                .map_err(|e| CoreError::Storage(format!("read audio {logical_name}: {e}")))?;
+            Some(raw)
+        } else {
+            None
+        };
+        if let Some(wav_bytes) = loaded {
+            audio_clips.push(AudioClip {
+                id: entry.id.clone(),
+                label: entry.label.clone(),
+                sha256: entry.sha256.clone(),
+                started_at_ms: entry.started_at_ms,
+                duration_ms: entry.duration_ms,
+                wav_bytes: Arc::from(wav_bytes.into_boxed_slice()),
+            });
+        }
+    }
+
     let mut doc = Document::from_pages(manifest.title, manifest.page_gap, pages);
     doc.pdf_assets = pdf_assets;
+    doc.audio_clips = audio_clips;
+    doc.audio_links = manifest.audio_links;
     doc.extensions = manifest.extensions;
     Ok(doc)
 }
@@ -882,6 +966,8 @@ mod tests {
                     sha256: "deadbeef".to_string(),
                     filename: "gone.pdf".to_string(),
                 }],
+                audio_clips: Vec::new(),
+                audio_links: Vec::new(),
                 extensions: BTreeMap::new(),
             };
             zip.start_file("manifest.json", deflated).unwrap();
@@ -908,6 +994,8 @@ mod tests {
                 page_gap: 28.0,
                 page_order: vec![1],
                 pdf_assets: Vec::new(),
+                audio_clips: Vec::new(),
+                audio_links: Vec::new(),
                 extensions: BTreeMap::new(),
             };
             zip.start_file("manifest.json", deflated).unwrap();

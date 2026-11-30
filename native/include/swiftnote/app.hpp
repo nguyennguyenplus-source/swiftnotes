@@ -160,7 +160,12 @@ private:
     [[nodiscard]] float top_chrome_clearance() const noexcept;
     [[nodiscard]] float canvas_top_y() const noexcept;
     [[nodiscard]] float canvas_left() const noexcept { return focus_mode_ ? 0.0f : sidebar_visual_w_; }
-    [[nodiscard]] float canvas_width() const noexcept { return std::max(120.0f, viewport_w_ - canvas_left()); }
+    [[nodiscard]] float canvas_width() const noexcept {
+        const float full_w = std::max(120.0f, viewport_w_ - canvas_left());
+        return split_view_active_ ? std::max(200.0f, full_w * split_ratio_ - 3.0f) : full_w;
+    }
+    [[nodiscard]] float split_right_left() const noexcept { return canvas_left() + canvas_width() + 6.0f; }
+    [[nodiscard]] float split_right_width() const noexcept { return std::max(160.0f, viewport_w_ - split_right_left()); }
     [[nodiscard]] bool  is_blackboard() const noexcept;
     [[nodiscard]] bool  effective_dark_ui() const noexcept;
     [[nodiscard]] bool  is_vi() const noexcept;
@@ -276,6 +281,17 @@ private:
     void action_toggle_blackboard();
     void action_toggle_focus_mode();
     void action_toggle_fullscreen();
+    void action_toggle_split_view();
+    void action_copy_pdf_page_text(size_t page_index);
+    void action_audio_toggle_record();
+    void action_audio_toggle_play(size_t clip_index = 0);
+    void action_audio_stop_playback();
+    void clamp_split_camera();
+    void render_split_reference_pane(IGpuRenderer& r);
+    bool handle_split_pane_click(float sx, float sy);
+    void render_audio_pill(IGpuRenderer& r);
+    bool handle_audio_pill_click(float sx, float sy);
+    size_t current_page_for_camera(const Camera& cam) const;
 
     SnEngine*     engine_ = nullptr;
     IGpuRenderer* renderer_ = nullptr;
@@ -308,8 +324,8 @@ private:
     int   pressed_action_ = 0;         // currently depressed toolbar action
     float press_scale_ = 1.0f;         // 1.0 -> 0.92 tactile press depression
     float settings_tab_anim_ = 0.0f;   // smooth sliding sidebar selection pill
-    // Animated iOS switch positions [0]=blackboard, [1]=focus, [2]=hold_shape, [3]=back_to_pen, [4]=palm_rej, [5]=paper_all, [6]=auto_save, [7]=eraser_pencil_only, [8]=cloud_conflict_safe, [9]=e2ee_auto_lock, [10]=nib_prediction, [11]=scribble_erase, [12]=laser_spotlight
-    std::array<float, 13> switch_anim_{0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 1.0f, 1.0f, 0.0f, 1.0f, 0.0f, 1.0f, 0.0f, 0.0f};
+    // Animated iOS switch positions [0]=blackboard, [1]=focus, [2]=hold_shape, [3]=back_to_pen, [4]=palm_rej, [5]=paper_all, [6]=auto_save, [7]=eraser_pencil_only, [8]=cloud_conflict_safe, [9]=e2ee_auto_lock, [10]=nib_prediction, [11]=scribble_erase, [12]=laser_spotlight, [13]=latex_auto_render, [14]=audio_ink_sync
+    std::array<float, 15> switch_anim_{0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 1.0f, 1.0f, 0.0f, 1.0f, 0.0f, 1.0f, 0.0f, 0.0f, 1.0f, 1.0f};
     // Smooth sliding segmented-control pills [0]=theme, [1]=sidebar, [2]=lang, [3]=stabilizer, [4]=brush_kind, [5]=pattern
     std::array<float, 6> seg_anim_{0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
 
@@ -551,6 +567,27 @@ private:
     int32_t                  find_cur_idx_ = -1;
     RectF                    find_bar_rect_{};
     std::vector<UiHitTarget> find_bar_hits_;
+
+    // Side-by-Side Split-View (Ctrl+\) state — independent Reference/PDF right pane
+    bool                     split_view_active_ = false;
+    float                    split_ratio_ = 0.52f;
+    bool                     split_dragging_divider_ = false;
+    bool                     split_panning_ = false;
+    float                    split_pan_last_sx_ = 0.0f;
+    float                    split_pan_last_sy_ = 0.0f;
+    Camera                   split_camera_{};
+    std::vector<UiHitTarget> split_pane_hits_;
+
+    // Audio Sync-to-Ink floating pill & session state
+    bool                     audio_recording_ = false;
+    uint64_t                 audio_rec_start_ms_ = 0;
+    bool                     audio_playing_ = false;
+    size_t                   audio_play_clip_idx_ = 0;
+    uint64_t                 audio_play_start_ms_ = 0;
+    uint64_t                 audio_play_duration_ms_ = 0;
+    uint64_t                 audio_last_sync_tick_ms_ = 0;
+    RectF                    audio_pill_rect_{};
+    std::vector<UiHitTarget> audio_pill_hits_;
 
     // Pre-allocated scratch buffer for zero-alloc batched FFI input
     std::vector<SnInputSample> input_scratch_;

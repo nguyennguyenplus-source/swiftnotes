@@ -10,7 +10,7 @@ use swiftnote_core::{
 
 /// Monotonically incremented whenever any `#[repr(C)]` struct layout or `extern "C"` signature
 /// changes across the Rust ↔ C++20 boundary.
-pub const SN_ABI_VERSION: u32 = 4;
+pub const SN_ABI_VERSION: u32 = 5;
 
 /// Exact byte-size table of all `#[repr(C)]` FFI structs exposed across `swiftnote_ffi.h`.
 /// Verified at runtime by C++ tests (`SwiftNoteS_Tests`) to catch silent struct/padding drift.
@@ -42,6 +42,7 @@ pub struct SnAbiLayout {
     pub sz_outline_item: usize,
     pub sz_ink_prefs: usize,
     pub sz_search_hit: usize,
+    pub sz_audio_clip_info: usize,
 }
 
 impl SnAbiLayout {
@@ -49,7 +50,7 @@ impl SnAbiLayout {
         use std::mem::size_of;
         Self {
             abi_version: SN_ABI_VERSION,
-            struct_count: 23,
+            struct_count: 24,
             sz_rect: size_of::<SnRect>(),
             sz_color: size_of::<SnColor>(),
             sz_brush_style: size_of::<SnBrushStyle>(),
@@ -73,6 +74,7 @@ impl SnAbiLayout {
             sz_outline_item: size_of::<SnOutlineItem>(),
             sz_ink_prefs: size_of::<SnInkPrefs>(),
             sz_search_hit: size_of::<SnSearchHit>(),
+            sz_audio_clip_info: size_of::<SnAudioClipInfo>(),
         }
     }
 }
@@ -83,6 +85,8 @@ pub struct SnInkPrefs {
     pub nib_prediction_enabled: bool,
     pub scribble_erase_enabled: bool,
     pub laser_spotlight: bool,
+    pub latex_auto_render: bool,
+    pub audio_ink_sync_highlight: bool,
     pub pressure_gamma: f32,
 }
 
@@ -92,6 +96,14 @@ pub struct SnSearchHit {
     pub page_index: usize,
     pub entity_id: u64,
     pub is_pdf: bool,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SnAudioClipInfo {
+    pub started_at_ms: u64,
+    pub duration_ms: u64,
+    pub byte_len: usize,
 }
 
 #[repr(C)]

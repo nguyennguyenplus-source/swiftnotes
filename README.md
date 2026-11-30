@@ -53,9 +53,9 @@ Draw roughly and hold the pen, and your sketch snaps into a clean shape. Shapes 
 
 <img src="docs/images/shapes.png" alt="Editable shapes and 3D solids" width="800">
 
-### Text, with Vietnamese typing built in
+### Text, Offline LaTeX Math (`$...$`), Audio Sync & Split-View
 
-Click anywhere to add a text box. Choose from 7 fonts, bold, italic, underline, alignment and bullet lists.
+Click anywhere to add a text box with full Vietnamese typing (UniKey/EVKey/Fcitx5/IBus), 7 fonts, bold, italic, underline, alignment, bullet lists, and **offline LaTeX math rendering** (`$...$` / `$$...$$`, e.g., `$$\int_0^\infty e^{-x^2} dx$$` rendered live and exported to Vector PDF). Press `Ctrl+\` for **Side-by-Side Split-View** with a draggable divider and one-click **Copy PDF Page Text**, or `Ctrl+Shift+R` for **Audio Sync-to-Ink** lecture recording that highlights your handwritten strokes in sync with playback.
 
 ### Select, move and format
 
@@ -88,7 +88,7 @@ Click the **Swift note** logo to open your Notebook Library with instant **Vietn
 
 ## Download
 
-> Swift note is in active development (`v0.9.0`). Portable Windows & Linux x64 builds and checksums are published on the [Releases](https://github.com/nguyennguyenplus-source/swiftnotes/releases) page.
+> Swift note is in active development (`v0.9.2`). Portable Windows & Linux x64 builds and checksums are published on the [Releases](https://github.com/nguyennguyenplus-source/swiftnotes/releases) page.
 
 | Platform | Status |
 |---|---|

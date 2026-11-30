@@ -42,6 +42,7 @@ static_assert(std::is_standard_layout_v<SnLibraryEntry>, "SnLibraryEntry must be
 static_assert(std::is_standard_layout_v<SnOutlineItem>, "SnOutlineItem must be standard-layout for C-ABI");
 static_assert(std::is_standard_layout_v<SnInkPrefs>, "SnInkPrefs must be standard-layout for C-ABI");
 static_assert(std::is_standard_layout_v<SnSearchHit>, "SnSearchHit must be standard-layout for C-ABI");
+static_assert(std::is_standard_layout_v<SnAudioClipInfo>, "SnAudioClipInfo must be standard-layout for C-ABI");
 static_assert(std::is_standard_layout_v<SnAbiLayout>, "SnAbiLayout must be standard-layout for C-ABI");
 
 namespace {
@@ -296,7 +297,7 @@ void test_ffi_abi_layout_contract() {
     SnAbiLayout rust{};
     sn_abi_layout(&rust);
     CHECK(rust.abi_version == SN_ABI_VERSION, "SnAbiLayout.abi_version matches header");
-    CHECK(rust.struct_count == 23u, "SnAbiLayout covers all 23 repr(C) FFI structs");
+    CHECK(rust.struct_count == 24u, "SnAbiLayout covers all 24 repr(C) FFI structs");
     CHECK(rust.sz_rect == sizeof(SnRect), "sizeof(SnRect) matches Rust");
     CHECK(rust.sz_color == sizeof(SnColor), "sizeof(SnColor) matches Rust");
     CHECK(rust.sz_brush_style == sizeof(SnBrushStyle), "sizeof(SnBrushStyle) matches Rust");
@@ -320,6 +321,7 @@ void test_ffi_abi_layout_contract() {
     CHECK(rust.sz_outline_item == sizeof(SnOutlineItem), "sizeof(SnOutlineItem) matches Rust");
     CHECK(rust.sz_ink_prefs == sizeof(SnInkPrefs), "sizeof(SnInkPrefs) matches Rust");
     CHECK(rust.sz_search_hit == sizeof(SnSearchHit), "sizeof(SnSearchHit) matches Rust");
+    CHECK(rust.sz_audio_clip_info == sizeof(SnAudioClipInfo), "sizeof(SnAudioClipInfo) matches Rust");
 }
 
 void test_app_controller_inking_undo_and_text_idle_cadence() {

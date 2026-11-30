@@ -6,13 +6,20 @@
 #include <gtk/gtk.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
+#include <csignal>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <memory>
+#include <mutex>
 #include <string>
+#include <sys/wait.h>
+#include <thread>
+#include <unistd.h>
 #include <vector>
 
 namespace swiftnote {
@@ -62,16 +69,170 @@ uint32_t gdk_keyval_to_app_vk(guint keyval) noexcept {
     case GDK_KEY_minus:        return 0xBD;
     case GDK_KEY_KP_Add:       return 0x6B;
     case GDK_KEY_KP_Subtract:  return 0x6D;
+    case GDK_KEY_backslash:    return 0xDC;
     default:                   return 0;
     }
 }
 
+// ---- Zero-Dependency PipeWire / PulseAudio Runtime Audio Bridge ----
+class LinuxAudioEngine {
+public:
+    ~LinuxAudioEngine() {
+        if (recording_.load()) {
+            uint32_t sr = 16000;
+            uint16_t ch = 1;
+            (void)stop_record(sr, ch);
+        }
+        stop_playback();
+    }
+
+    bool start_record() {
+        if (recording_.load()) return true;
+        std::string prog;
+        std::vector<std::string> args;
+        if (gchar* p = g_find_program_in_path("parec")) {
+            prog = p;
+            g_free(p);
+            args = {prog, "--raw", "--format=s16le", "--rate=16000", "--channels=1"};
+        } else if (gchar* p = g_find_program_in_path("pw-record")) {
+            prog = p;
+            g_free(p);
+            args = {prog, "--format=s16", "--rate=16000", "--channels=1", "-"};
+        } else {
+            return false;
+        }
+
+        int pipefd[2]{-1, -1};
+        if (pipe(pipefd) != 0) return false;
+        const pid_t pid = fork();
+        if (pid < 0) {
+            close(pipefd[0]);
+            close(pipefd[1]);
+            return false;
+        }
+        if (pid == 0) {
+            dup2(pipefd[1], STDOUT_FILENO);
+            close(pipefd[0]);
+            close(pipefd[1]);
+            std::vector<char*> argv;
+            argv.reserve(args.size() + 1);
+            for (auto& a : args) argv.push_back(a.data());
+            argv.push_back(nullptr);
+            execvp(argv[0], argv.data());
+            _exit(127);
+        }
+        close(pipefd[1]);
+        rec_pid_ = pid;
+        rec_fd_ = pipefd[0];
+        {
+            std::lock_guard<std::mutex> lock(rec_mtx_);
+            recorded_.clear();
+        }
+        recording_.store(true);
+        rec_thread_ = std::thread([this]() {
+            int16_t chunk[2048]{};
+            while (recording_.load()) {
+                const ssize_t n = read(rec_fd_, chunk, sizeof(chunk));
+                if (n <= 0) break;
+                const size_t samples = static_cast<size_t>(n) / sizeof(int16_t);
+                std::lock_guard<std::mutex> lock(rec_mtx_);
+                if (recorded_.size() + samples <= 16000u * 3600u) {
+                    recorded_.insert(recorded_.end(), chunk, chunk + samples);
+                }
+            }
+        });
+        return true;
+    }
+
+    std::vector<int16_t> stop_record(uint32_t& out_sr, uint16_t& out_ch) {
+        out_sr = 16000u;
+        out_ch = 1u;
+        recording_.store(false);
+        if (rec_pid_ > 0) {
+            kill(rec_pid_, SIGTERM);
+            int st = 0;
+            waitpid(rec_pid_, &st, 0);
+            rec_pid_ = -1;
+        }
+        if (rec_fd_ >= 0) {
+            close(rec_fd_);
+            rec_fd_ = -1;
+        }
+        if (rec_thread_.joinable()) {
+            rec_thread_.join();
+        }
+        std::lock_guard<std::mutex> lock(rec_mtx_);
+        std::vector<int16_t> out = std::move(recorded_);
+        recorded_.clear();
+        return out;
+    }
+
+    bool play_wav(const uint8_t* wav_bytes, size_t wav_len) {
+        if (!wav_bytes || wav_len < 44) return false;
+        stop_playback();
+        std::string prog;
+        for (const char* cand : {"paplay", "pw-play", "aplay"}) {
+            if (gchar* p = g_find_program_in_path(cand)) {
+                prog = p;
+                g_free(p);
+                break;
+            }
+        }
+        if (prog.empty()) return false;
+
+        play_tmp_path_ = (std::filesystem::temp_directory_path() /
+            ("swiftnote_play_" + std::to_string(static_cast<long long>(getpid())) + ".wav")).string();
+        {
+            std::ofstream ofs(play_tmp_path_, std::ios::binary | std::ios::trunc);
+            if (!ofs) return false;
+            ofs.write(reinterpret_cast<const char*>(wav_bytes), static_cast<std::streamsize>(wav_len));
+            if (!ofs) return false;
+        }
+
+        const pid_t pid = fork();
+        if (pid < 0) return false;
+        if (pid == 0) {
+            char* argv[3] = {prog.data(), play_tmp_path_.data(), nullptr};
+            execvp(argv[0], argv);
+            _exit(127);
+        }
+        play_pid_ = pid;
+        return true;
+    }
+
+    void stop_playback() {
+        if (play_pid_ > 0) {
+            kill(play_pid_, SIGTERM);
+            int st = 0;
+            waitpid(play_pid_, &st, 0);
+            play_pid_ = -1;
+        }
+        if (!play_tmp_path_.empty()) {
+            std::error_code ec;
+            std::filesystem::remove(play_tmp_path_, ec);
+            play_tmp_path_.clear();
+        }
+    }
+
+private:
+    std::atomic<bool>    recording_{false};
+    pid_t                rec_pid_ = -1;
+    int                  rec_fd_ = -1;
+    std::thread          rec_thread_;
+    std::mutex           rec_mtx_;
+    std::vector<int16_t> recorded_;
+
+    pid_t                play_pid_ = -1;
+    std::string          play_tmp_path_;
+};
+
 struct LinuxWindowState {
-    GtkWidget*                     window = nullptr;
-    GtkWidget*                     area = nullptr;
-    GtkIMContext*                  im_context = nullptr;
-    std::unique_ptr<LinuxRenderer> renderer;
-    std::unique_ptr<SwiftNoteApp>  app;
+    GtkWidget*                        window = nullptr;
+    GtkWidget*                        area = nullptr;
+    GtkIMContext*                     im_context = nullptr;
+    std::unique_ptr<LinuxRenderer>    renderer;
+    std::unique_ptr<LinuxAudioEngine> audio_engine;
+    std::unique_ptr<SwiftNoteApp>     app;
 
     guint   idle_timer_id = 0;
     bool    fullscreen = false;
@@ -645,6 +806,12 @@ void on_activate_common(GtkApplication* gapp, LinuxWindowState* st) {
     host.request_redraw = [st]() { st->request_redraw(); };
     host.now_ms = []() { return monotonic_ms(); };
     host.log_event = [](int, const char*, const std::string&) {};
+
+    st->audio_engine = std::make_unique<LinuxAudioEngine>();
+    host.audio_start_record = [ae = st->audio_engine.get()]() { return ae->start_record(); };
+    host.audio_stop_record = [ae = st->audio_engine.get()](uint32_t& sr, uint16_t& ch) { return ae->stop_record(sr, ch); };
+    host.audio_play_wav = [ae = st->audio_engine.get()](const uint8_t* ptr, size_t len) { return ae->play_wav(ptr, len); };
+    host.audio_stop_playback = [ae = st->audio_engine.get()]() { ae->stop_playback(); };
 
     st->renderer = std::make_unique<LinuxRenderer>([st]() {
         g_idle_add(

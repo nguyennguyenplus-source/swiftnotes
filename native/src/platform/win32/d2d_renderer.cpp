@@ -1403,9 +1403,9 @@ void D2D1Renderer::draw_page_texts(
             it->second.last_used = ++text_lru_clock_;
             layout_ptr = it->second.layout.Get();
         } else {
-            const size_t tlen = sn_page_get_text_content(engine, page_index, tv.id, nullptr, 0);
+            const size_t tlen = sn_page_get_text_rendered(engine, page_index, tv.id, nullptr, 0);
             text_buf.resize(tlen + 1, '\0');
-            if (tlen > 0) sn_page_get_text_content(engine, page_index, tv.id, text_buf.data(), text_buf.size());
+            if (tlen > 0) sn_page_get_text_rendered(engine, page_index, tv.id, text_buf.data(), text_buf.size());
             const std::string_view sv(text_buf.data(), tlen);
             sn_page_get_text_font(engine, page_index, tv.id, font_buf, sizeof(font_buf));
 

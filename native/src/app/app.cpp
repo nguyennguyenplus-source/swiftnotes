@@ -84,6 +84,7 @@ constexpr uint32_t kKeyPlus = 0xBB;
 constexpr uint32_t kKeyMinus = 0xBD;
 constexpr uint32_t kKeyAdd = 0x6B;
 constexpr uint32_t kKeySub = 0x6D;
+constexpr uint32_t kKeyBackslash = 0xDC;
 
 inline bool key_matches_shortcut(uint32_t vk, uint8_t binding) noexcept {
     if (binding == 0) return false;
@@ -166,6 +167,8 @@ SwiftNoteApp::SwiftNoteApp(PlatformHost host)
     switch_anim_[10] = ip.nib_prediction_enabled ? 1.0f : 0.0f;
     switch_anim_[11] = ip.scribble_erase_enabled ? 1.0f : 0.0f;
     switch_anim_[12] = ip.laser_spotlight ? 1.0f : 0.0f;
+    switch_anim_[13] = ip.latex_auto_render ? 1.0f : 0.0f;
+    switch_anim_[14] = ip.audio_ink_sync_highlight ? 1.0f : 0.0f;
 
     SnBrushStyle active_st{};
     sn_tool_get_pen_slot(engine_, ts.active_pen_slot, &active_st);
@@ -181,6 +184,15 @@ SwiftNoteApp::SwiftNoteApp(PlatformHost host)
 }
 
 SwiftNoteApp::~SwiftNoteApp() {
+    if (audio_playing_) {
+        action_audio_stop_playback();
+    }
+    if (audio_recording_ && host_.audio_stop_record) {
+        uint32_t sr = 16000;
+        uint16_t ch = 1;
+        (void)host_.audio_stop_record(sr, ch);
+        audio_recording_ = false;
+    }
     flush_autosave_now(true);
     save_settings();
     if (engine_) {
@@ -243,6 +255,23 @@ void SwiftNoteApp::tick_background_tasks() {
         const uint64_t phase = now / 530ULL;
         if (phase != last_caret_blink_phase_) {
             last_caret_blink_phase_ = phase;
+            if (host_.request_redraw) host_.request_redraw();
+        }
+    }
+    // Audio Sync-to-Ink playback highlight & live recording timer (only wakes when active!)
+    if (audio_recording_) {
+        if (now >= audio_last_sync_tick_ms_ + 250ULL) {
+            audio_last_sync_tick_ms_ = now;
+            if (host_.request_redraw) host_.request_redraw();
+        }
+    } else if (audio_playing_) {
+        const uint64_t pos_ms = (now >= audio_play_start_ms_) ? (now - audio_play_start_ms_) : 0ULL;
+        if (audio_play_duration_ms_ > 0 && pos_ms >= audio_play_duration_ms_) {
+            action_audio_stop_playback();
+        } else if (now >= audio_last_sync_tick_ms_ + 80ULL) {
+            audio_last_sync_tick_ms_ = now;
+            sn_audio_set_playback_highlight(engine_, true, audio_play_clip_idx_, pos_ms);
+            if (renderer_) renderer_->invalidate_all_caches();
             if (host_.request_redraw) host_.request_redraw();
         }
     }
@@ -1001,7 +1030,7 @@ void SwiftNoteApp::tick_animations(uint64_t now_ms) {
         sn_vault_get_settings(engine_, &vs);
         SnInkPrefs ip{};
         sn_ink_prefs_get(engine_, &ip);
-        const float sw_targets[13] = {
+        const float sw_targets[15] = {
             ts.blackboard_mode ? 1.0f : 0.0f,
             focus_mode_ ? 1.0f : 0.0f,
             ts.hold_to_shape_enabled ? 1.0f : 0.0f,
@@ -1015,9 +1044,11 @@ void SwiftNoteApp::tick_animations(uint64_t now_ms) {
             ip.nib_prediction_enabled ? 1.0f : 0.0f,
             ip.scribble_erase_enabled ? 1.0f : 0.0f,
             ip.laser_spotlight ? 1.0f : 0.0f,
+            ip.latex_auto_render ? 1.0f : 0.0f,
+            ip.audio_ink_sync_highlight ? 1.0f : 0.0f,
         };
         const float sw_alpha = 1.0f - std::exp(-20.0f * dtf);
-        for (size_t i = 0; i < 13; ++i) {
+        for (size_t i = 0; i < 15; ++i) {
             if (std::abs(switch_anim_[i] - sw_targets[i]) > 0.004f) {
                 switch_anim_[i] += (sw_targets[i] - switch_anim_[i]) * sw_alpha;
                 if (std::abs(switch_anim_[i] - sw_targets[i]) <= 0.004f) switch_anim_[i] = sw_targets[i];
@@ -1164,7 +1195,7 @@ bool SwiftNoteApp::needs_continuous_animation() const noexcept {
         sn_vault_get_settings(engine_, &vs);
         SnInkPrefs ip{};
         sn_ink_prefs_get(engine_, &ip);
-        const float sw_targets[13] = {
+        const float sw_targets[15] = {
             ts.blackboard_mode ? 1.0f : 0.0f,
             focus_mode_ ? 1.0f : 0.0f,
             ts.hold_to_shape_enabled ? 1.0f : 0.0f,
@@ -1178,8 +1209,10 @@ bool SwiftNoteApp::needs_continuous_animation() const noexcept {
             ip.nib_prediction_enabled ? 1.0f : 0.0f,
             ip.scribble_erase_enabled ? 1.0f : 0.0f,
             ip.laser_spotlight ? 1.0f : 0.0f,
+            ip.latex_auto_render ? 1.0f : 0.0f,
+            ip.audio_ink_sync_highlight ? 1.0f : 0.0f,
         };
-        for (size_t i = 0; i < 13; ++i) {
+        for (size_t i = 0; i < 15; ++i) {
             if (std::abs(switch_anim_[i] - sw_targets[i]) > 0.004f) return true;
         }
         SnBrushStyle active_st{};
@@ -1226,6 +1259,11 @@ uint32_t SwiftNoteApp::next_idle_wait_ms() const noexcept {
     }
     if (needs_autosave_tick()) {
         wait_ms = std::min<uint32_t>(wait_ms, 150u);
+    }
+    if (audio_playing_) {
+        wait_ms = std::min<uint32_t>(wait_ms, 80u);
+    } else if (audio_recording_) {
+        wait_ms = std::min<uint32_t>(wait_ms, 250u);
     }
     return wait_ms;
 }
@@ -1481,6 +1519,14 @@ void SwiftNoteApp::on_pointer_down(const PointerPacket& pkt) {
         return;
     }
 
+    // 2d. Floating Audio Sync-to-Ink Pill click hit-test
+    if (!audio_pill_hits_.empty() && audio_pill_rect_.contains(pkt.screen_x, pkt.screen_y)) {
+        if (handle_audio_pill_click(pkt.screen_x, pkt.screen_y)) {
+            if (host_.request_redraw) host_.request_redraw();
+        }
+        return;
+    }
+
     // 3. Top Toolbar Chrome (Floating Pills OR Pure Top Bar)
     if (point_in_toolbar_chrome(pkt.screen_x, pkt.screen_y)) {
         for (const auto& item : toolbar_items_) {
@@ -1494,6 +1540,28 @@ void SwiftNoteApp::on_pointer_down(const PointerPacket& pkt) {
             if (host_.request_redraw) host_.request_redraw();
         }
         return;
+    }
+
+    // 3b. Side-by-Side Split-View divider drag & right reference pane pan/controls
+    if (split_view_active_) {
+        const float div_x = canvas_left() + canvas_width();
+        if (pkt.screen_x >= div_x - 5.0f && pkt.screen_x <= div_x + 11.0f && pkt.screen_y >= top) {
+            split_dragging_divider_ = true;
+            active_pointer_id_ = pkt.pointer_id;
+            if (host_.request_redraw) host_.request_redraw();
+            return;
+        }
+        if (pkt.screen_x >= split_right_left() && pkt.screen_y >= top) {
+            if (handle_split_pane_click(pkt.screen_x, pkt.screen_y)) {
+                if (host_.request_redraw) host_.request_redraw();
+                return;
+            }
+            split_panning_ = true;
+            split_pan_last_sx_ = pkt.screen_x;
+            split_pan_last_sy_ = pkt.screen_y;
+            active_pointer_id_ = pkt.pointer_id;
+            return;
+        }
     }
 
     // 4. Page Preview Sidebar interaction
@@ -1700,6 +1768,24 @@ void SwiftNoteApp::on_pointer_move_batch(const PointerPacket* pkts, size_t count
     }
 
     if (last.pointer_id != active_pointer_id_) return;
+
+    if (split_dragging_divider_) {
+        const float full_w = std::max(240.0f, viewport_w_ - canvas_left());
+        split_ratio_ = clamp_f((last.screen_x - canvas_left()) / full_w, 0.30f, 0.72f);
+        clamp_camera();
+        clamp_split_camera();
+        if (host_.request_redraw) host_.request_redraw();
+        return;
+    }
+    if (split_panning_) {
+        split_camera_.scroll_x -= static_cast<double>(last.screen_x - split_pan_last_sx_) / split_camera_.zoom;
+        split_camera_.scroll_y -= static_cast<double>(last.screen_y - split_pan_last_sy_) / split_camera_.zoom;
+        split_pan_last_sx_ = last.screen_x;
+        split_pan_last_sy_ = last.screen_y;
+        clamp_split_camera();
+        if (host_.request_redraw) host_.request_redraw();
+        return;
+    }
 
     if (sidebar_pressed_idx_ >= 0 || sidebar_bg_panning_) {
         if (handle_sidebar_move(last.screen_x, last.screen_y)) {
@@ -1937,6 +2023,13 @@ void SwiftNoteApp::on_pointer_up(const PointerPacket& pkt) {
 
     if (pkt.pointer_id != active_pointer_id_) return;
 
+    if (split_dragging_divider_ || split_panning_) {
+        split_dragging_divider_ = false;
+        split_panning_ = false;
+        if (host_.request_redraw) host_.request_redraw();
+        return;
+    }
+
     if (sidebar_pressed_idx_ >= 0 || sidebar_bg_panning_) {
         handle_sidebar_up(pkt.screen_x, pkt.screen_y);
         if (host_.request_redraw) host_.request_redraw();
@@ -2152,6 +2245,21 @@ void SwiftNoteApp::on_mouse_wheel(float screen_x, float screen_y, float delta_y,
         return;
     }
 
+    // Independent wheel scroll / Ctrl+Zoom for the Right Reference Pane in Split-View
+    if (split_view_active_ && screen_x >= split_right_left() && screen_y >= top) {
+        if (ctrl) {
+            const double factor = std::pow(1.12, static_cast<double>(delta_y));
+            split_camera_.zoom_at(factor, screen_x, screen_y, split_right_left(), split_right_width(), top);
+        } else if (shift) {
+            split_camera_.scroll_x -= static_cast<double>(delta_y) * 72.0 / split_camera_.zoom;
+        } else {
+            split_camera_.scroll_y -= static_cast<double>(delta_y) * 102.0 / split_camera_.zoom;
+        }
+        clamp_split_camera();
+        if (host_.request_redraw) host_.request_redraw();
+        return;
+    }
+
     if (ctrl) {
         wheel_smooth_active_ = false;
         const double factor = std::pow(1.12, static_cast<double>(delta_y));
@@ -2251,6 +2359,13 @@ void SwiftNoteApp::on_key_down(uint32_t key, bool ctrl, bool shift, bool alt) {
         case 'N': action_new_note(); return;
         case 'F': open_find_bar(); return;
         case 'B': action_toggle_sidebar(); return;
+        case kKeyBackslash: action_toggle_split_view(); return;
+        case 'R':
+            if (shift) {
+                action_audio_toggle_record();
+                return;
+            }
+            break;
         case 'V': action_paste_clipboard_image(); return;
         case 'D': {
             SnDirtyResult dr = sn_selection_duplicate(engine_, 24.0, 24.0);
@@ -3194,6 +3309,13 @@ void SwiftNoteApp::render_frame() {
     render_scrollbar(*renderer_);
     renderer_->pop_clip();
 
+    // Side-by-Side Split-View Right Reference Pane (Ctrl+\ — independent camera + PDF text copy)
+    if (split_view_active_) {
+        render_split_reference_pane(*renderer_);
+    } else {
+        split_pane_hits_.clear();
+    }
+
     // Adaptive GPU Page Preview Sidebar
     if (!focus_mode_ && sidebar_visual_w_ > 1.0f) {
         render_sidebar(*renderer_);
@@ -3203,6 +3325,9 @@ void SwiftNoteApp::render_frame() {
     if (!focus_mode_) {
         render_toolbar(*renderer_);
     }
+
+    // Floating Audio Sync-to-Ink Pill (shown during recording, playback, or when note has audio clips)
+    render_audio_pill(*renderer_);
 
     // Floating In-Document Find Bar (Ctrl+F)
     if (find_bar_open_) {
@@ -3229,6 +3354,402 @@ void SwiftNoteApp::render_frame() {
         );
         if (host_.request_redraw) host_.request_redraw();
     }
+}
+
+// ============================================================================
+// Side-by-Side Split-View (Ctrl+\), PDF Text Extraction & Audio Sync-to-Ink
+// ============================================================================
+
+namespace {
+enum SplitHitKind : int {
+    kSplitPrevPage = 1,
+    kSplitNextPage = 2,
+    kSplitCopyPdf = 3,
+    kSplitClose = 4,
+};
+
+enum AudioHitKind : int {
+    kAudioRecToggle = 1,
+    kAudioPlayToggle = 2,
+    kAudioNextClip = 3,
+};
+
+std::string format_mm_ss(uint64_t ms) {
+    const uint64_t total_sec = ms / 1000ULL;
+    const uint64_t mm = total_sec / 60ULL;
+    const uint64_t ss = total_sec % 60ULL;
+    char buf[24]{};
+    std::snprintf(buf, sizeof(buf), "%02llu:%02llu", static_cast<unsigned long long>(mm), static_cast<unsigned long long>(ss));
+    return buf;
+}
+} // namespace
+
+size_t SwiftNoteApp::current_page_for_camera(const Camera& cam) const {
+    if (!engine_) return 0;
+    const size_t n = sn_doc_page_count(engine_);
+    if (n == 0) return 0;
+    const double view_mid_y = cam.scroll_y + static_cast<double>(viewport_h_) * 0.30 / std::max(0.1, cam.zoom);
+    size_t best = 0;
+    double best_dist = 1e30;
+    for (size_t i = 0; i < n; ++i) {
+        SnPageInfo pi{};
+        if (!sn_doc_get_page_info(engine_, i, &pi)) continue;
+        const double cy = pi.offset_y + pi.height * 0.5;
+        const double d = std::abs(cy - view_mid_y);
+        if (d < best_dist) {
+            best_dist = d;
+            best = i;
+        }
+    }
+    return best;
+}
+
+void SwiftNoteApp::clamp_split_camera() {
+    if (!engine_) return;
+    const float top = canvas_top_y();
+    const double total_h = sn_doc_total_height(engine_);
+    const double view_h = static_cast<double>(std::max(100.0f, viewport_h_ - top)) / std::max(0.1, split_camera_.zoom);
+    const double top_pad = is_floating_pill() ? 64.0 : 28.0;
+    const double min_y = -top_pad / std::max(0.1, split_camera_.zoom);
+    const double max_y = std::max(min_y, total_h - view_h * 0.55);
+    split_camera_.scroll_y = clamp_d(split_camera_.scroll_y, min_y, max_y);
+    split_camera_.scroll_x = clamp_d(split_camera_.scroll_x, -900.0, 900.0);
+    split_camera_.zoom = clamp_d(split_camera_.zoom, 0.25, 8.0);
+}
+
+void SwiftNoteApp::action_toggle_split_view() {
+    split_view_active_ = !split_view_active_;
+    split_dragging_divider_ = false;
+    split_panning_ = false;
+    if (split_view_active_) {
+        split_camera_ = camera_;
+        SnPageInfo pi{};
+        if (engine_ && sn_doc_get_page_info(engine_, current_page_for_camera(camera_), &pi) && pi.width > 10.0) {
+            const double fit_z = static_cast<double>(std::max(220.0f, split_right_width() - 48.0f)) / pi.width;
+            split_camera_.zoom = clamp_d(fit_z, 0.35, 2.0);
+            split_camera_.scroll_x = 0.0;
+        }
+        clamp_camera();
+        clamp_split_camera();
+        show_toast(tr(is_vi(), "Split-View on · Drag divider or scroll right pane independently", "Đã bật Chia đôi màn hình · Kéo thanh giữa hoặc cuộn độc lập bên phải"), 2200);
+    } else {
+        clamp_camera();
+        show_toast(tr(is_vi(), "Split-View closed", "Đã tắt Chia đôi màn hình"), 1200);
+    }
+    if (host_.request_redraw) host_.request_redraw();
+}
+
+void SwiftNoteApp::action_copy_pdf_page_text(size_t page_index) {
+    if (!engine_) return;
+    const size_t needed = sn_pdf_extract_page_text(engine_, page_index, nullptr, 0);
+    if (needed == 0) {
+        show_toast(tr(is_vi(), "No embedded PDF text on this page", "Trang này không có văn bản PDF nhúng"), 1800);
+        return;
+    }
+    std::string extracted(needed + 1, '\0');
+    const size_t written = sn_pdf_extract_page_text(engine_, page_index, extracted.data(), extracted.size());
+    extracted.resize(written);
+    if (host_.write_clipboard_text && !extracted.empty()) {
+        host_.write_clipboard_text(extracted);
+        char msg[128]{};
+        std::snprintf(
+            msg, sizeof(msg),
+            tr(is_vi(), "Copied %zu chars from PDF page %zu", "Đã chép %zu ký tự từ trang PDF %zu"),
+            written, page_index + 1
+        );
+        show_toast(msg, 2200);
+    }
+}
+
+void SwiftNoteApp::render_split_reference_pane(IGpuRenderer& r) {
+    split_pane_hits_.clear();
+    const bool bb = is_blackboard();
+    const UiTheme thm = make_ui_theme(effective_dark_ui());
+    const float top = canvas_top_y();
+    const float div_x = canvas_left() + canvas_width();
+    const float rl = split_right_left();
+    const float rw = split_right_width();
+    const float pane_h = std::max(1.0f, viewport_h_ - top);
+
+    // 1. Right Reference Pane clipped rendering using independent split_camera_
+    r.push_clip({rl, top, rw, pane_h});
+    const size_t page_count = sn_doc_page_count(engine_);
+    for (size_t i = 0; i < page_count; ++i) {
+        SnPageInfo pi{};
+        if (sn_doc_get_page_info(engine_, i, &pi)) {
+            r.draw_page(engine_, i, pi, split_camera_, rl, rw, top, bb);
+        }
+    }
+
+    // 2. Floating Reference Header Pill (Page step + Copy PDF Text + Close Split-View)
+    const size_t ref_page = current_page_for_camera(split_camera_);
+    const float pill_y = is_floating_pill() ? (top_chrome_clearance() + 8.0f) : (top + 10.0f);
+    const float pill_w = std::min(292.0f, rw - 20.0f);
+    const float pill_x = rl + (rw - pill_w) * 0.5f;
+    const RectF hdr{pill_x, pill_y, pill_w, 30.0f};
+    r.draw_elevation_shadow(hdr, 15.0f, 1, thm.dark);
+    r.fill_rounded_rect(hdr, 15.0f, thm.bar_bg);
+    r.stroke_rounded_rect(hdr, 15.0f, thm.bar_border, 1.0f);
+
+    const RectF prev_rc{hdr.x + 6.0f, hdr.y + 4.0f, 22.0f, 22.0f};
+    const RectF next_rc{hdr.x + 30.0f, hdr.y + 4.0f, 22.0f, 22.0f};
+    const RectF close_rc{hdr.right() - 26.0f, hdr.y + 4.0f, 22.0f, 22.0f};
+    const RectF copy_rc{close_rc.x - 86.0f, hdr.y + 4.0f, 80.0f, 22.0f};
+
+    split_pane_hits_.push_back({prev_rc, kSplitPrevPage, static_cast<int>(ref_page)});
+    split_pane_hits_.push_back({next_rc, kSplitNextPage, static_cast<int>(ref_page)});
+    split_pane_hits_.push_back({copy_rc, kSplitCopyPdf, static_cast<int>(ref_page)});
+    split_pane_hits_.push_back({close_rc, kSplitClose, 0});
+
+    if (prev_rc.contains(hover_sx_, hover_sy_)) r.fill_rounded_rect(prev_rc, 6.0f, thm.hover_bg);
+    if (next_rc.contains(hover_sx_, hover_sy_)) r.fill_rounded_rect(next_rc, 6.0f, thm.hover_bg);
+    r.draw_text("<", prev_rc, 12.0f, thm.text_primary, true, 1);
+    r.draw_text(">", next_rc, 12.0f, thm.text_primary, true, 1);
+
+    char pbuf[48]{};
+    std::snprintf(pbuf, sizeof(pbuf), "%s %zu/%zu", tr(is_vi(), "Ref", "Tài liệu"), ref_page + 1, std::max<size_t>(1, page_count));
+    r.draw_text(pbuf, {next_rc.right() + 4.0f, hdr.y, std::max(24.0f, copy_rc.x - next_rc.right() - 8.0f), hdr.h}, 11.2f, thm.text_secondary, true, 1);
+
+    r.fill_rounded_rect(copy_rc, 7.0f, copy_rc.contains(hover_sx_, hover_sy_) ? thm.accent : thm.grouped_bg);
+    r.draw_text(
+        tr(is_vi(), "Copy PDF", "Chép PDF"),
+        copy_rc, 10.6f,
+        copy_rc.contains(hover_sx_, hover_sy_) ? ColorF{1, 1, 1, 1} : thm.text_primary,
+        true, 1
+    );
+
+    if (close_rc.contains(hover_sx_, hover_sy_)) r.fill_rounded_rect(close_rc, 6.0f, thm.hover_bg);
+    r.draw_text("×", close_rc, 13.0f, thm.text_secondary, true, 1);
+    r.pop_clip();
+
+    // 3. Center Draggable Divider + Tactile Grip Handle
+    const bool div_hov = split_dragging_divider_ || (hover_sx_ >= div_x - 5.0f && hover_sx_ <= div_x + 11.0f && hover_sy_ >= top);
+    r.fill_rect({div_x, top, 6.0f, pane_h}, thm.grouped_bg);
+    r.draw_line(div_x, top, div_x, viewport_h_, thm.divider, 1.0f, false);
+    r.draw_line(div_x + 6.0f, top, div_x + 6.0f, viewport_h_, thm.divider, 1.0f, false);
+    const RectF grip{div_x + 1.5f, top + pane_h * 0.5f - 22.0f, 3.0f, 44.0f};
+    r.fill_rounded_rect(grip, 1.5f, div_hov ? thm.accent : thm.text_secondary);
+}
+
+bool SwiftNoteApp::handle_split_pane_click(float sx, float sy) {
+    for (const auto& h : split_pane_hits_) {
+        if (!h.rect.contains(sx, sy)) continue;
+        const size_t n = sn_doc_page_count(engine_);
+        if (h.kind == kSplitPrevPage && n > 0) {
+            const size_t target = (h.arg > 0) ? static_cast<size_t>(h.arg - 1) : 0;
+            SnPageInfo pi{};
+            if (sn_doc_get_page_info(engine_, target, &pi)) {
+                split_camera_.scroll_y = pi.offset_y - 24.0 / std::max(0.1, split_camera_.zoom);
+                clamp_split_camera();
+            }
+            return true;
+        }
+        if (h.kind == kSplitNextPage && n > 0) {
+            const size_t target = std::min<size_t>(n - 1, static_cast<size_t>(h.arg + 1));
+            SnPageInfo pi{};
+            if (sn_doc_get_page_info(engine_, target, &pi)) {
+                split_camera_.scroll_y = pi.offset_y - 24.0 / std::max(0.1, split_camera_.zoom);
+                clamp_split_camera();
+            }
+            return true;
+        }
+        if (h.kind == kSplitCopyPdf) {
+            action_copy_pdf_page_text(static_cast<size_t>(std::max(0, h.arg)));
+            return true;
+        }
+        if (h.kind == kSplitClose) {
+            action_toggle_split_view();
+            return true;
+        }
+    }
+    return false;
+}
+
+void SwiftNoteApp::action_audio_toggle_record() {
+    if (!engine_) return;
+    const uint64_t now = host_.now_ms ? host_.now_ms() : 0ULL;
+    if (!audio_recording_) {
+        if (audio_playing_) {
+            action_audio_stop_playback();
+        }
+        if (!host_.audio_start_record || !host_.audio_stop_record) {
+            show_toast(tr(is_vi(), "Microphone backend unavailable on this system", "Không tìm thấy thiết bị ghi âm trên hệ thống"), 2200);
+            return;
+        }
+        if (!host_.audio_start_record()) {
+            show_toast(tr(is_vi(), "Could not start microphone recording", "Không thể bắt đầu ghi âm micro"), 2200);
+            return;
+        }
+        audio_recording_ = true;
+        audio_rec_start_ms_ = now;
+        audio_last_sync_tick_ms_ = now;
+        sn_audio_set_recording_state(engine_, true, now);
+        show_toast(tr(is_vi(), "Recording lecture audio · Strokes auto-synced", "Đang ghi âm bài giảng · Nét mực tự động đồng bộ"), 2200);
+    } else {
+        uint32_t sr = 16000;
+        uint16_t ch = 1;
+        std::vector<int16_t> pcm = host_.audio_stop_record(sr, ch);
+        audio_recording_ = false;
+        sn_audio_set_recording_state(engine_, false, 0);
+        if (pcm.empty()) {
+            show_toast(tr(is_vi(), "Recording stopped (no audio captured)", "Đã dừng ghi âm (không có tín hiệu)"), 1800);
+        } else {
+            const size_t next_num = sn_audio_clip_count(engine_) + 1;
+            char lbl[64]{};
+            std::snprintf(lbl, sizeof(lbl), "%s %zu", tr(is_vi(), "Lecture", "Bài giảng"), next_num);
+            const int32_t idx = sn_audio_commit_clip_pcm16(engine_, lbl, sr, ch, pcm.data(), pcm.size(), audio_rec_start_ms_);
+            if (idx >= 0) {
+                audio_play_clip_idx_ = static_cast<size_t>(idx);
+                sync_window_title();
+                show_toast(tr(is_vi(), "Audio saved & synced to your strokes (.swnote)", "Đã lưu bản ghi âm & liên kết với nét viết (.swnote)"), 2400);
+            }
+        }
+    }
+    if (host_.request_redraw) host_.request_redraw();
+}
+
+void SwiftNoteApp::action_audio_stop_playback() {
+    if (host_.audio_stop_playback) {
+        host_.audio_stop_playback();
+    }
+    audio_playing_ = false;
+    audio_play_duration_ms_ = 0;
+    if (engine_) {
+        sn_audio_set_playback_highlight(engine_, false, 0, 0);
+    }
+    if (renderer_) {
+        renderer_->invalidate_all_caches();
+    }
+    if (host_.request_redraw) host_.request_redraw();
+}
+
+void SwiftNoteApp::action_audio_toggle_play(size_t clip_index) {
+    if (!engine_) return;
+    if (audio_playing_) {
+        action_audio_stop_playback();
+        return;
+    }
+    if (audio_recording_) {
+        action_audio_toggle_record();
+    }
+    const size_t count = sn_audio_clip_count(engine_);
+    if (count == 0) return;
+    if (clip_index >= count) clip_index = 0;
+
+    SnAudioClipInfo info{};
+    if (!sn_audio_get_clip_info(engine_, clip_index, &info, nullptr, 0)) return;
+    const uint8_t* wav_ptr = nullptr;
+    size_t wav_len = 0;
+    if (!sn_audio_get_clip_wav_bytes(engine_, clip_index, &wav_ptr, &wav_len) || !wav_ptr || wav_len < 44) {
+        show_toast(tr(is_vi(), "Audio clip data missing", "Không tìm thấy dữ liệu âm thanh"), 1800);
+        return;
+    }
+    if (!host_.audio_play_wav || !host_.audio_play_wav(wav_ptr, wav_len)) {
+        show_toast(tr(is_vi(), "Audio playback unavailable on this system", "Không thể phát âm thanh trên hệ thống này"), 2000);
+        return;
+    }
+    const uint64_t now = host_.now_ms ? host_.now_ms() : 0ULL;
+    audio_playing_ = true;
+    audio_play_clip_idx_ = clip_index;
+    audio_play_start_ms_ = now;
+    audio_play_duration_ms_ = info.duration_ms;
+    audio_last_sync_tick_ms_ = now;
+    sn_audio_set_playback_highlight(engine_, true, clip_index, 0);
+    if (renderer_) renderer_->invalidate_all_caches();
+    if (host_.request_redraw) host_.request_redraw();
+}
+
+void SwiftNoteApp::render_audio_pill(IGpuRenderer& r) {
+    audio_pill_hits_.clear();
+    if (!engine_) return;
+    const size_t clip_count = sn_audio_clip_count(engine_);
+    if (!audio_recording_ && !audio_playing_ && clip_count == 0) {
+        audio_pill_rect_ = {};
+        return;
+    }
+    if (audio_play_clip_idx_ >= clip_count && clip_count > 0) {
+        audio_play_clip_idx_ = clip_count - 1;
+    }
+
+    const UiTheme thm = make_ui_theme(effective_dark_ui());
+    const uint64_t now = host_.now_ms ? host_.now_ms() : 0ULL;
+    const float pw = 256.0f;
+    const float ph = 36.0f;
+    const float px = viewport_w_ - pw - 24.0f;
+    const float py = viewport_h_ - ph - 16.0f;
+    audio_pill_rect_ = {px, py, pw, ph};
+
+    r.draw_elevation_shadow(audio_pill_rect_, 18.0f, 2, thm.dark);
+    r.fill_rounded_rect(audio_pill_rect_, 18.0f, thm.bar_bg);
+    r.stroke_rounded_rect(audio_pill_rect_, 18.0f, audio_recording_ ? thm.danger : thm.bar_border, 1.0f);
+
+    // 1. Record / Stop Record button (left circle)
+    const RectF rec_rc{px + 6.0f, py + 5.0f, 26.0f, 26.0f};
+    audio_pill_hits_.push_back({rec_rc, kAudioRecToggle, 0});
+    r.fill_circle(rec_rc.x + 13.0f, rec_rc.y + 13.0f, 12.0f, audio_recording_ ? thm.danger : thm.grouped_bg);
+    if (audio_recording_) {
+        r.fill_rounded_rect({rec_rc.x + 8.5f, rec_rc.y + 8.5f, 9.0f, 9.0f}, 2.0f, {1, 1, 1, 1});
+        const uint64_t elapsed = (now >= audio_rec_start_ms_) ? (now - audio_rec_start_ms_) : 0ULL;
+        const std::string lbl = std::string(tr(is_vi(), "REC ", "GHI ")) + format_mm_ss(elapsed) + "  ·  " + tr(is_vi(), "Syncing Ink", "Đang đồng bộ");
+        r.draw_text(lbl, {rec_rc.right() + 8.0f, py, pw - 44.0f, ph}, 11.4f, thm.danger, true, 0);
+    } else {
+        r.fill_circle(rec_rc.x + 13.0f, rec_rc.y + 13.0f, 5.0f, thm.danger);
+
+        // 2. Play / Stop Playback button
+        const RectF play_rc{rec_rc.right() + 6.0f, py + 5.0f, 26.0f, 26.0f};
+        audio_pill_hits_.push_back({play_rc, kAudioPlayToggle, static_cast<int>(audio_play_clip_idx_)});
+        r.fill_circle(play_rc.x + 13.0f, play_rc.y + 13.0f, 12.0f, audio_playing_ ? thm.accent : thm.grouped_bg);
+        r.draw_text(audio_playing_ ? "■" : "▶", play_rc, 11.0f, audio_playing_ ? ColorF{1, 1, 1, 1} : thm.text_primary, true, 1);
+
+        // 3. Progress bar + Duration + Clip Switcher
+        SnAudioClipInfo info{};
+        sn_audio_get_clip_info(engine_, audio_play_clip_idx_, &info, nullptr, 0);
+        const uint64_t pos = audio_playing_
+            ? std::min<uint64_t>(info.duration_ms, (now >= audio_play_start_ms_) ? (now - audio_play_start_ms_) : 0ULL)
+            : 0ULL;
+        const float frac = (info.duration_ms > 0) ? clamp_f(static_cast<float>(pos) / static_cast<float>(info.duration_ms), 0.0f, 1.0f) : 0.0f;
+
+        const float bx = play_rc.right() + 8.0f;
+        const float bw = pw - (bx - px) - (clip_count > 1 ? 44.0f : 12.0f);
+        const std::string tstr = format_mm_ss(audio_playing_ ? pos : info.duration_ms);
+        r.draw_text(tstr, {bx, py + 4.0f, bw, 15.0f}, 10.8f, thm.text_primary, true, 0);
+        r.fill_rounded_rect({bx, py + 23.0f, bw, 4.0f}, 2.0f, thm.divider);
+        if (frac > 0.005f) {
+            r.fill_rounded_rect({bx, py + 23.0f, bw * frac, 4.0f}, 2.0f, thm.accent);
+        }
+
+        if (clip_count > 1) {
+            const RectF clip_rc{audio_pill_rect_.right() - 38.0f, py + 6.0f, 30.0f, 24.0f};
+            audio_pill_hits_.push_back({clip_rc, kAudioNextClip, 0});
+            r.fill_rounded_rect(clip_rc, 7.0f, clip_rc.contains(hover_sx_, hover_sy_) ? thm.hover_bg : thm.grouped_bg);
+            char cbuf[16]{};
+            std::snprintf(cbuf, sizeof(cbuf), "%zu/%zu", audio_play_clip_idx_ + 1, clip_count);
+            r.draw_text(cbuf, clip_rc, 10.2f, thm.text_secondary, true, 1);
+        }
+    }
+}
+
+bool SwiftNoteApp::handle_audio_pill_click(float sx, float sy) {
+    for (const auto& h : audio_pill_hits_) {
+        if (!h.rect.contains(sx, sy)) continue;
+        if (h.kind == kAudioRecToggle) {
+            action_audio_toggle_record();
+            return true;
+        }
+        if (h.kind == kAudioPlayToggle) {
+            action_audio_toggle_play(audio_play_clip_idx_);
+            return true;
+        }
+        if (h.kind == kAudioNextClip) {
+            const size_t n = sn_audio_clip_count(engine_);
+            if (n > 1) {
+                if (audio_playing_) action_audio_stop_playback();
+                audio_play_clip_idx_ = (audio_play_clip_idx_ + 1) % n;
+            }
+            return true;
+        }
+    }
+    return false;
 }
 
 } // namespace swiftnote

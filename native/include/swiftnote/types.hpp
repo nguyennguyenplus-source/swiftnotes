@@ -247,6 +247,12 @@ struct PlatformHost {
     std::function<void()>                                                          request_redraw;
     std::function<uint64_t()>                                                      now_ms;
     std::function<void(int level, const char* subsystem, const std::string& msg)>  log_event;
+
+    // Optional native Audio Sync-to-Ink backend (Win32 winmm / Linux PipeWire-PulseAudio)
+    std::function<bool()>                                                          audio_start_record;
+    std::function<std::vector<int16_t>(uint32_t& sample_rate, uint16_t& channels)> audio_stop_record;
+    std::function<bool(const uint8_t* wav_bytes, size_t wav_len)>                  audio_play_wav;
+    std::function<void()>                                                          audio_stop_playback;
 };
 
 } // namespace swiftnote

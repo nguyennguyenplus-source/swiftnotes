@@ -144,7 +144,15 @@ pub struct SnEngine {
     pub(crate) nib_prediction_enabled: bool,
     pub(crate) scribble_erase_enabled: bool,
     pub(crate) laser_spotlight: bool,
+    pub(crate) latex_auto_render: bool,
+    pub(crate) audio_ink_sync_highlight: bool,
     pub(crate) pressure_gamma: f32,
+    pub(crate) audio_recording_active: bool,
+    pub(crate) audio_recording_started_ms: u64,
+    pub(crate) pending_audio_links: Vec<(PageId, StrokeId, u64)>,
+    pub(crate) audio_playback_active: bool,
+    pub(crate) audio_playback_clip_id: String,
+    pub(crate) audio_playback_ms: u64,
     pub(crate) shortcuts: ShortcutSettings,
     pub(crate) recent_files: Vec<String>,
     pub(crate) vault_dir: String,
@@ -212,7 +220,15 @@ impl SnEngine {
             nib_prediction_enabled: defaults.nib_prediction_enabled,
             scribble_erase_enabled: defaults.scribble_erase_enabled,
             laser_spotlight: defaults.laser_spotlight,
+            latex_auto_render: defaults.latex_auto_render,
+            audio_ink_sync_highlight: defaults.audio_ink_sync_highlight,
             pressure_gamma: defaults.pressure_gamma,
+            audio_recording_active: false,
+            audio_recording_started_ms: 0,
+            pending_audio_links: Vec::new(),
+            audio_playback_active: false,
+            audio_playback_clip_id: String::new(),
+            audio_playback_ms: 0,
             shortcuts: defaults.shortcuts,
             recent_files: defaults.recent_files,
             vault_dir: defaults.vault_dir,
@@ -271,6 +287,8 @@ impl SnEngine {
             nib_prediction_enabled: self.nib_prediction_enabled,
             scribble_erase_enabled: self.scribble_erase_enabled,
             laser_spotlight: self.laser_spotlight,
+            latex_auto_render: self.latex_auto_render,
+            audio_ink_sync_highlight: self.audio_ink_sync_highlight,
             pressure_gamma: self.pressure_gamma,
             shortcuts: self.shortcuts.clone(),
             recent_files: self.recent_files.clone(),
@@ -301,6 +319,8 @@ impl SnEngine {
         self.nib_prediction_enabled = s.nib_prediction_enabled;
         self.scribble_erase_enabled = s.scribble_erase_enabled;
         self.laser_spotlight = s.laser_spotlight;
+        self.latex_auto_render = s.latex_auto_render;
+        self.audio_ink_sync_highlight = s.audio_ink_sync_highlight;
         self.pressure_gamma = s.pressure_gamma;
         self.shortcuts = s.shortcuts;
         self.recent_files = s.recent_files;
@@ -346,6 +366,10 @@ impl SnEngine {
         self.last_saved_fp = None;
         self.outline_cache.clear();
         self.search_hits_cache.clear();
+        self.audio_recording_active = false;
+        self.pending_audio_links.clear();
+        self.audio_playback_active = false;
+        self.audio_playback_clip_id.clear();
         self.undo = UndoStack::new(250);
         self.wet = None;
         self.eraser = None;

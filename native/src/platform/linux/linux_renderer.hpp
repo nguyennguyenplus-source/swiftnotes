@@ -206,10 +206,18 @@ private:
     std::function<void()> on_async_ready_;
     std::string           last_pdf_error_;
 
+    struct DryPageEntry {
+        SurfaceHolder holder;
+        uint32_t      zoom_bucket = 0;
+        uint64_t      last_used = 0;
+    };
+
     std::unordered_map<uint64_t, SurfaceHolder>    thumb_cache_;
     std::unordered_map<uint64_t, SurfaceHolder>    image_cache_;
     std::unordered_map<std::string, SurfaceHolder> pdf_surface_cache_;
     std::unordered_map<std::string, SurfaceHolder> pdf_dark_cache_;
+    std::unordered_map<uint64_t, DryPageEntry>     dry_page_cache_;
+    uint64_t                                       dry_lru_clock_ = 0;
 };
 
 } // namespace swiftnote

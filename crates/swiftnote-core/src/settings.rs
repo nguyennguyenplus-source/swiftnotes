@@ -113,6 +113,10 @@ pub struct AppSettings {
     pub laser_spotlight: bool,
     /// User-configurable custom stylus pressure curve gamma (`0.40..=2.20`, default `1.0`).
     pub pressure_gamma: f32,
+    /// User-configurable automatic offline LaTeX math rendering inside `$...$` / `$$...$$` (default `true`).
+    pub latex_auto_render: bool,
+    /// User-configurable real-time ink glow highlight during Audio Sync-to-Ink playback (default `true`).
+    pub audio_ink_sync_highlight: bool,
 }
 
 impl AppSettings {
@@ -215,6 +219,8 @@ impl Default for AppSettings {
             scribble_erase_enabled: false,
             laser_spotlight: false,
             pressure_gamma: 1.0,
+            latex_auto_render: true,
+            audio_ink_sync_highlight: true,
         }
     }
 }

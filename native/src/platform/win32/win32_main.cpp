@@ -25,6 +25,7 @@
 #include <vector>
 
 #include "d2d_renderer.hpp"
+#include "win32_audio.hpp"
 #include "win32_diag.hpp"
 #include "win32_pdf.hpp"
 #include "swiftnote/app.hpp"
@@ -310,9 +311,10 @@ bool query_windows_system_dark_mode() {
 }
 
 struct Win32AppState {
-    HWND                          hwnd = nullptr;
-    std::unique_ptr<D2D1Renderer> renderer;
-    std::unique_ptr<SwiftNoteApp> app;
+    HWND                              hwnd = nullptr;
+    std::unique_ptr<D2D1Renderer>     renderer;
+    std::unique_ptr<Win32AudioEngine> audio_engine;
+    std::unique_ptr<SwiftNoteApp>     app;
     float                         dpi = 96.0f;
     bool                          dirty_frame = true;
     bool                          mouse_captured = false;
@@ -1043,6 +1045,12 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE, PWSTR, int cmd_show) {
         const DiagLevel lv = (level >= 2) ? DiagLevel::Error : (level == 1 ? DiagLevel::Warn : DiagLevel::Info);
         log_win32_diag(lv, subsystem, msg);
     };
+
+    state->audio_engine = std::make_unique<Win32AudioEngine>();
+    host.audio_start_record = [ae = state->audio_engine.get()]() { return ae->start_record(); };
+    host.audio_stop_record = [ae = state->audio_engine.get()](uint32_t& sr, uint16_t& ch) { return ae->stop_record(sr, ch); };
+    host.audio_play_wav = [ae = state->audio_engine.get()](const uint8_t* ptr, size_t len) { return ae->play_wav(ptr, len); };
+    host.audio_stop_playback = [ae = state->audio_engine.get()]() { ae->stop_playback(); };
 
     state->app = std::make_unique<SwiftNoteApp>(std::move(host));
     state->app->attach_renderer(state->renderer.get());

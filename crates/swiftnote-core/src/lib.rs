@@ -1,5 +1,6 @@
 //! OS-independent core engine for Swift Note.
 
+pub mod audio;
 pub mod brush;
 pub mod coords;
 pub mod crypto;
@@ -9,6 +10,7 @@ pub mod eraser;
 pub mod error;
 pub mod gesture;
 pub mod history;
+pub mod latex;
 pub mod library;
 pub mod media;
 pub mod settings;
@@ -20,6 +22,7 @@ pub mod swnote;
 pub mod tool;
 pub mod xopp;
 
+pub use audio::{build_wav_pcm16, parse_wav_duration_ms, AudioClip, StrokeAudioLink};
 pub use brush::{
     BrushKind, BrushStyle, Color, EraserMode, EraserSize, InputMode, PaperTemplate, StrokePattern,
 };
@@ -38,6 +41,7 @@ pub use eraser::{
 pub use error::CoreError;
 pub use gesture::detect_scribble_gesture;
 pub use history::{Command, DirtyRegion, UndoStack};
+pub use latex::{contains_latex_math, convert_math_expr, render_latex_inline};
 pub use library::{
     default_local_vault_dir, detect_cloud_folders, fold_vietnamese_ascii, matches_vietnamese_query,
     normalize_path_key, scan_library_folder, CloudFolderInfo, CloudProviderKind, LibraryDocKind,

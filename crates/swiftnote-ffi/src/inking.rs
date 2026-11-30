@@ -523,6 +523,7 @@ pub extern "C" fn sn_ink_end(engine: *mut SnEngine, force_straight_line: bool) -
             wet.points
         };
 
+        let stroke_ts = final_points.first().map_or(0, |p| p.timestamp_ms);
         let Ok(page) = eng.doc.page_mut(wet.page_id) else {
             return SnCommitResult::default();
         };
@@ -537,6 +538,11 @@ pub extern "C" fn sn_ink_end(engine: *mut SnEngine, force_straight_line: bool) -
         };
         match eng.undo.apply(&mut eng.doc, cmd) {
             Ok(Some(reg)) => {
+                if eng.audio_recording_active {
+                    let offset = stroke_ts.saturating_sub(eng.audio_recording_started_ms);
+                    eng.pending_audio_links
+                        .push((wet.page_id, stroke_id, offset));
+                }
                 eng.bump_page_gen(wet.page_id);
                 eng.dirty = true;
                 SnCommitResult {
@@ -1116,6 +1122,18 @@ pub extern "C" fn sn_page_for_each_stroke_meta_in_rect(
             .filter(|s| s.page_id == page_id)
             .map(|s| &s.stroke_ids);
 
+        let audio_sync_on = eng.audio_playback_active && eng.audio_ink_sync_highlight;
+        let audio_clip_id = eng.audio_playback_clip_id.as_str();
+        let audio_ms = eng.audio_playback_ms;
+        let is_audio_lit = |sid: StrokeId| -> bool {
+            if !audio_sync_on {
+                return false;
+            }
+            eng.doc
+                .stroke_audio_offset_ms(page_id, sid, audio_clip_id)
+                .is_some_and(|off| off.abs_diff(audio_ms) <= 650)
+        };
+
         if full_page {
             for stroke in page.strokes_in_order() {
                 let view = SnStrokeView {
@@ -1124,7 +1142,8 @@ pub extern "C" fn sn_page_for_each_stroke_meta_in_rect(
                     bounds: stroke.bounds.into(),
                     points: std::ptr::null(),
                     point_count: stroke.points.len(),
-                    selected: selected_ids.is_some_and(|set| set.contains(&stroke.id)),
+                    selected: selected_ids.is_some_and(|set| set.contains(&stroke.id))
+                        || is_audio_lit(stroke.id),
                 };
                 cb(&view, user_data);
             }
@@ -1144,7 +1163,8 @@ pub extern "C" fn sn_page_for_each_stroke_meta_in_rect(
                     bounds: stroke.bounds.into(),
                     points: std::ptr::null(),
                     point_count: stroke.points.len(),
-                    selected: selected_ids.is_some_and(|set| set.contains(&stroke.id)),
+                    selected: selected_ids.is_some_and(|set| set.contains(&stroke.id))
+                        || is_audio_lit(stroke.id),
                 };
                 cb(&view, user_data);
             }
@@ -1182,8 +1202,20 @@ pub extern "C" fn sn_page_for_each_stroke_in_rect(
             .map(|s| &s.stroke_ids);
 
         let gamma = eng.pressure_gamma;
+        let audio_sync_on = eng.audio_playback_active && eng.audio_ink_sync_highlight;
+        let audio_clip_id = eng.audio_playback_clip_id.clone();
+        let audio_ms = eng.audio_playback_ms;
         let scratch = &mut eng.scratch_points;
-        let page = &eng.doc.pages()[page_index];
+        let doc_ref = &eng.doc;
+        let page = &doc_ref.pages()[page_index];
+        let is_audio_lit = |sid: StrokeId| -> bool {
+            if !audio_sync_on {
+                return false;
+            }
+            doc_ref
+                .stroke_audio_offset_ms(page_id, sid, &audio_clip_id)
+                .is_some_and(|off| off.abs_diff(audio_ms) <= 650)
+        };
 
         if full_page {
             for stroke in page.strokes_in_order() {
@@ -1194,7 +1226,8 @@ pub extern "C" fn sn_page_for_each_stroke_in_rect(
                     bounds: stroke.bounds.into(),
                     points: scratch.as_ptr(),
                     point_count: scratch.len(),
-                    selected: selected_ids.is_some_and(|set| set.contains(&stroke.id)),
+                    selected: selected_ids.is_some_and(|set| set.contains(&stroke.id))
+                        || is_audio_lit(stroke.id),
                 };
                 cb(&view, user_data);
             }
@@ -1207,7 +1240,8 @@ pub extern "C" fn sn_page_for_each_stroke_in_rect(
                     bounds: stroke.bounds.into(),
                     points: scratch.as_ptr(),
                     point_count: scratch.len(),
-                    selected: selected_ids.is_some_and(|set| set.contains(&stroke.id)),
+                    selected: selected_ids.is_some_and(|set| set.contains(&stroke.id))
+                        || is_audio_lit(stroke.id),
                 };
                 cb(&view, user_data);
             }

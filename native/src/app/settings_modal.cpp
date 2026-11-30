@@ -32,6 +32,8 @@ enum SetHitKind : int {
     kSetShortcutReset,
     kSetPalmRejection,
     kSetAutoSave,
+    kSetLatexAutoRender,
+    kSetAudioInkSync,
     kSetFitWidth,
     kSetZoom100,
     kSetSaveSwnote,
@@ -184,7 +186,7 @@ void SwiftNoteApp::render_settings_modal(IGpuRenderer& r) {
     r.fill_rounded_rect(brand_sq, 8.0f, thm.logo_bg);
     r.draw_brand_logo({brand_sq.x + 4.5f, brand_sq.y + 4.5f, 19.0f, 19.0f}, thm.logo_fg);
     r.draw_text("Swift note S", {brand_sq.right() + 10.0f, card.y + 17.0f, kNavW - 62.0f, 16.0f}, 13.0f, thm.text_primary, true, 0);
-    r.draw_text(tr(vi, "Version 0.9.0", "Phiên bản 0.9.0"), {brand_sq.right() + 10.0f, card.y + 33.0f, kNavW - 62.0f, 14.0f}, 10.6f, thm.text_secondary, false, 0);
+    r.draw_text(tr(vi, "Version 0.9.2", "Phiên bản 0.9.2"), {brand_sq.right() + 10.0f, card.y + 33.0f, kNavW - 62.0f, 14.0f}, 10.6f, thm.text_secondary, false, 0);
 
     // Sliding Apple-blue active selection pill behind the 5 nav tabs!
     const float nav_top = card.y + 68.0f;
@@ -529,12 +531,31 @@ void SwiftNoteApp::render_settings_modal(IGpuRenderer& r) {
         r.fill_rounded_rect(z100_rc, 8.0f, z100_rc.contains(hover_sx_, hover_sy_) ? thm.hover_bg : thm.card_bg);
         r.stroke_rounded_rect(z100_rc, 8.0f, thm.divider, 1.0f);
         r.draw_text(tr(vi, "Reset Zoom (100%)", "Đặt lại phóng 100%"), z100_rc, 12.0f, thm.text_primary, true, 1);
-        y += 182.0f;
+        y += 174.0f;
+
+        r.draw_text(tr(vi, "STEM MATH & AUDIO SYNC", "TOÁN LATEX & ÂM THANH ĐỒNG BỘ"),
+            {rx + 4.0f, y, rw, 16.0f}, 10.6f, thm.text_secondary, true, 0);
+        y += 18.0f;
+        draw_group_box(y, 104.0f);
+        draw_toggle_in_group(
+            y + 2.0f,
+            tr(vi, "Auto-Render LaTeX Math ($...$)", "Tự động hiển thị công thức LaTeX ($...$)"),
+            tr(vi, "Typeset inline & block math offline; double-click text to edit raw LaTeX", "Dịch công thức Toán ngoại tuyến trong khung chữ & PDF; nhấp đúp để sửa mã gốc"),
+            switch_anim_[13], kSetLatexAutoRender
+        );
+        r.draw_line(rx + 14.0f, y + 52.0f, rx + rw - 14.0f, y + 52.0f, thm.divider, 0.8f);
+        draw_toggle_in_group(
+            y + 54.0f,
+            tr(vi, "Audio Sync Ink Highlight", "Phát sáng nét mực theo giọng giảng"),
+            tr(vi, "Glow strokes written at the current timestamp during lecture audio playback", "Làm nổi bật nét viết đúng thời điểm khi phát lại ghi âm bài giảng"),
+            switch_anim_[14], kSetAudioInkSync
+        );
+        y += 114.0f;
 
         r.draw_text(tr(vi, "SAVE & EXPORT (.SWNOTE · PDF · XOPP · PNG)", "LƯU & XUẤT (.SWNOTE · PDF · XOPP · PNG)"),
             {rx + 4.0f, y, rw, 16.0f}, 10.6f, thm.text_secondary, true, 0);
-        y += 20.0f;
-        draw_group_box(y, 152.0f);
+        y += 18.0f;
+        draw_group_box(y, 146.0f);
 
         auto draw_export_btn = [&](RectF rc, const char* label, int kind, bool primary) {
             popover_hits_.push_back({rc, kind, 0});
@@ -549,12 +570,12 @@ void SwiftNoteApp::render_settings_modal(IGpuRenderer& r) {
             }
         };
 
-        draw_export_btn({rx + 14.0f, y + 12.0f, half_w, 34.0f}, tr(vi, "Save Swift note (.swnote)", "Lưu Swift note (.swnote)"), kSetSaveSwnote, true);
-        draw_export_btn({rx + 14.0f + half_w + 12.0f, y + 12.0f, half_w, 34.0f}, tr(vi, "Export Vector PDF (Print)", "Xuất PDF Vector (In ấn)"), kSetExportPdfWhite, false);
-        draw_export_btn({rx + 14.0f, y + 58.0f, half_w, 34.0f}, tr(vi, "Export Blackboard PDF", "Xuất PDF Bảng đen"), kSetExportPdfBlackboard, false);
-        draw_export_btn({rx + 14.0f + half_w + 12.0f, y + 58.0f, half_w, 34.0f}, tr(vi, "Save Xournal++ (.xopp)", "Lưu Xournal++ (.xopp)"), kSetExportXopp, false);
-        draw_export_btn({rx + 14.0f, y + 104.0f, half_w, 34.0f}, tr(vi, "Export Editable PNG", "Xuất PNG nền trắng"), kSetExportWhitePng, false);
-        draw_export_btn({rx + 14.0f + half_w + 12.0f, y + 104.0f, half_w, 34.0f}, tr(vi, "Export Blackboard PNG", "Xuất PNG Bảng đen"), kSetExportBlackboardPng, false);
+        draw_export_btn({rx + 14.0f, y + 10.0f, half_w, 34.0f}, tr(vi, "Save Swift note (.swnote)", "Lưu Swift note (.swnote)"), kSetSaveSwnote, true);
+        draw_export_btn({rx + 14.0f + half_w + 12.0f, y + 10.0f, half_w, 34.0f}, tr(vi, "Export Vector PDF (Print)", "Xuất PDF Vector (In ấn)"), kSetExportPdfWhite, false);
+        draw_export_btn({rx + 14.0f, y + 54.0f, half_w, 34.0f}, tr(vi, "Export Blackboard PDF", "Xuất PDF Bảng đen"), kSetExportPdfBlackboard, false);
+        draw_export_btn({rx + 14.0f + half_w + 12.0f, y + 54.0f, half_w, 34.0f}, tr(vi, "Save Xournal++ (.xopp)", "Lưu Xournal++ (.xopp)"), kSetExportXopp, false);
+        draw_export_btn({rx + 14.0f, y + 98.0f, half_w, 34.0f}, tr(vi, "Export Editable PNG", "Xuất PNG nền trắng"), kSetExportWhitePng, false);
+        draw_export_btn({rx + 14.0f + half_w + 12.0f, y + 98.0f, half_w, 34.0f}, tr(vi, "Export Blackboard PNG", "Xuất PNG Bảng đen"), kSetExportBlackboardPng, false);
     } else if (settings_tab_ == SettingsTab::VaultSecurity) {
         SnVaultSettings vs{};
         sn_vault_get_settings(engine_, &vs);
@@ -807,6 +828,24 @@ bool SwiftNoteApp::handle_settings_modal_click(float sx, float sy) {
                 1500
             );
             return true;
+        case kSetLatexAutoRender: {
+            SnInkPrefs ip{};
+            sn_ink_prefs_get(engine_, &ip);
+            ip.latex_auto_render = !ip.latex_auto_render;
+            sn_ink_prefs_set(engine_, ip);
+            save_settings();
+            if (renderer_) renderer_->invalidate_all_caches();
+            return true;
+        }
+        case kSetAudioInkSync: {
+            SnInkPrefs ip{};
+            sn_ink_prefs_get(engine_, &ip);
+            ip.audio_ink_sync_highlight = !ip.audio_ink_sync_highlight;
+            sn_ink_prefs_set(engine_, ip);
+            save_settings();
+            if (renderer_) renderer_->invalidate_all_caches();
+            return true;
+        }
         case kSetFitWidth:
             fit_width_initially();
             update_sidebar_target();

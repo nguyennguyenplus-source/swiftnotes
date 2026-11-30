@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(SwiftNoteS VERSION 0.9.0 LANGUAGES CXX)
+project(SwiftNoteS VERSION 0.9.2 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -42,6 +42,7 @@ if(WIN32)
     add_executable(SwiftNoteS WIN32
         $<TARGET_OBJECTS:swiftnote_app_core>
         src/platform/win32/d2d_renderer.cpp
+        src/platform/win32/win32_audio.cpp
         src/platform/win32/win32_main.cpp
         src/platform/win32/app.rc
         src/platform/win32/app.manifest
@@ -97,6 +98,7 @@ if(WIN32)
         propsys
         runtimeobject
         windowsapp
+        winmm
     )
 
     add_executable(SwiftNoteS_Tests
@@ -126,6 +128,7 @@ if(WIN32)
         propsys
         runtimeobject
         windowsapp
+        winmm
     )
 elseif(UNIX AND NOT APPLE)
     find_package(PkgConfig REQUIRED)

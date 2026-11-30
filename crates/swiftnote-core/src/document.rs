@@ -5,8 +5,8 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::{
-    CanvasPoint, Color, CoreError, ImageEntity, ImageId, PagePoint, PaperTemplate, Rect,
-    ShapeEntity, ShapeId, Stroke, StrokeId, StrokeIndex, TextEntity, TextId,
+    AudioClip, CanvasPoint, Color, CoreError, ImageEntity, ImageId, PagePoint, PaperTemplate, Rect,
+    ShapeEntity, ShapeId, Stroke, StrokeAudioLink, StrokeId, StrokeIndex, TextEntity, TextId,
 };
 
 /// Embedded raw PDF file stored once per document (content-addressed by SHA-256, zero-copy `Arc`).
@@ -290,6 +290,10 @@ pub struct Document {
     pub title: String,
     pub page_gap: f64,
     pub pdf_assets: BTreeMap<String, PdfAsset>,
+    /// Embedded lecture/voice audio clips (stored in `.swnote` under `assets/audio/<sha256>.wav`).
+    pub audio_clips: Vec<AudioClip>,
+    /// Timestamp anchors linking strokes to audio playback offsets for Audio Sync-to-Ink.
+    pub audio_links: Vec<StrokeAudioLink>,
     /// Preserves app-specific document extensions verbatim on SNS <-> SNX `.swnote` round-trip.
     pub extensions: BTreeMap<String, serde_json::Value>,
     pages: Vec<Page>,
@@ -312,6 +316,8 @@ impl Document {
             title: title.into(),
             page_gap: Self::DEFAULT_PAGE_GAP,
             pdf_assets: BTreeMap::new(),
+            audio_clips: Vec::new(),
+            audio_links: Vec::new(),
             extensions: BTreeMap::new(),
             pages: vec![first_page],
             next_page_id: 2,
@@ -332,10 +338,62 @@ impl Document {
                 Self::DEFAULT_PAGE_GAP
             },
             pdf_assets: BTreeMap::new(),
+            audio_clips: Vec::new(),
+            audio_links: Vec::new(),
             extensions: BTreeMap::new(),
             pages,
             next_page_id: max_id + 1,
         }
+    }
+
+    /// Appends an embedded WAV audio clip and returns its unique clip ID.
+    pub fn add_audio_clip(
+        &mut self,
+        label: impl Into<String>,
+        started_at_ms: u64,
+        wav_bytes: Vec<u8>,
+    ) -> String {
+        let sha = sha256_hex(&wav_bytes);
+        let duration_ms = crate::parse_wav_duration_ms(&wav_bytes);
+        let id = format!("clip_{}", self.audio_clips.len() + 1);
+        self.audio_clips.push(AudioClip {
+            id: id.clone(),
+            label: label.into(),
+            sha256: sha,
+            started_at_ms,
+            duration_ms,
+            wav_bytes: Arc::from(wav_bytes.into_boxed_slice()),
+        });
+        id
+    }
+
+    pub fn add_audio_link(
+        &mut self,
+        page_id: PageId,
+        stroke_id: StrokeId,
+        clip_id: impl Into<String>,
+        offset_ms: u64,
+    ) {
+        self.audio_links.push(StrokeAudioLink {
+            page_id,
+            stroke_id,
+            clip_id: clip_id.into(),
+            offset_ms,
+        });
+    }
+
+    /// Returns the audio offset in ms if `(page_id, stroke_id)` belongs to `clip_id`.
+    #[must_use]
+    pub fn stroke_audio_offset_ms(
+        &self,
+        page_id: PageId,
+        stroke_id: StrokeId,
+        clip_id: &str,
+    ) -> Option<u64> {
+        self.audio_links
+            .iter()
+            .find(|l| l.page_id == page_id && l.stroke_id == stroke_id && l.clip_id == clip_id)
+            .map(|l| l.offset_ms)
     }
 
     /// Embeds a raw PDF binary once (deduplicated by SHA-256) and returns its hex SHA-256 key.

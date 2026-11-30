@@ -73,6 +73,9 @@ enum PopHitKind : int {
     kHitLibTogglePin,
     kHitLibOpenVaultSettings,
     kHitFileSecurityE2ee,
+    kHitFileSplitView,
+    kHitFileAudioRecord,
+    kHitFileCopyPdfText,
 };
 
 constexpr SnColor kQuickPalette[12] = {
@@ -938,8 +941,8 @@ void SwiftNoteApp::render_flyout(IGpuRenderer& r) {
             }
         }
     } else if (open_flyout_ == FlyoutKind::MainMenu) {
-        const float card_h = bb ? 412.0f : 350.0f;
-        begin_card({pill_left_rect_.x + 34.0f, pop_top, 306.0f, card_h});
+        const float card_h = bb ? 506.0f : 444.0f;
+        begin_card({pill_left_rect_.x + 34.0f, pop_top, 316.0f, card_h});
         float y = flyout_rect_.y + 8.0f;
         const float ix = flyout_rect_.x + 8.0f;
         const float iw = flyout_rect_.w - 16.0f;
@@ -973,6 +976,16 @@ void SwiftNoteApp::render_flyout(IGpuRenderer& r) {
         r.draw_line(ix + 6.0f, y - 2.0f, ix + iw - 6.0f, y - 2.0f, thm.divider, 1.0f, false);
         y += 4.0f;
         draw_row({ix, y, iw, 30.0f}, tr(vi, "Paste Clipboard Image", "Dán ảnh từ Clipboard"), kHitFilePaste, 0, false, false, "Ctrl+V"); y += 31.0f;
+        draw_row({ix, y, iw, 30.0f}, tr(vi, "Side-by-Side Split-View", "Chia đôi màn hình (Split-View)"), kHitFileSplitView, 0, split_view_active_, false, "Ctrl+\\"); y += 31.0f;
+        draw_row(
+            {ix, y, iw, 30.0f},
+            audio_recording_
+                ? tr(vi, "Stop Lecture Recording", "Dừng ghi âm bài giảng")
+                : tr(vi, "Record Lecture Audio", "Ghi âm đồng bộ nét mực"),
+            kHitFileAudioRecord, 0, audio_recording_, false, "Ctrl+Shift+R"
+        );
+        y += 31.0f;
+        draw_row({ix, y, iw, 30.0f}, tr(vi, "Copy Current PDF Page Text", "Chép văn bản trang PDF hiện tại"), kHitFileCopyPdfText, 0, false, false); y += 31.0f;
         draw_row({ix, y, iw, 30.0f}, tr(vi, "Focus Mode", "Chế độ Tập trung"), kHitFileFocus, 0, focus_mode_, false, "Tab"); y += 35.0f;
         r.draw_line(ix + 6.0f, y - 3.0f, ix + iw - 6.0f, y - 3.0f, thm.divider, 1.0f, false);
         y += 4.0f;
@@ -1472,6 +1485,18 @@ bool SwiftNoteApp::handle_flyout_click(float sx, float sy) {
         case kHitFilePaste:
             open_flyout_ = FlyoutKind::None;
             action_paste_clipboard_image();
+            return true;
+        case kHitFileSplitView:
+            open_flyout_ = FlyoutKind::None;
+            action_toggle_split_view();
+            return true;
+        case kHitFileAudioRecord:
+            open_flyout_ = FlyoutKind::None;
+            action_audio_toggle_record();
+            return true;
+        case kHitFileCopyPdfText:
+            open_flyout_ = FlyoutKind::None;
+            action_copy_pdf_page_text(current_page_for_camera(camera_));
             return true;
         case kHitFileFocus:
             action_toggle_focus_mode();

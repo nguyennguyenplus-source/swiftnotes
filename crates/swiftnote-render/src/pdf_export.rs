@@ -397,8 +397,9 @@ fn write_texts_pdf_ops(
         let line_h = font_pt * 1.32;
         let box_w_pt = (txt.width * scale_x).max(20.0);
         let box_h_pt = (txt.height * scale_y).max(line_h);
+        let rendered_math = swiftnote_core::render_latex_inline(&txt.text);
         let lines = wrap_pdf_lines(
-            &txt.text,
+            &rendered_math,
             txt.bullet_list,
             box_w_pt,
             font_pt,

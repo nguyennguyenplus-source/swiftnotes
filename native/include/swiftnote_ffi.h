@@ -11,7 +11,7 @@ extern "C" {
 typedef struct SnEngine SnEngine;
 
 /* Monotonic ABI contract version checked against `sn_abi_version()` */
-#define SN_ABI_VERSION 4u
+#define SN_ABI_VERSION 5u
 
 /* Brush kind constants */
 #define SN_BRUSH_PEN                0u
@@ -348,6 +348,8 @@ typedef struct SnInkPrefs {
     bool  nib_prediction_enabled;
     bool  scribble_erase_enabled;
     bool  laser_spotlight;
+    bool  latex_auto_render;
+    bool  audio_ink_sync_highlight;
     float pressure_gamma;
 } SnInkPrefs;
 
@@ -356,6 +358,12 @@ typedef struct SnSearchHit {
     uint64_t entity_id;
     bool     is_pdf;
 } SnSearchHit;
+
+typedef struct SnAudioClipInfo {
+    uint64_t started_at_ms;
+    uint64_t duration_ms;
+    size_t   byte_len;
+} SnAudioClipInfo;
 
 typedef struct SnAbiLayout {
     uint32_t abi_version;
@@ -383,6 +391,7 @@ typedef struct SnAbiLayout {
     size_t   sz_outline_item;
     size_t   sz_ink_prefs;
     size_t   sz_search_hit;
+    size_t   sz_audio_clip_info;
 } SnAbiLayout;
 
 typedef void (*SnStrokeCallback)(const SnStrokeView* stroke, void* user_data);
@@ -604,6 +613,14 @@ void   sn_ink_prefs_get(const SnEngine* engine, SnInkPrefs* out_prefs);
 void   sn_ink_prefs_set(SnEngine* engine, SnInkPrefs prefs);
 size_t sn_doc_search(SnEngine* engine, const char* query_utf8);
 bool   sn_doc_search_get_hit(const SnEngine* engine, size_t index, SnSearchHit* out_hit, char* out_snippet, size_t snippet_cap);
+size_t sn_page_get_text_rendered(const SnEngine* engine, size_t page_index, uint64_t text_id, char* out_buf, size_t buf_cap);
+size_t sn_pdf_extract_page_text(const SnEngine* engine, size_t page_index, char* out_buf, size_t buf_cap);
+void   sn_audio_set_recording_state(SnEngine* engine, bool active, uint64_t started_at_ms);
+int32_t sn_audio_commit_clip_pcm16(SnEngine* engine, const char* label_utf8, uint32_t sample_rate, uint16_t channels, const int16_t* samples, size_t sample_count, uint64_t started_at_ms);
+size_t sn_audio_clip_count(const SnEngine* engine);
+bool   sn_audio_get_clip_info(const SnEngine* engine, size_t index, SnAudioClipInfo* out_info, char* out_label, size_t label_cap);
+bool   sn_audio_get_clip_wav_bytes(const SnEngine* engine, size_t index, const uint8_t** out_ptr, size_t* out_len);
+void   sn_audio_set_playback_highlight(SnEngine* engine, bool active, size_t clip_index, uint64_t playhead_ms);
 bool   sn_doc_embed_pdf_file(SnEngine* engine, const char* pdf_path_utf8, char* out_sha256, size_t sha_cap);
 bool   sn_doc_embed_pdf_bytes(SnEngine* engine, const char* filename_utf8, const uint8_t* pdf_bytes, size_t pdf_len, char* out_sha256, size_t sha_cap);
 bool   sn_doc_append_lazy_pdf_page(SnEngine* engine, size_t page_index, const char* pdf_sha256, uint32_t pdf_page_index, double pdf_w_pt, double pdf_h_pt);
