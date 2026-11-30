@@ -442,10 +442,10 @@ cairo_surface_t* LinuxRenderer::get_or_upload_image(SnEngine* engine, size_t pag
         return it->second.surf;
     }
     uint32_t pw = 0, ph = 0;
-    const size_t needed = sn_page_get_image_rgba(engine, page_index, image_id, nullptr, 0, &pw, &ph);
+    const size_t needed = sn_page_decode_image_rgba(engine, page_index, image_id, &pw, &ph, nullptr, 0);
     if (needed == 0 || pw == 0 || ph == 0) return nullptr;
     std::vector<uint8_t> rgba(needed);
-    if (sn_page_get_image_rgba(engine, page_index, image_id, rgba.data(), rgba.size(), &pw, &ph) == 0) {
+    if (sn_page_decode_image_rgba(engine, page_index, image_id, &pw, &ph, rgba.data(), rgba.size()) == 0) {
         return nullptr;
     }
 
@@ -615,40 +615,19 @@ void LinuxRenderer::draw_shape_on(cairo_t* cr, SnEngine* engine, size_t page_ind
         set_color(cr, sc);
         cairo_stroke(cr);
     } else {
+        (void)engine;
+        (void)page_index;
         SnShapeEdge edges[32]{};
-        size_t n = 0;
-        if (engine && sh.id > 0) {
-            n = sn_page_get_shape_edges(engine, page_index, sh.id, edges, 32);
-        } else {
-            // Fallback preview edges for Shape (G) live drag before commit
-            const float w = static_cast<float>(sh.width);
-            const float h = static_cast<float>(sh.height);
-            auto push = [&](float ax, float ay, float bx, float by, bool d = false) {
-                if (n < 32) edges[n++] = {ax, ay, bx, by, d};
-            };
-            if (sh.kind == SN_SHAPE_LINE || sh.kind == SN_SHAPE_ARROW || sh.kind == SN_SHAPE_DOUBLE_ARROW) {
-                push(0, h * 0.5f, w, h * 0.5f);
-                if (sh.kind != SN_SHAPE_LINE) {
-                    const float hs = std::min(16.0f, w * 0.25f);
-                    push(w, h * 0.5f, w - hs, h * 0.5f - hs * 0.55f);
-                    push(w, h * 0.5f, w - hs, h * 0.5f + hs * 0.55f);
-                }
-                if (sh.kind == SN_SHAPE_DOUBLE_ARROW) {
-                    const float hs = std::min(16.0f, w * 0.25f);
-                    push(0, h * 0.5f, hs, h * 0.5f - hs * 0.55f);
-                    push(0, h * 0.5f, hs, h * 0.5f + hs * 0.55f);
-                }
-            } else if (sh.kind == SN_SHAPE_TRIANGLE_ISO) {
-                push(w * 0.5f, 0, w, h); push(w, h, 0, h); push(0, h, w * 0.5f, 0);
-            } else if (sh.kind == SN_SHAPE_TRIANGLE_RIGHT) {
-                push(0, 0, 0, h); push(0, h, w, h); push(w, h, 0, 0);
-            } else if (sh.kind == SN_SHAPE_DIAMOND) {
-                push(w * 0.5f, 0, w, h * 0.5f); push(w, h * 0.5f, w * 0.5f, h);
-                push(w * 0.5f, h, 0, h * 0.5f); push(0, h * 0.5f, w * 0.5f, 0);
-            } else {
-                push(0, 0, w, 0); push(w, 0, w, h); push(w, h, 0, h); push(0, h, 0, 0);
-            }
-        }
+        const size_t n = sn_shape_compute_local_edges(
+            sh.kind,
+            sh.width,
+            sh.height,
+            sh.corner_radius,
+            sh.param_x,
+            sh.param_y,
+            edges,
+            32
+        );
         set_color(cr, sc);
         for (size_t i = 0; i < n; ++i) {
             cairo_save(cr);
