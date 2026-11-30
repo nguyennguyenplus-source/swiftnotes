@@ -1,45 +1,132 @@
+<div align="center">
+
+<img src="docs/images/logo.svg" alt="Swift Note S" width="120">
+
 # Swift Note S
 
-**Ultra-smooth, lightweight handwriting & note-taking app with GPU-accelerated, ultra-low-latency inking — Windows-first, Linux-ready.**
+**Write naturally. Ink that keeps up with your pen.**
 
-> **Status:** `v0.7.0` (pre-1.0, active development). Source code will be published here soon.
+A fast, lightweight handwriting and note-taking app for students, teachers and anyone who thinks with a stylus.
 
-Swift Note S (`SNS`, binary `SwiftNoteS.exe`) is a simple and effective note-taking app for stylus users, students and STEM learners. It aims to match or beat the ink smoothness, sharpness and input-to-photon latency of Scrble Ink, while keeping RAM and idle CPU usage minimal (`0%` idle CPU, bounded GPU/PDF caches, background auto-save with no jank).
+[Download](#download) · [Features](#features) · [Shortcuts](#keyboard-shortcuts) · [FAQ](#faq)
 
-## Highlights
+<img src="docs/images/hero.png" alt="Swift Note S main window" width="900">
 
-- **Ultra-low-latency inking:** raw `WM_POINTER` stylus input (240 Hz+, HIMETRIC precision), Direct3D 11 + Direct2D 1.3 `ID2D1Ink`, DXGI flip-model swap chain. Wet and dry ink share the same Bézier math, so there is no wet-to-dry shift and ink stays vector-sharp from 25% to 800% zoom.
-- **Pens & eraser:** pen, pencil, calligraphy, highlighter, cusp-preserving stabilizer, stroke and segment eraser (with auto "back to pen"), and a pencil-only eraser mode.
-- **Editable vector shapes:** 14 parametric shapes (line, arrow, rectangle, ellipse, triangles, polygons, 2D axes, `Cube3D`, `Pyramid3D` with automatic dashed hidden edges). Hold-to-Shape and Ink-to-Shape create live editable objects.
-- **Text with Vietnamese IME:** DirectWrite vector textboxes with native Telex/VNI support (UniKey, EVKey, Windows IME), 7 curated fonts and rich formatting.
-- **Pro-grade selection:** marquee and additive multi-select, group move/duplicate/delete as atomic undo steps, non-destructive image crop, and a floating contextual formatting bar.
-- **Blackboard mode:** non-destructive dark canvas with smart ink color mapping. Export to a clean white PDF or a blackboard PDF.
-- **PDF & export:** vector PDF export (shapes, text, cropped and rotated images) and PNG export.
-- **Open `.swnote` format:** a ZIP container that embeds the original PDFs verbatim, stores per-page compressed vector shards and content-addressed assets, and round-trips unknown fields.
+</div>
 
-## Architecture
+---
 
-| Layer | Technology | Role |
-|---|---|---|
-| Core (`swiftnote-core`) | Rust | Document model, multi-page sheets, `rstar` R-Tree spatial index, stabilizer, erasers, lasso, Ink-to-Shape, undo/redo |
-| Render (`swiftnote-render`) | Rust | Procedural paper, brushes, tile cache |
-| FFI (`swiftnote-ffi`) | Rust `staticlib` | Zero-alloc C ABI between Rust and C++ |
-| Frontend (`native/`) | C++20 | Cross-platform editor controller, Win32 Direct2D/DirectWrite backend, future Linux backend (Skia/Vulkan, Wayland/X11) |
+## Why Swift Note S?
 
-## Roadmap
+- **Ink that feels like paper.** Strokes follow your pen with almost no delay, stay razor-sharp at any zoom level, and look the same while you write and after you lift the pen.
+- **Light on your computer.** It starts quickly, uses little memory, and uses no CPU while you are not writing, so it will not drain your laptop battery.
+- **Made for study and STEM.** Perfect shapes, 3D solids, graph paper, rulers and PDF annotation are built in.
+- **Your notes are yours.** Everything is saved in one open `.swnote` file, with automatic background saving and no cloud account required.
+- **Vietnamese first-class.** Type with UniKey, EVKey or the Windows Vietnamese keyboard (Telex/VNI) directly in text boxes.
 
-- Close-Up Writing Area with palm guard and auto-advance
-- Vertical Spacer across strokes, shapes, text and images
-- Linux GPU backend (Skia/Vulkan + Wayland/XInput2)
-- `.xopp` (Xournal++) import
-- `v1.0.0`: full Scrble Ink parity and production-ready Windows + Linux builds
+## Features
 
-## Versioning
+### Natural writing
 
-Follows [Semantic Versioning](https://semver.org/). Release notes are kept in `CHANGELOG.md` ([Keep a Changelog](https://keepachangelog.com/en/1.1.0/) format).
+Pen, pencil, calligraphy and highlighter, each with adjustable color, thickness and pressure sensitivity. Built-in stabilization smooths shaky lines without rounding off sharp corners.
+
+<img src="docs/images/writing.png" alt="Handwriting with different pens" width="800">
+
+### Erase exactly what you want
+
+Erase a whole stroke or just the part you touch. After erasing, the app switches back to your pen automatically. You can also erase pencil strokes only and leave pens and highlights untouched.
+
+
+### Perfect shapes in one gesture
+
+Draw roughly and hold the pen, and your sketch snaps into a clean shape. Shapes stay editable: resize, rotate, change corner radius and color at any time.
+
+14 shapes are included: lines, arrows, rectangles, ellipses, triangles, diamond, parallelogram, pentagon, hexagon, 2D axes, and **3D cube and pyramid** with automatic dashed hidden edges, which is ideal for geometry notes.
+
+<img src="docs/images/shapes.png" alt="Editable shapes and 3D solids" width="800">
+
+### Text, with Vietnamese typing built in
+
+Click anywhere to add a text box. Choose from 7 fonts, bold, italic, underline, alignment and bullet lists.
+
+
+### Select, move and format
+
+Drag a box around anything to select strokes, shapes, text and images together. A floating bar appears next to your selection for quick color, thickness, style, duplicate and delete. Pasted images can be moved, rotated and cropped without losing the original.
+
+<img src="docs/images/select.png" alt="Selection and floating toolbar" width="800">
+
+### Blackboard mode
+
+Switch to a dark canvas in one key press. Black and gray ink flips to white while your blue, red, green and highlight colors stay the same. Export a clean white PDF for printing, or a blackboard PDF, from the same note.
+
+<table>
+<tr>
+<td><img src="docs/images/blackboard-light.png" alt="Light mode"></td>
+<td><img src="docs/images/blackboard-dark.png" alt="Blackboard mode"></td>
+</tr>
+</table>
+
+### PDF annotation and export
+
+Open a PDF and write on top of it. Export your notes to PDF with everything kept as sharp vector graphics, or to PNG.
+
+
+### Multiple pages and quick navigation
+
+A page sidebar shows thumbnails of every page. Drag to scroll with smooth momentum, jump to a page, and add pages as you go.
+
+
+## Download
+
+> Swift Note S is in active development (`v0.7.0`). Installers will be published on the [Releases](https://github.com/nguyennguyenplus-source/swiftnotes/releases) page.
+
+| Platform | Status |
+|---|---|
+| Windows 10 / 11 (64-bit) | Available first |
+| Linux | In development |
+
+**Recommended:** a Windows device with a pen or touch screen. Mouse and trackpad also work.
+
+## Keyboard shortcuts
+
+| Key | Action | Key | Action |
+|---|---|---|---|
+| `I` | Pen | `T` | Text |
+| `E` | Eraser | `S` | Select |
+| `G` | Shapes | `B` | Blackboard mode |
+| `Shift` + draw | Straight line | `Space` + drag | Pan canvas |
+| `Ctrl+Z` / `Ctrl+Y` | Undo / Redo | `Ctrl+S` | Save |
+| `Ctrl+D` | Duplicate | `Ctrl+V` | Paste text or image |
+| `Ctrl` + scroll | Zoom | `Ctrl+0` | Reset zoom to 100% |
+
+## Coming soon
+
+- Close-up writing area with palm guard
+- Vertical spacer: insert or remove space between your notes
+- Linux version
+- Import `.xopp` files from Xournal++
+
+## FAQ
+
+**Is it free?**
+Yes, for personal, educational and other noncommercial use. See [License](#license).
+
+**Do I need an account or internet connection?**
+No. Swift Note S works fully offline and stores your notes on your own computer.
+
+**Where are my notes stored?**
+In `.swnote` files you choose. The original PDF is embedded unchanged, so your annotations never alter it.
+
+**Which pens are supported?**
+Any Windows Ink-compatible stylus (Surface Pen, Wacom, Huion, XP-Pen, and active pens on touch laptops).
+
+## Feedback
+
+Found a bug or have an idea? Please open an [issue](https://github.com/nguyennguyenplus-source/swiftnotes/issues).
 
 ## License
 
-Licensed under the [PolyForm Noncommercial License 1.0.0](LICENSE) — free for personal, educational and other **noncommercial** use. Commercial use requires separate permission.
+Swift Note S is licensed under the [PolyForm Noncommercial License 1.0.0](LICENSE). It is free for noncommercial use, and commercial use requires separate permission. Bundled fonts and icons keep their own open-source licenses.
 
-Bundled third-party assets (Plus Jakarta Sans, Patrick Hand, Microsoft Fluent System Icons, etc.) keep their own licenses; see `THIRD_PARTY_NOTICES.md` once the source is published.
+<sub>Built with Rust and C++20 · Direct2D / DirectWrite · `.swnote` document format</sub>
