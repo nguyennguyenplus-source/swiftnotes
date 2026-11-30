@@ -7,10 +7,10 @@
 #define SN_VERSION_MINOR 8
 #endif
 #ifndef SN_VERSION_PATCH
-#define SN_VERSION_PATCH 0
+#define SN_VERSION_PATCH 5
 #endif
 #ifndef SN_VERSION_STR
-#define SN_VERSION_STR "0.8.0"
+#define SN_VERSION_STR "0.8.5"
 #endif
 
 101 ICON "swiftnote_s.ico"

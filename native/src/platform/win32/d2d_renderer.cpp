@@ -1930,6 +1930,38 @@ void D2D1Renderer::render_paper_background(
             d2d_ctx_->DrawLine(D2D1::Point2F(pr.x, hy), D2D1::Point2F(pr.right(), hy), solid_brush_.Get(), lw * 1.35f);
             d2d_ctx_->DrawLine(D2D1::Point2F(pr.x, sy), D2D1::Point2F(pr.right(), sy), solid_brush_.Get(), lw * 1.35f);
             d2d_ctx_->DrawLine(D2D1::Point2F(cx, hy), D2D1::Point2F(cx, sy), solid_brush_.Get(), lw * 1.35f);
+        } else if (page_info.template_kind == SN_PAPER_ISOMETRIC) {
+            solid_brush_->SetColor(line_col);
+            const float cos30 = 0.8660254f;
+            const float tan30 = 0.57735027f;
+            const float dx = std::max(4.0f, sp * cos30);
+            for (float x = pr.x + dx; x < pr.right(); x += dx) {
+                const float sx = std::floor(x) + 0.5f;
+                d2d_ctx_->DrawLine(D2D1::Point2F(sx, pr.y), D2D1::Point2F(sx, pr.bottom()), solid_brush_.Get(), lw);
+            }
+            const float dy_span = pr.w * tan30;
+            for (float y0 = pr.y - dy_span; y0 <= pr.bottom() + dy_span; y0 += sp) {
+                d2d_ctx_->DrawLine(D2D1::Point2F(pr.x, y0), D2D1::Point2F(pr.right(), y0 + dy_span), solid_brush_.Get(), lw);
+                d2d_ctx_->DrawLine(D2D1::Point2F(pr.x, y0), D2D1::Point2F(pr.right(), y0 - dy_span), solid_brush_.Get(), lw);
+            }
+        } else if (page_info.template_kind == SN_PAPER_MUSIC) {
+            solid_brush_->SetColor(line_col);
+            const float line_gap = clamp_f(sp * 0.30f, is_thumb ? 1.8f : 4.5f, 20.0f);
+            const float staff_h = line_gap * 4.0f;
+            const float staff_stride = staff_h + std::max(is_thumb ? 7.0f : 24.0f, sp * 1.65f);
+            const float margin_x = clamp_f(pr.w * 0.065f, is_thumb ? 4.0f : 16.0f, 84.0f);
+            const float x0 = pr.x + margin_x;
+            const float x1 = pr.right() - margin_x;
+            if (x1 > x0) {
+                for (float top_y = pr.y + std::max(is_thumb ? 8.0f : 28.0f, sp * 1.8f);
+                     top_y + staff_h <= pr.bottom() - (is_thumb ? 4.0f : 18.0f);
+                     top_y += staff_stride) {
+                    for (int k = 0; k < 5; ++k) {
+                        const float ly = std::floor(top_y + static_cast<float>(k) * line_gap) + 0.5f;
+                        d2d_ctx_->DrawLine(D2D1::Point2F(x0, ly), D2D1::Point2F(x1, ly), solid_brush_.Get(), lw);
+                    }
+                }
+            }
         } else {
             solid_brush_->SetColor(line_col);
             if (page_info.template_kind == SN_PAPER_RULED || page_info.template_kind == SN_PAPER_GRID) {
@@ -2493,33 +2525,72 @@ void D2D1Renderer::draw_ruler(
     const float wid = static_cast<float>(ruler.width * camera.zoom);
     const float deg = static_cast<float>(ruler.angle_rad * 180.0 / 3.14159265358979323846);
 
+    float norm_deg = std::fmod(deg, 360.0f);
+    if (norm_deg > 180.0f) norm_deg -= 360.0f;
+    if (norm_deg < -180.0f) norm_deg += 360.0f;
+    const float nearest15 = std::round(norm_deg / 15.0f) * 15.0f;
+    const bool snapped_angle = std::abs(norm_deg - nearest15) < 0.25f;
+
+    // Live Protractor degree ring around center when rotating!
+    if (ruler.rotating) {
+        const float pr_r = clamp_f(wid * 1.65f, 68.0f, 118.0f);
+        const ColorF ring_bg = blackboard ? ColorF{0.10f, 0.12f, 0.16f, 0.42f} : ColorF{0.96f, 0.97f, 1.0f, 0.50f};
+        const ColorF ring_stroke = snapped_angle ? ColorF{0.10f, 0.72f, 0.44f, 0.85f} : ColorF{0.04f, 0.48f, 1.0f, 0.65f};
+        fill_circle(c.x, c.y, pr_r, ring_bg);
+        stroke_circle(c.x, c.y, pr_r, ring_stroke, 1.5f);
+        for (int a = 0; a < 360; a += 15) {
+            const float rad = static_cast<float>(a) * 3.14159265f / 180.0f;
+            const float inner = (a % 45 == 0) ? (pr_r - 12.0f) : (pr_r - 6.0f);
+            draw_line(
+                c.x + std::cos(rad) * inner,
+                c.y + std::sin(rad) * inner,
+                c.x + std::cos(rad) * pr_r,
+                c.y + std::sin(rad) * pr_r,
+                (a % 45 == 0) ? ring_stroke : ColorF{ring_stroke.r, ring_stroke.g, ring_stroke.b, 0.42f},
+                (a % 45 == 0) ? 1.4f : 0.9f,
+                false
+            );
+        }
+    }
+
     D2D1_MATRIX_3X2_F prev{};
     d2d_ctx_->GetTransform(&prev);
     d2d_ctx_->SetTransform(D2D1::Matrix3x2F::Rotation(deg, D2D1::Point2F(c.x, c.y)));
 
     const RectF body{c.x - len * 0.5f, c.y - wid * 0.5f, len, wid};
-    fill_rounded_rect(body, 6.0f, blackboard ? ColorF{0.16f, 0.18f, 0.23f, 0.88f} : ColorF{0.96f, 0.97f, 0.99f, 0.88f});
-    stroke_rounded_rect(body, 6.0f, {0.04f, 0.48f, 1.0f, 0.82f}, 1.4f);
+    const ColorF accent = snapped_angle ? ColorF{0.10f, 0.68f, 0.42f, 0.92f} : ColorF{0.04f, 0.48f, 1.0f, 0.86f};
+    fill_rounded_rect(body, 7.0f, blackboard ? ColorF{0.15f, 0.17f, 0.22f, 0.90f} : ColorF{0.97f, 0.98f, 0.995f, 0.90f});
+    stroke_rounded_rect(body, 7.0f, accent, 1.5f);
 
     const float step = std::max(5.0f, static_cast<float>(10.0 * camera.zoom));
     const ColorF tick_c = blackboard ? ColorF{0.82f, 0.86f, 0.92f, 0.72f} : ColorF{0.22f, 0.26f, 0.34f, 0.78f};
     int tick_idx = 0;
-    for (float x = body.x + 12.0f; x < body.right() - 12.0f; x += step, ++tick_idx) {
-        const float h = (tick_idx % 5 == 0) ? wid * 0.28f : wid * 0.14f;
-        draw_line(x, body.y, x, body.y + h, tick_c, 1.0f, false);
-        draw_line(x, body.bottom(), x, body.bottom() - h, tick_c, 1.0f, false);
+    for (float x = body.x + 28.0f; x < body.right() - 28.0f; x += step, ++tick_idx) {
+        const bool major = (tick_idx % 5 == 0);
+        const float h = major ? wid * 0.26f : wid * 0.13f;
+        draw_line(x, body.y, x, body.y + h, tick_c, major ? 1.15f : 0.9f, false);
+        draw_line(x, body.bottom(), x, body.bottom() - h, tick_c, major ? 1.15f : 0.9f, false);
+        if (major && step >= 7.0f && (tick_idx % 10 == 0) && std::abs(x - c.x) > 48.0f) {
+            char nbuf[12]{};
+            std::snprintf(nbuf, sizeof(nbuf), "%d", tick_idx / 5);
+            draw_text(nbuf, {x - 12.0f, body.y + h + 1.0f, 24.0f, 12.0f}, 9.5f, tick_c, false, 1);
+        }
     }
 
+    // Center crisp Angle Pill
+    const RectF pill{c.x - 38.0f, c.y - 12.0f, 76.0f, 24.0f};
+    fill_rounded_rect(pill, 12.0f, {accent.r, accent.g, accent.b, blackboard ? 0.22f : 0.12f});
     char angle_buf[32]{};
-    float norm_deg = std::fmod(deg, 360.0f);
-    if (norm_deg > 180.0f) norm_deg -= 360.0f;
-    if (norm_deg < -180.0f) norm_deg += 360.0f;
     std::snprintf(angle_buf, sizeof(angle_buf), "%.1f\xC2\xB0", norm_deg);
-    draw_text(angle_buf, {c.x - 42.0f, c.y - 12.0f, 84.0f, 24.0f}, 13.0f, {0.04f, 0.48f, 1.0f, 1.0f}, true, 1);
+    draw_text(angle_buf, pill, 12.4f, accent, true, 1);
 
-    const float knob_x = body.right() - 22.0f;
-    fill_circle(knob_x, c.y, 10.0f, {0.04f, 0.48f, 1.0f, 0.95f});
-    stroke_circle(knob_x, c.y, 5.0f, {1.0f, 1.0f, 1.0f, 0.95f}, 1.5f);
+    // Dual-end rotation knobs (left & right ends both rotate smoothly!)
+    const float knob_l = body.x + 18.0f;
+    const float knob_r = body.right() - 18.0f;
+    for (float kx : {knob_l, knob_r}) {
+        fill_circle(kx, c.y, 9.0f, accent);
+        stroke_circle(kx, c.y, 4.5f, {1.0f, 1.0f, 1.0f, 0.95f}, 1.4f);
+    }
 
     d2d_ctx_->SetTransform(prev);
 }

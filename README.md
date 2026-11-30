@@ -84,7 +84,7 @@ Click the **Swift note** logo to open your Notebook Library with instant **Vietn
 
 ## Download
 
-> Swift note is in active development (`v0.8.0`). Portable Windows builds and checksums are published on the [Releases](https://github.com/nguyennguyenplus-source/swiftnotes/releases) page.
+> Swift note is in active development (`v0.8.5`). Portable Windows builds and checksums are published on the [Releases](https://github.com/nguyennguyenplus-source/swiftnotes/releases) page.
 
 | Platform | Status |
 |---|---|
@@ -116,6 +116,7 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for architecture details, Linux build ins
 | `I` | Pen | `T` | Text |
 | `E` | Eraser | `S` | Select |
 | `G` | Shapes | `B` | Blackboard mode |
+| `V` | Vertical Spacer | `R` | Ruler & Protractor |
 | `Shift` + draw | Straight line | `Space` + drag | Pan canvas |
 | `Ctrl+Z` / `Ctrl+Y` | Undo / Redo | `Ctrl+S` | Save |
 | `Ctrl+D` | Duplicate | `Ctrl+V` | Paste text or image |
@@ -125,10 +126,10 @@ All single-key tool shortcuts can be customized inside **Settings → Shortcuts*
 
 ## Coming soon
 
-- Vertical spacer (`V`) to insert or collapse space between notes
-- Interactive Ruler & Protractor (`R`) with angle readout and stroke snapping
-- PDF text highlighting, table of contents (outline), Split-View excerpts, and offline LaTeX
-- Cross-platform Linux C++20 GPU backend (Skia / Vulkan), followed by Android Native
+- Cross-platform Linux C++20 GPU backend (Skia / Vulkan + Wayland/X11)
+- PDF text highlighting, Split-View excerpts with backlinks, and offline LaTeX
+- Audio Sync-to-Ink (Opus) & Direct Cloud Delta Sync (Google Drive / OneDrive / WebDAV)
+- Android Native low-latency stylus app
 
 ## FAQ
 

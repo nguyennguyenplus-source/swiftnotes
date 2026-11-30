@@ -102,21 +102,78 @@ void SwiftNoteApp::render_sidebar(IGpuRenderer& r) {
     }
     r.draw_line(sidebar_visual_w_ - 0.5f, top, sidebar_visual_w_ - 0.5f, viewport_h_, thm.bar_border, 1.0f, false);
 
-    // Header ("Pages (N)" / "Trang (N)")
+    // Header: Segmented [Pages | Outline] when PDF has Table of Contents, else "Pages (N)"
     const float hdr_x = sidebar_visual_w_ - kSidebarFullWidth;
     const size_t n = sn_doc_page_count(engine_);
     const bool vi = is_vi();
-    char hdr_buf[64]{};
-    std::snprintf(hdr_buf, sizeof(hdr_buf), tr(vi, "Pages (%zu)", "Trang (%zu)"), n);
-    r.draw_text(hdr_buf, {hdr_x + 16.0f, top, kSidebarFullWidth - 32.0f, kHeaderH}, 12.6f, thm.text_primary, true, 0);
+    const bool has_outline = !doc_outline_.empty();
+    if (has_outline) {
+        const RectF seg{hdr_x + 12.0f, top + 7.0f, kSidebarFullWidth - 24.0f, 26.0f};
+        r.fill_rounded_rect(seg, 7.0f, thm.segment_bg);
+        const float half_w = (seg.w - 4.0f) * 0.5f;
+        const RectF tab_pages{seg.x + 2.0f, seg.y + 2.0f, half_w, seg.h - 4.0f};
+        const RectF tab_out{seg.x + 2.0f + half_w, seg.y + 2.0f, half_w, seg.h - 4.0f};
+        const RectF active_pill = sidebar_show_outline_ ? tab_out : tab_pages;
+        r.fill_rounded_rect(active_pill, 5.5f, thm.segment_pill);
+        r.stroke_rounded_rect(active_pill, 5.5f, thm.divider, 0.8f);
+        r.draw_text(tr(vi, "Pages", "Trang"), tab_pages, 11.2f, !sidebar_show_outline_ ? thm.accent : thm.text_secondary, !sidebar_show_outline_, 1);
+        r.draw_text(tr(vi, "Outline", "Mục lục"), tab_out, 11.2f, sidebar_show_outline_ ? thm.accent : thm.text_secondary, sidebar_show_outline_, 1);
+    } else {
+        char hdr_buf[64]{};
+        std::snprintf(hdr_buf, sizeof(hdr_buf), tr(vi, "Pages (%zu)", "Trang (%zu)"), n);
+        r.draw_text(hdr_buf, {hdr_x + 16.0f, top, kSidebarFullWidth - 32.0f, kHeaderH}, 12.6f, thm.text_primary, true, 0);
+    }
     r.draw_line(hdr_x, top + kHeaderH - 0.5f, sidebar_visual_w_, top + kHeaderH - 0.5f, thm.divider, 1.0f, false);
 
-    // Virtualized scrollable thumbnail list
+    // Virtualized scrollable thumbnail OR PDF Outline list
     const RectF list_clip{0.0f, top + kHeaderH, sidebar_visual_w_, std::max(1.0f, viewport_h_ - top - kHeaderH - kFooterH)};
     r.push_clip(list_clip);
 
     const double mid_cy = camera_.scroll_y + static_cast<double>(viewport_h_ - canvas_top_y()) * 0.35 / camera_.zoom;
     const int32_t current_page = sn_doc_page_index_at_y(engine_, mid_cy);
+
+    if (has_outline && sidebar_show_outline_) {
+        constexpr float kRowH = 30.0f;
+        const float max_scroll = std::max(0.0f, static_cast<float>(doc_outline_.size()) * kRowH + 16.0f - list_clip.h);
+        sidebar_outline_scroll_y_ = clamp_f(sidebar_outline_scroll_y_, 0.0f, max_scroll);
+        for (size_t i = 0; i < doc_outline_.size(); ++i) {
+            const auto& row = doc_outline_[i];
+            const float ry = list_clip.y + 8.0f + static_cast<float>(i) * kRowH - sidebar_outline_scroll_y_;
+            if (ry + kRowH < list_clip.y || ry > list_clip.bottom()) continue;
+            const RectF rrc{hdr_x + 8.0f, ry, kSidebarFullWidth - 16.0f, kRowH - 2.0f};
+            const bool is_cur = (static_cast<int32_t>(row.page_index) == current_page);
+            const bool hov = rrc.contains(hover_sx_, hover_sy_);
+            if (is_cur) {
+                r.fill_rounded_rect(rrc, 6.0f, thm.active_tint);
+            } else if (hov) {
+                r.fill_rounded_rect(rrc, 6.0f, thm.hover_bg);
+            }
+            const float indent = std::min<float>(static_cast<float>(row.depth) * 11.0f, 36.0f);
+            r.draw_text(
+                row.title,
+                {rrc.x + 8.0f + indent, rrc.y, rrc.w - 40.0f - indent, rrc.h},
+                row.depth == 0 ? 11.8f : 11.0f,
+                is_cur ? thm.accent : (row.depth == 0 ? thm.text_primary : thm.text_secondary),
+                row.depth == 0 || is_cur,
+                0
+            );
+            char pbuf[16]{};
+            std::snprintf(pbuf, sizeof(pbuf), "%zu", row.page_index + 1);
+            r.draw_text(pbuf, {rrc.right() - 32.0f, rrc.y, 26.0f, rrc.h}, 10.4f, is_cur ? thm.accent : thm.text_disabled, false, 2);
+        }
+        r.pop_clip();
+
+        // Footer "+ Add Page"
+        const RectF footer{hdr_x, viewport_h_ - kFooterH, kSidebarFullWidth, kFooterH};
+        r.fill_rect(footer, thm.sidebar_bg);
+        r.draw_line(hdr_x, footer.y + 0.5f, sidebar_visual_w_, footer.y + 0.5f, thm.divider, 1.0f, false);
+        const RectF add_btn = sidebar_add_btn_rect();
+        const bool add_hov = add_btn.contains(hover_sx_, hover_sy_);
+        r.fill_rounded_rect(add_btn, 8.0f, add_hov ? thm.accent_hover : thm.accent);
+        r.draw_text(tr(vi, "+ Add Page", "+ Thêm trang"), add_btn, 12.2f, {1.0f, 1.0f, 1.0f, 1.0f}, true, 1);
+        r.pop_clip();
+        return;
+    }
 
     for (size_t i = 0; i < n; ++i) {
         const RectF card = sidebar_card_rect(i);
@@ -219,9 +276,27 @@ bool SwiftNoteApp::handle_sidebar_down(float sx, float sy) {
         return true;
     }
 
+    // Header segmented tab click (Pages | Outline) when PDF bookmarks exist
+    if (!doc_outline_.empty() && sy >= top && sy < top + kHeaderH) {
+        const float hdr_x = sidebar_visual_w_ - kSidebarFullWidth;
+        const float mid_x = hdr_x + kSidebarFullWidth * 0.5f;
+        sidebar_show_outline_ = (sx >= mid_x);
+        return true;
+    }
+
     const float list_top = top + kHeaderH;
     const float list_bot = viewport_h_ - kFooterH;
     if (sy < list_top || sy > list_bot) return true;
+
+    if (!doc_outline_.empty() && sidebar_show_outline_) {
+        constexpr float kRowH = 30.0f;
+        const float rel = sy - (list_top + 8.0f) + sidebar_outline_scroll_y_;
+        const int32_t idx = static_cast<int32_t>(std::floor(rel / kRowH));
+        if (idx >= 0 && static_cast<size_t>(idx) < doc_outline_.size()) {
+            scroll_to_page_smooth(doc_outline_[static_cast<size_t>(idx)].page_index);
+        }
+        return true;
+    }
 
     const size_t n = sn_doc_page_count(engine_);
     for (size_t i = 0; i < n; ++i) {
@@ -338,6 +413,12 @@ bool SwiftNoteApp::handle_sidebar_up(float /*sx*/, float /*sy*/) {
 }
 
 bool SwiftNoteApp::handle_sidebar_wheel(float delta_y) {
+    if (!doc_outline_.empty() && sidebar_show_outline_) {
+        const float view_h = std::max(60.0f, viewport_h_ - top_chrome_clearance() - kHeaderH - kFooterH);
+        const float max_scroll = std::max(0.0f, static_cast<float>(doc_outline_.size()) * 30.0f + 16.0f - view_h);
+        sidebar_outline_scroll_y_ = clamp_f(sidebar_outline_scroll_y_ - delta_y * 42.0f, 0.0f, max_scroll);
+        return true;
+    }
     sidebar_vel_y_ -= delta_y * 460.0f;
     return true;
 }

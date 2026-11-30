@@ -260,6 +260,8 @@ private:
     void action_delete_page(size_t page_index);
     void action_clear_current_page();
     void action_set_paper(uint32_t template_kind, bool apply_all_pages);
+    void action_set_paper_spacing(double spacing_px, bool apply_all_pages);
+    void refresh_doc_outline();
     void action_toggle_sidebar();
     void action_toggle_blackboard();
     void action_toggle_focus_mode();
@@ -433,12 +435,17 @@ private:
     bool     dragging_width_slider_ = false;
     bool     dragging_pressure_slider_ = false;
     bool     dragging_dwell_slider_ = false;
+    bool     dragging_paper_spacing_slider_ = false;
     bool     active_drawing_ = false;
     bool     active_erasing_ = false;
     bool     active_erasing_whole_ = false;
     bool     active_lasso_ = false;
     bool     active_selection_drag_ = false;
     bool     active_laser_ = false;
+    bool     active_spacer_ = false;
+    int32_t  spacer_page_idx_ = -1;
+    double   spacer_anchor_py_ = 0.0;
+    double   spacer_current_py_ = 0.0;
     uint32_t active_pointer_id_ = 0;
 
     float pan_last_sx_ = 0.0f;
@@ -473,8 +480,20 @@ private:
     RectF                       width_slider_rect_{};
     RectF                       pressure_slider_rect_{};
     RectF                       dwell_slider_rect_{};
+    RectF                       paper_spacing_slider_rect_{};
+    double                      paper_spacing_px_ = 36.0;
     RectF                       scrollbar_track_rect_{};
     RectF                       scrollbar_thumb_rect_{};
+
+    // PDF Outline / Table of Contents inside Sidebar
+    struct OutlineRow {
+        std::string title;
+        size_t      page_index = 0;
+        uint8_t     depth = 0;
+    };
+    bool                    sidebar_show_outline_ = false;
+    float                   sidebar_outline_scroll_y_ = 0.0f;
+    std::vector<OutlineRow> doc_outline_;
 
     // Notebook Library & E2EE Security Modal state
     struct LibraryItemView {

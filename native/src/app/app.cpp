@@ -998,6 +998,7 @@ uint32_t SwiftNoteApp::next_idle_wait_ms() const noexcept {
 
 bool SwiftNoteApp::is_active_inking() const noexcept {
     return active_drawing_ || active_erasing_ || active_lasso_ || active_selection_drag_ ||
+           active_spacer_ ||
            active_img_handle_ != ImageHandle::None || active_obj_handle_ != ImageHandle::None ||
            marquee_active_ || shape_creating_ || text_creating_ || panning_;
 }
@@ -1012,8 +1013,9 @@ bool SwiftNoteApp::hit_test_ruler(double cx, double cy, bool& on_rotate_handle) 
     const double lx = dx * c - dy * s;
     const double ly = dx * s + dy * c;
     if (std::abs(lx) <= ruler_.length * 0.5 && std::abs(ly) <= ruler_.width * 0.5) {
-        const double knob_x = ruler_.length * 0.5 - 22.0 / camera_.zoom;
-        if (std::hypot(lx - knob_x, ly) <= 22.0 / camera_.zoom) {
+        const double knob_off = ruler_.length * 0.5 - 18.0 / camera_.zoom;
+        const double hit_r = 22.0 / camera_.zoom;
+        if (std::hypot(lx - knob_off, ly) <= hit_r || std::hypot(lx + knob_off, ly) <= hit_r) {
             on_rotate_handle = true;
         }
         return true;
@@ -1316,6 +1318,7 @@ void SwiftNoteApp::on_pointer_down(const PointerPacket& pkt) {
     bool want_whole_erase = false;
     bool want_lasso = false;
     bool want_laser = false;
+    bool want_spacer = false;
 
     if (pkt.device == PointerDevice::Mouse) {
         if (pkt.right_button) {
@@ -1324,6 +1327,7 @@ void SwiftNoteApp::on_pointer_down(const PointerPacket& pkt) {
             if (ts.active_tool == SN_TOOL_ERASER) want_erase = true;
             else if (ts.active_tool == SN_TOOL_LASSO) want_lasso = true;
             else if (ts.active_tool == SN_TOOL_LASER) want_laser = true;
+            else if (ts.active_tool == SN_TOOL_SPACER) want_spacer = true;
             else want_draw = true;
         }
     } else {
@@ -1334,9 +1338,25 @@ void SwiftNoteApp::on_pointer_down(const PointerPacket& pkt) {
             want_laser = true;
         } else if (ts.active_tool == SN_TOOL_LASSO) {
             want_lasso = true;
+        } else if (ts.active_tool == SN_TOOL_SPACER) {
+            want_spacer = true;
         } else {
             want_draw = true;
         }
+    }
+
+    if (want_spacer) {
+        const int32_t pidx = sn_doc_page_index_at_y(engine_, cy);
+        SnPageInfo pi{};
+        if (pidx >= 0 && sn_doc_get_page_info(engine_, static_cast<size_t>(pidx), &pi)) {
+            active_spacer_ = true;
+            active_pointer_id_ = pkt.pointer_id;
+            spacer_page_idx_ = pidx;
+            spacer_anchor_py_ = clamp_d(cy - pi.offset_y, 8.0, pi.height - 8.0);
+            spacer_current_py_ = spacer_anchor_py_;
+            if (host_.request_redraw) host_.request_redraw();
+        }
+        return;
     }
 
     if (want_erase) {
@@ -1554,10 +1574,21 @@ void SwiftNoteApp::on_pointer_move_batch(const PointerPacket* pkts, size_t count
             ruler_.center_y = cy - ruler_.drag_offset_y;
         } else {
             double ang = std::atan2(cy - ruler_.center_y, cx - ruler_.center_x);
-            const double step = kPiD / 12.0;
+            const double step = kPiD / 12.0; // 15-degree steps
             const double nearest = std::round(ang / step) * step;
-            if (std::abs(ang - nearest) < 0.035) ang = nearest;
+            if (shift_held_ || std::abs(ang - nearest) < 0.044) ang = nearest; // 2.5 deg magnetic snap
             ruler_.angle_rad = ang;
+        }
+        if (host_.request_redraw) host_.request_redraw();
+        return;
+    }
+
+    if (active_spacer_ && spacer_page_idx_ >= 0) {
+        double cx = 0.0, cy = 0.0;
+        camera_.screen_to_canvas(last.screen_x, last.screen_y, canvas_left(), canvas_width(), top, cx, cy);
+        SnPageInfo pi{};
+        if (sn_doc_get_page_info(engine_, static_cast<size_t>(spacer_page_idx_), &pi)) {
+            spacer_current_py_ = clamp_d(cy - pi.offset_y, 8.0, pi.height - 8.0);
         }
         if (host_.request_redraw) host_.request_redraw();
         return;
@@ -1675,10 +1706,12 @@ void SwiftNoteApp::on_pointer_up(const PointerPacket& pkt) {
     }
 
     if (dragging_width_slider_ || dragging_pressure_slider_ || dragging_dwell_slider_ ||
+        dragging_paper_spacing_slider_ ||
         dragging_sv_box_ || dragging_hue_bar_ || dragging_alpha_bar_) {
         dragging_width_slider_ = false;
         dragging_pressure_slider_ = false;
         dragging_dwell_slider_ = false;
+        dragging_paper_spacing_slider_ = false;
         dragging_sv_box_ = false;
         dragging_hue_bar_ = false;
         dragging_alpha_bar_ = false;
@@ -1688,6 +1721,36 @@ void SwiftNoteApp::on_pointer_up(const PointerPacket& pkt) {
     ruler_.dragging = false;
     ruler_.rotating = false;
     active_laser_ = false;
+
+    if (active_spacer_) {
+        const int32_t pidx = spacer_page_idx_;
+        const double delta_y = spacer_current_py_ - spacer_anchor_py_;
+        active_spacer_ = false;
+        spacer_page_idx_ = -1;
+        if (pidx >= 0 && std::abs(delta_y) >= 2.0) {
+            SnDirtyResult dr = sn_spacer_shift(engine_, static_cast<size_t>(pidx), spacer_anchor_py_, delta_y);
+            if (dr.changed) {
+                if (renderer_) {
+                    SnPageInfo pinfo{};
+                    if (sn_doc_get_page_info(engine_, static_cast<size_t>(pidx), &pinfo)) {
+                        renderer_->invalidate_page_strokes(pinfo.id);
+                    }
+                    renderer_->invalidate_page_thumbnails();
+                }
+                sync_window_title();
+                char sbuf[64]{};
+                std::snprintf(
+                    sbuf,
+                    sizeof(sbuf),
+                    is_vi() ? "Đã dịch chuyển %+.0f px" : "Shifted space %+.0f px",
+                    delta_y
+                );
+                show_toast(sbuf, 1400);
+            }
+        }
+        if (host_.request_redraw) host_.request_redraw();
+        return;
+    }
 
     if (active_img_handle_ != ImageHandle::None) {
         active_img_handle_ = ImageHandle::None;
@@ -1796,6 +1859,8 @@ void SwiftNoteApp::on_pointer_cancel(uint32_t pointer_id) {
     active_lasso_ = false;
     active_selection_drag_ = false;
     active_laser_ = false;
+    active_spacer_ = false;
+    spacer_page_idx_ = -1;
     panning_ = false;
     scroll_vel_x_ = 0.0;
     scroll_vel_y_ = 0.0;
@@ -1805,6 +1870,7 @@ void SwiftNoteApp::on_pointer_cancel(uint32_t pointer_id) {
     dragging_width_slider_ = false;
     dragging_pressure_slider_ = false;
     dragging_dwell_slider_ = false;
+    dragging_paper_spacing_slider_ = false;
     dragging_sv_box_ = false;
     dragging_hue_bar_ = false;
     dragging_alpha_bar_ = false;
@@ -2059,6 +2125,9 @@ void SwiftNoteApp::on_key_down(uint32_t key, bool ctrl, bool shift, bool alt) {
         sn_tool_set_active(engine_, SN_TOOL_PEN);
         sn_tool_set_ink_mode(engine_, (ts.ink_mode + 1) % 3);
         if (host_.request_redraw) host_.request_redraw();
+    } else if (key_matches_shortcut(key, sc.spacer)) {
+        sn_tool_set_active(engine_, SN_TOOL_SPACER);
+        if (host_.request_redraw) host_.request_redraw();
     } else if (key_matches_shortcut(key, sc.ruler)) {
         ruler_.visible = !ruler_.visible;
         if (ruler_.visible) {
@@ -2091,6 +2160,7 @@ void SwiftNoteApp::action_new_note() {
     SnColor white{255, 255, 255, 255};
     sn_doc_new(engine_, "grid", SN_PAPER_GRID, 36.0, white);
     current_file_path_.clear();
+    refresh_doc_outline();
     sync_autosave_revisions();
     if (renderer_) renderer_->invalidate_all_caches();
     fit_width_initially();
@@ -2310,6 +2380,7 @@ void SwiftNoteApp::action_open_file_path(const std::string& path) {
             sn_settings_add_recent_file(engine_, path.c_str());
             save_settings();
             if (renderer_) renderer_->invalidate_all_caches();
+            refresh_doc_outline();
             fit_width_initially();
             update_sidebar_target();
             clamp_camera();
@@ -2382,6 +2453,7 @@ void SwiftNoteApp::action_open_file_path(const std::string& path) {
         sn_settings_add_recent_file(engine_, path.c_str());
         save_settings();
         if (renderer_) renderer_->invalidate_all_caches();
+        refresh_doc_outline();
         fit_width_initially();
         update_sidebar_target();
         clamp_camera();
@@ -2450,6 +2522,7 @@ void SwiftNoteApp::action_open_file_path(const std::string& path) {
         sn_settings_add_recent_file(engine_, path.c_str());
         save_settings();
         if (renderer_) renderer_->invalidate_all_caches();
+        refresh_doc_outline();
         fit_width_initially();
         update_sidebar_target();
         clamp_camera();
@@ -2589,20 +2662,64 @@ void SwiftNoteApp::action_clear_current_page() {
 void SwiftNoteApp::action_set_paper(uint32_t template_kind, bool apply_all_pages) {
     if (!engine_) return;
     const SnColor bg{255, 255, 255, 255};
+    const double sp = clamp_d(paper_spacing_px_, 18.0, 56.0);
     if (apply_all_pages) {
         const size_t n = sn_doc_page_count(engine_);
         for (size_t i = 0; i < n; ++i) {
-            sn_doc_set_page_paper(engine_, i, template_kind, 36.0, bg);
+            sn_doc_set_page_paper(engine_, i, template_kind, sp, bg);
         }
     } else {
         const double mid_cy = camera_.scroll_y + (viewport_h_ - canvas_top_y()) * 0.35 / camera_.zoom;
         const int32_t cur = std::max<int32_t>(0, sn_doc_page_index_at_y(engine_, mid_cy));
-        sn_doc_set_page_paper(engine_, static_cast<size_t>(cur), template_kind, 36.0, bg);
+        sn_doc_set_page_paper(engine_, static_cast<size_t>(cur), template_kind, sp, bg);
     }
     if (renderer_) renderer_->invalidate_all_caches();
     save_settings();
     sync_window_title();
     if (host_.request_redraw) host_.request_redraw();
+}
+
+void SwiftNoteApp::action_set_paper_spacing(double spacing_px, bool apply_all_pages) {
+    if (!engine_) return;
+    paper_spacing_px_ = clamp_d(spacing_px, 18.0, 56.0);
+    const SnColor bg{255, 255, 255, 255};
+    if (apply_all_pages) {
+        const size_t n = sn_doc_page_count(engine_);
+        for (size_t i = 0; i < n; ++i) {
+            SnPageInfo pi{};
+            if (sn_doc_get_page_info(engine_, i, &pi) && pi.template_kind != SN_PAPER_BLANK) {
+                sn_doc_set_page_paper(engine_, i, pi.template_kind, paper_spacing_px_, bg);
+            }
+        }
+    } else {
+        const double mid_cy = camera_.scroll_y + (viewport_h_ - canvas_top_y()) * 0.35 / camera_.zoom;
+        const int32_t cur = std::max<int32_t>(0, sn_doc_page_index_at_y(engine_, mid_cy));
+        SnPageInfo pi{};
+        if (sn_doc_get_page_info(engine_, static_cast<size_t>(cur), &pi) && pi.template_kind != SN_PAPER_BLANK) {
+            sn_doc_set_page_paper(engine_, static_cast<size_t>(cur), pi.template_kind, paper_spacing_px_, bg);
+        }
+    }
+    if (renderer_) renderer_->invalidate_all_caches();
+    sync_window_title();
+    if (host_.request_redraw) host_.request_redraw();
+}
+
+void SwiftNoteApp::refresh_doc_outline() {
+    doc_outline_.clear();
+    sidebar_outline_scroll_y_ = 0.0f;
+    if (!engine_) return;
+    const size_t n = sn_doc_refresh_outline(engine_);
+    doc_outline_.reserve(n);
+    for (size_t i = 0; i < n; ++i) {
+        SnOutlineItem item{};
+        char tbuf[256]{};
+        if (sn_doc_get_outline_item(engine_, i, &item, tbuf, sizeof(tbuf))) {
+            doc_outline_.push_back({tbuf, item.page_index, item.depth});
+        }
+    }
+    if (doc_outline_.empty()) {
+        sidebar_show_outline_ = false;
+    }
 }
 
 void SwiftNoteApp::render_canvas_overlays(IGpuRenderer& r) {
@@ -2637,6 +2754,48 @@ void SwiftNoteApp::render_canvas_overlays(IGpuRenderer& r) {
     // 4. Interactive Ruler
     if (ruler_.visible) {
         r.draw_ruler(ruler_, camera_, cl, cw, top, bb);
+    }
+
+    // 4b. Vertical Spacer (V) hover guide & live insertion/collapse band
+    {
+        SnToolState ts{};
+        sn_tool_get_state(engine_, &ts);
+        if (active_spacer_ && spacer_page_idx_ >= 0) {
+            SnPageInfo pi{};
+            if (sn_doc_get_page_info(engine_, static_cast<size_t>(spacer_page_idx_), &pi)) {
+                const double ox = -pi.width * 0.5;
+                const Vec2 p_left = camera_.canvas_to_screen(ox, pi.offset_y + spacer_anchor_py_, cl, cw, top);
+                const Vec2 p_right = camera_.canvas_to_screen(ox + pi.width, pi.offset_y + spacer_current_py_, cl, cw, top);
+                const float y0 = std::min(p_left.y, p_right.y);
+                const float y1 = std::max(p_left.y, p_right.y);
+                const double dy = spacer_current_py_ - spacer_anchor_py_;
+                const ColorF band_col = (dy >= 0.0) ? thm.accent : ColorF{0.96f, 0.56f, 0.12f, 1.0f};
+                if (y1 - y0 > 1.0f) {
+                    r.fill_rect({p_left.x, y0, p_right.x - p_left.x, y1 - y0}, {band_col.r, band_col.g, band_col.b, 0.14f});
+                }
+                r.draw_line(p_left.x, p_left.y, p_right.x, p_left.y, band_col, 1.8f, true);
+                r.draw_line(p_left.x, p_right.y, p_right.x, p_right.y, band_col, 2.0f, false);
+
+                char dbuf[40]{};
+                std::snprintf(dbuf, sizeof(dbuf), "%+.0f px", dy);
+                const float mid_x = (p_left.x + p_right.x) * 0.5f;
+                const RectF pill{mid_x - 42.0f, p_right.y - 13.0f, 84.0f, 26.0f};
+                r.fill_rounded_rect(pill, 13.0f, band_col);
+                r.draw_text(dbuf, pill, 11.8f, {1, 1, 1, 1}, true, 1);
+            }
+        } else if (ts.active_tool == SN_TOOL_SPACER && open_flyout_ == FlyoutKind::None &&
+                   hover_sx_ > cl && hover_sy_ > top) {
+            double hcx = 0.0, hcy = 0.0;
+            camera_.screen_to_canvas(hover_sx_, hover_sy_, cl, cw, top, hcx, hcy);
+            const int32_t hpidx = sn_doc_page_index_at_y(engine_, hcy);
+            SnPageInfo pi{};
+            if (hpidx >= 0 && sn_doc_get_page_info(engine_, static_cast<size_t>(hpidx), &pi)) {
+                const double ox = -pi.width * 0.5;
+                const Vec2 pl = camera_.canvas_to_screen(ox, hcy, cl, cw, top);
+                const Vec2 pr = camera_.canvas_to_screen(ox + pi.width, hcy, cl, cw, top);
+                r.draw_line(pl.x, pl.y, pr.x, pr.y, {thm.accent.r, thm.accent.g, thm.accent.b, 0.65f}, 1.4f, true);
+            }
+        }
     }
 
     // 5. Hold-to-Shape Tactile Apple-Blue Expanding Pulse Ring!

@@ -7,11 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Planned (v0.8.5+)
-- Vertical Spacer (`V`) for inserting/collapsing whitespace across strokes, shapes, textboxes, and images.
-- Interactive Ruler & Protractor (`R`) with angle readout and stroke snapping.
-- PDF Text Selection / Outline Bookmarks, Split-View Backlinks, and Offline LaTeX (`LaTeXEntity`).
-- Direct Cloud Delta Sync API (Google Drive / OneDrive / WebDAV) & Linux C++20 `IGpuRenderer` backend (Skia/Vulkan).
+### Planned (v0.9.0+)
+- Linux C++20 `IGpuRenderer` backend (Skia/Vulkan + Wayland `zwp_tablet_v2` / XInput2).
+- PDF text highlighting, Split-View bi-directional excerpts, and Offline LaTeX (`LaTeXEntity`).
+- Audio Sync-to-Ink (Opus) & Direct Cloud Delta Sync API (Google Drive / OneDrive / WebDAV).
+
+## [0.8.5] - 2026-11-30
+
+### Added
+- **Multi-Entity Vertical Spacer (`V` tool — `SN_TOOL_SPACER`):**
+  - Drag downward on any page to insert clean vertical whitespace or drag upward to collapse space — atomically shifting **strokes, `ShapeEntity`, `TextEntity`, and unlocked `ImageEntity`** together (`Command::Batch`, preserving locked PDF backgrounds untouched) with single-step `Ctrl+Z` / `Ctrl+Y` Undo/Redo and safe top-margin clamping.
+  - Crisp GPU hover guide line, live translucent insertion (Apple Blue) / collapse (Warm Amber) band, and floating pixel delta pill (`+120 px` / `-48 px`), plus customizable shortcut `V` inside **Settings → Shortcuts**.
+- **Pro Interactive Ruler & Protractor (`R`):**
+  - Dual-end rotation knobs (both left and right ends rotate smoothly), numeric centimeter ticks, **magnetic `15°` angle snap** (exact `15°` steps when holding `Shift`), and a **live circular Protractor degree arc** with radial ticks and green cardinal snap indicator while rotating.
+- **PDF Table of Contents / Outline in Sidebar (`swiftnote-render/src/pdf_outline.rs`, `sidebar.cpp`):**
+  - Pure-Rust PDF `/Outlines` parser supporting nested Vietnamese/Unicode UTF-16BE chapter titles, `/Dest` arrays, `/A /GoTo` actions, and named destinations (`/Names /Dests` & legacy `/Dests`), mapped accurately to live document pages even after adding/reordering pages.
+  - Adaptive **Pages | Outline (`Trang | Mục lục`)** segmented switcher in the Sidebar header with indented chapter rows, page badges, smooth mouse-wheel scroll, and one-click smooth jump-to-page.
+- **Isometric 3D Grid & Music Staves Paper Templates + Custom Line/Grid Spacing Slider:**
+  - Added `PaperTemplate::Isometric` (`30°/150°` 3D triangle grid) and `PaperTemplate::MusicStaves` (5-line musical staves) consistently across Direct2D GPU rendering, PNG export (`paper.rs`), and Vector PDF export (`pdf_export.rs`).
+  - Upgraded the Paper Template Popover to all 7 visual preview cards (`Math Grid`, `Ruled`, `Dotted`, `Cornell`, `Isometric`, `Music`, `Blank`) plus a live **Line / Grid Spacing slider (`18–56 px`)**.
+
+### Changed
+- **C-ABI Contract:** Bumped `SN_ABI_VERSION` to `3` (`21` layout-verified `#[repr(C)]` structs) adding `SnShortcuts.spacer`, `SnOutlineItem`, `SN_TOOL_SPACER`, `SN_PAPER_ISOMETRIC`, and `SN_PAPER_MUSIC`.
 
 ## [0.8.0] - 2026-11-30
 
@@ -276,7 +293,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `rtree_segment_eraser_10k_strokes`: ~32.9 µs
   - `render_512x512_tile_200_strokes`: ~6.07 ms (background worker thread)
 
-[Unreleased]: https://github.com/nguyennguyenplus-source/swiftnotes/compare/v0.8.0...HEAD
+[Unreleased]: https://github.com/nguyennguyenplus-source/swiftnotes/compare/v0.8.5...HEAD
+[0.8.5]: https://github.com/nguyennguyenplus-source/swiftnotes/compare/v0.8.0...v0.8.5
 [0.8.0]: https://github.com/nguyennguyenplus-source/swiftnotes/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/nguyennguyenplus-source/swiftnotes/compare/v0.2.5...v0.7.0
 [0.2.5]: https://github.com/nguyennguyenplus-source/swiftnotes/compare/v0.2.4...v0.2.5

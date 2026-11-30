@@ -30,6 +30,7 @@ enum ActionId : int {
     kActSelect = 18,
     kActShapes = 19,
     kActText = 20,
+    kActSpacer = 21,
     kActPenSlotBase = 100, // 100..109
 };
 
@@ -266,9 +267,9 @@ void SwiftNoteApp::layout_toolbar() {
     push_r(30.0f, kActSidebar);
     push_r(30.0f, kActSettings, 0.0f);
 
-    // ---- 2. CENTER CLUSTER: Pen Nib + 1..10 Quick Pen Dots (+) | Select/Lasso, Eraser, Shape/Text, Ruler, Laser ----
+    // ---- 2. CENTER CLUSTER: Pen Nib + 1..10 Quick Pen Dots (+) | Select/Lasso, Eraser, Shape/Text, Spacer, Ruler, Laser ----
     const float slots_w = static_cast<float>(slot_count) * 24.0f + (show_add_slot ? 24.0f : 0.0f);
-    const float tools_w = 5.0f * 28.0f + 4.0f * 2.0f; // 148
+    const float tools_w = 6.0f * 28.0f + 5.0f * 2.0f; // 178
     const float center_inner_w = 32.0f + 4.0f + slots_w + 13.0f + tools_w;
     const float center_pill_w = center_inner_w + pill_in * 2.0f;
 
@@ -291,8 +292,8 @@ void SwiftNoteApp::layout_toolbar() {
         cx += 24.0f;
     }
     cx += 13.0f; // 1px hairline separator breathing room
-    const int tool_ids[5] = {kActSelect, kActEraser, kActShapes, kActRuler, kActLaser};
-    for (int i = 0; i < 5; ++i) {
+    const int tool_ids[6] = {kActSelect, kActEraser, kActShapes, kActSpacer, kActRuler, kActLaser};
+    for (int i = 0; i < 6; ++i) {
         toolbar_items_.push_back({{cx, by, 28.0f, btn_h}, tool_ids[i]});
         cx += 30.0f;
     }
@@ -477,6 +478,26 @@ void SwiftNoteApp::render_toolbar(IGpuRenderer& r) {
             }
             break;
         }
+        case kActSpacer: {
+            const bool active = (ts.active_tool == SN_TOOL_SPACER);
+            if (active) {
+                r.fill_rounded_rect(rc, pill_r, thm.active_tint);
+            } else if (hovered) {
+                r.fill_rounded_rect(rc, pill_r, thm.hover_bg);
+            }
+            const ColorF fg = active ? thm.accent : thm.text_primary;
+            const float mx = rc.x + rc.w * 0.5f;
+            const float my = rc.y + rc.h * 0.5f;
+            // Crisp Vertical Spacer icon: horizontal split line + top/bottom arrows
+            r.draw_line(mx - 6.5f, my, mx + 6.5f, my, fg, 1.5f, false);
+            r.draw_line(mx, my - 6.5f, mx, my - 2.0f, fg, 1.4f, false);
+            r.draw_line(mx - 2.6f, my - 4.2f, mx, my - 6.8f, fg, 1.4f, false);
+            r.draw_line(mx + 2.6f, my - 4.2f, mx, my - 6.8f, fg, 1.4f, false);
+            r.draw_line(mx, my + 2.0f, mx, my + 6.5f, fg, 1.4f, false);
+            r.draw_line(mx - 2.6f, my + 4.2f, mx, my + 6.8f, fg, 1.4f, false);
+            r.draw_line(mx + 2.6f, my + 4.2f, mx, my + 6.8f, fg, 1.4f, false);
+            break;
+        }
         case kActRuler:
             if (ruler_.visible) {
                 r.fill_rounded_rect(rc, pill_r, thm.active_tint);
@@ -650,6 +671,10 @@ bool SwiftNoteApp::handle_toolbar_click(float sx, float sy, bool right_click) {
         case kActInkMode:
             sn_tool_set_active(engine_, SN_TOOL_PEN);
             open_flyout(FlyoutKind::InkMode);
+            return true;
+        case kActSpacer:
+            open_flyout_ = FlyoutKind::None;
+            sn_tool_set_active(engine_, SN_TOOL_SPACER);
             return true;
         case kActRuler:
             open_flyout_ = FlyoutKind::None;
@@ -1124,57 +1149,110 @@ void SwiftNoteApp::render_flyout(IGpuRenderer& r) {
             r.draw_text(tr(vi, "Remove This Pen Slot", "Xóa khe bút này"), rm_rc, 12.0f, thm.danger, true, 1);
         }
     } else if (open_flyout_ == FlyoutKind::PaperConfig) {
-        // Lean, crisp Paper Template Popover (Math Grid, Ruled, Dotted, Blank + Apply All Toggle)
-        begin_card({pill_right_rect_.x + 20.0f, pop_top, 266.0f, 242.0f});
+        // Complete STEM & Study Paper Template Popover (7 Templates + Custom Spacing Slider + Apply All)
+        begin_card({pill_right_rect_.x - 16.0f, pop_top, 314.0f, 342.0f});
         float y = flyout_rect_.y + 12.0f;
         const float ix = flyout_rect_.x + 14.0f;
         const float iw = flyout_rect_.w - 28.0f;
-        r.draw_text(tr(vi, "Paper Template", "Mẫu giấy"), {ix, y, iw, 18.0f}, 12.0f, thm.text_secondary, true, 0);
+        r.draw_text(tr(vi, "Paper Template", "Mẫu giấy học tập"), {ix, y, iw, 18.0f}, 12.0f, thm.text_secondary, true, 0);
         y += 24.0f;
 
         const double mid_cy = camera_.scroll_y + (viewport_h_ - canvas_top_y()) * 0.35 / camera_.zoom;
         const int32_t cur_p = std::max<int32_t>(0, sn_doc_page_index_at_y(engine_, mid_cy));
         SnPageInfo pi{};
         sn_doc_get_page_info(engine_, static_cast<size_t>(cur_p), &pi);
+        if (pi.template_kind != SN_PAPER_BLANK && pi.template_spacing >= 12.0) {
+            paper_spacing_px_ = pi.template_spacing;
+        }
 
         struct PaperCard { uint32_t kind; const char* en; const char* vn; };
-        const PaperCard cards[4] = {
-            {SN_PAPER_GRID,   "Math Grid", "Ô ly Toán"},
-            {SN_PAPER_RULED,  "Ruled",     "Kẻ ngang"},
-            {SN_PAPER_DOTTED, "Dotted",    "Chấm bi"},
-            {SN_PAPER_BLANK,  "Blank",     "Giấy trắng"},
+        const PaperCard cards[7] = {
+            {SN_PAPER_GRID,      "Math Grid", "Ô ly Toán"},
+            {SN_PAPER_RULED,     "Ruled",     "Kẻ ngang"},
+            {SN_PAPER_DOTTED,    "Dotted",    "Chấm bi"},
+            {SN_PAPER_CORNELL,   "Cornell",   "Cornell"},
+            {SN_PAPER_ISOMETRIC, "Isometric", "3D Iso"},
+            {SN_PAPER_MUSIC,     "Music",     "Khuông nhạc"},
+            {SN_PAPER_BLANK,     "Blank",     "Giấy trắng"},
         };
-        const float cw = (iw - 10.0f) * 0.5f;
-        const float ch = 68.0f;
-        for (int i = 0; i < 4; ++i) {
-            const int row = i / 2;
-            const int col = i % 2;
-            const RectF cr{ix + col * (cw + 10.0f), y + row * (ch + 10.0f), cw, ch};
+        const float gap = 8.0f;
+        const float cw = (iw - gap * 2.0f) / 3.0f;
+        const float ch = 64.0f;
+        for (int i = 0; i < 7; ++i) {
+            const int row = i / 3;
+            const int col = i % 3;
+            const float w_card = (i == 6) ? iw : cw;
+            const float h_card = (i == 6) ? 32.0f : ch;
+            const RectF cr{ix + col * (cw + gap), y + row * (ch + gap), w_card, h_card};
             popover_hits_.push_back({cr, kHitPaperTemplate, static_cast<int>(cards[i].kind)});
             const bool sel = (pi.template_kind == cards[i].kind);
-            r.fill_rounded_rect(cr, 9.0f, sel ? thm.active_tint : thm.grouped_bg);
-            r.stroke_rounded_rect(cr, 9.0f, sel ? thm.accent : thm.divider, sel ? 1.8f : 1.0f);
+            r.fill_rounded_rect(cr, 8.0f, sel ? thm.active_tint : thm.grouped_bg);
+            r.stroke_rounded_rect(cr, 8.0f, sel ? thm.accent : thm.divider, sel ? 1.8f : 1.0f);
+
+            if (i == 6) {
+                r.draw_text(vi ? cards[i].vn : cards[i].en, cr, 11.8f, sel ? thm.accent : thm.text_primary, sel, 1);
+                continue;
+            }
 
             // Miniature visual paper preview box
-            const RectF pv{cr.x + 10.0f, cr.y + 8.0f, cr.w - 20.0f, 34.0f};
+            const RectF pv{cr.x + 8.0f, cr.y + 6.0f, cr.w - 16.0f, 34.0f};
             r.fill_rounded_rect(pv, 4.0f, bb ? ColorF::from_rgba8(0x16, 0x18, 0x1D, 255) : ColorF{1, 1, 1, 1});
             r.stroke_rounded_rect(pv, 4.0f, thm.divider, 0.8f);
-            const ColorF line_c = bb ? ColorF{1, 1, 1, 0.14f} : ColorF{0.72f, 0.78f, 0.86f, 0.75f};
+            const ColorF line_c = bb ? ColorF{1, 1, 1, 0.16f} : ColorF{0.70f, 0.76f, 0.85f, 0.80f};
             if (cards[i].kind == SN_PAPER_GRID) {
-                for (float gx = pv.x + 12.0f; gx < pv.right() - 4.0f; gx += 12.0f) r.draw_line(gx, pv.y + 2, gx, pv.bottom() - 2, line_c, 0.7f);
+                for (float gx = pv.x + 11.0f; gx < pv.right() - 3.0f; gx += 11.0f) r.draw_line(gx, pv.y + 2, gx, pv.bottom() - 2, line_c, 0.7f);
                 for (float gy = pv.y + 11.0f; gy < pv.bottom() - 3.0f; gy += 11.0f) r.draw_line(pv.x + 2, gy, pv.right() - 2, gy, line_c, 0.7f);
             } else if (cards[i].kind == SN_PAPER_RULED) {
-                for (float gy = pv.y + 9.0f; gy < pv.bottom() - 3.0f; gy += 8.0f) r.draw_line(pv.x + 4, gy, pv.right() - 4, gy, line_c, 0.8f);
+                for (float gy = pv.y + 8.0f; gy < pv.bottom() - 3.0f; gy += 7.5f) r.draw_line(pv.x + 4, gy, pv.right() - 4, gy, line_c, 0.8f);
             } else if (cards[i].kind == SN_PAPER_DOTTED) {
-                for (float gx = pv.x + 10.0f; gx < pv.right() - 4.0f; gx += 11.0f) {
-                    for (float gy = pv.y + 9.0f; gy < pv.bottom() - 4.0f; gy += 9.0f) {
-                        r.fill_circle(gx, gy, 1.1f, line_c);
+                for (float gx = pv.x + 9.0f; gx < pv.right() - 3.0f; gx += 10.0f) {
+                    for (float gy = pv.y + 8.0f; gy < pv.bottom() - 3.0f; gy += 8.5f) {
+                        r.fill_circle(gx, gy, 1.0f, line_c);
+                    }
+                }
+            } else if (cards[i].kind == SN_PAPER_CORNELL) {
+                const ColorF acc{0.92f, 0.38f, 0.42f, 0.65f};
+                r.draw_line(pv.x + 2, pv.y + 7, pv.right() - 2, pv.y + 7, acc, 0.9f);
+                r.draw_line(pv.x + 2, pv.bottom() - 7, pv.right() - 2, pv.bottom() - 7, acc, 0.9f);
+                r.draw_line(pv.x + pv.w * 0.30f, pv.y + 7, pv.x + pv.w * 0.30f, pv.bottom() - 7, acc, 0.9f);
+                for (float gy = pv.y + 13.0f; gy < pv.bottom() - 8.0f; gy += 6.0f) {
+                    r.draw_line(pv.x + pv.w * 0.32f, gy, pv.right() - 3, gy, line_c, 0.7f);
+                }
+            } else if (cards[i].kind == SN_PAPER_ISOMETRIC) {
+                r.push_clip(pv);
+                for (float gx = pv.x + 10.0f; gx < pv.right(); gx += 11.0f) r.draw_line(gx, pv.y, gx, pv.bottom(), line_c, 0.65f);
+                for (float gy = pv.y - 24.0f; gy <= pv.bottom() + 24.0f; gy += 12.0f) {
+                    r.draw_line(pv.x, gy, pv.right(), gy + pv.w * 0.577f, line_c, 0.65f);
+                    r.draw_line(pv.x, gy, pv.right(), gy - pv.w * 0.577f, line_c, 0.65f);
+                }
+                r.pop_clip();
+            } else if (cards[i].kind == SN_PAPER_MUSIC) {
+                for (int s = 0; s < 2; ++s) {
+                    const float sy0 = pv.y + 5.0f + static_cast<float>(s) * 15.0f;
+                    for (int k = 0; k < 5; ++k) {
+                        r.draw_line(pv.x + 4, sy0 + k * 2.4f, pv.right() - 4, sy0 + k * 2.4f, line_c, 0.65f);
                     }
                 }
             }
-            r.draw_text(vi ? cards[i].vn : cards[i].en, {cr.x, cr.bottom() - 23.0f, cr.w, 20.0f}, 11.6f, sel ? thm.accent : thm.text_primary, sel, 1);
+            r.draw_text(vi ? cards[i].vn : cards[i].en, {cr.x, cr.bottom() - 22.0f, cr.w, 19.0f}, 11.0f, sel ? thm.accent : thm.text_primary, sel, 1);
         }
-        y += ch * 2.0f + 22.0f;
+        y += ch * 2.0f + gap * 2.0f + 32.0f + 12.0f;
+
+        // Line / Grid Spacing Slider (18..56 px)
+        char sp_lbl[48]{};
+        std::snprintf(sp_lbl, sizeof(sp_lbl), "%d px", static_cast<int>(std::round(paper_spacing_px_)));
+        r.draw_text(tr(vi, "Line / Grid Spacing", "Khoảng cách dòng / ô ly"), {ix, y, iw - 56.0f, 16.0f}, 11.2f, thm.text_secondary, false, 0);
+        r.draw_text(sp_lbl, {ix + iw - 54.0f, y, 54.0f, 16.0f}, 11.4f, thm.accent, true, 2);
+        y += 20.0f;
+        paper_spacing_slider_rect_ = {ix + 6.0f, y, iw - 12.0f, 20.0f};
+        const float sp_t = clamp_f(static_cast<float>((paper_spacing_px_ - 18.0) / 38.0), 0.0f, 1.0f);
+        const float sp_mid = paper_spacing_slider_rect_.y + 10.0f;
+        r.fill_rounded_rect({paper_spacing_slider_rect_.x, sp_mid - 2.5f, paper_spacing_slider_rect_.w, 5.0f}, 2.5f, thm.divider);
+        r.fill_rounded_rect({paper_spacing_slider_rect_.x, sp_mid - 2.5f, paper_spacing_slider_rect_.w * sp_t, 5.0f}, 2.5f, thm.accent);
+        const float sp_kx = paper_spacing_slider_rect_.x + paper_spacing_slider_rect_.w * sp_t;
+        r.fill_circle(sp_kx, sp_mid, 7.5f, {1, 1, 1, 1});
+        r.stroke_circle(sp_kx, sp_mid, 7.5f, thm.accent, 1.6f);
+        y += 26.0f;
 
         r.draw_line(ix, y - 4.0f, ix + iw, y - 4.0f, thm.divider, 0.8f, false);
         const RectF tog_rc{ix, y, iw, 30.0f};
@@ -1303,6 +1381,12 @@ void SwiftNoteApp::render_flyout(IGpuRenderer& r) {
 bool SwiftNoteApp::handle_flyout_click(float sx, float sy) {
     SnToolState ts{};
     sn_tool_get_state(engine_, &ts);
+
+    // Interactive Paper Spacing slider inside PaperConfig
+    if (open_flyout_ == FlyoutKind::PaperConfig && paper_spacing_slider_rect_.contains(sx, sy)) {
+        dragging_paper_spacing_slider_ = true;
+        return handle_flyout_drag(sx, sy);
+    }
 
     // Interactive sliders & HSV color picker inside PenConfig
     if (open_flyout_ == FlyoutKind::PenConfig) {
@@ -1557,6 +1641,12 @@ bool SwiftNoteApp::handle_flyout_click(float sx, float sy) {
 }
 
 bool SwiftNoteApp::handle_flyout_drag(float sx, float sy) {
+    if (dragging_paper_spacing_slider_ && paper_spacing_slider_rect_.w > 1.0f) {
+        const float t = clamp_f((sx - paper_spacing_slider_rect_.x) / paper_spacing_slider_rect_.w, 0.0f, 1.0f);
+        const double sp = std::round((18.0 + static_cast<double>(t) * 38.0) / 2.0) * 2.0;
+        action_set_paper_spacing(sp, paper_apply_all_pages_);
+        return true;
+    }
     SnToolState ts{};
     sn_tool_get_state(engine_, &ts);
     SnBrushStyle st{};

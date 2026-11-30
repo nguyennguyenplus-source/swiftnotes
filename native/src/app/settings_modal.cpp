@@ -60,19 +60,20 @@ struct ShortcutRowDef {
     uint8_t SnShortcuts::* field;
 };
 
-constexpr ShortcutRowDef kShortcutRows[12] = {
-    {"Pen Tool",       "Công cụ Bút",      &SnShortcuts::pen},
-    {"Eraser",         "Cục tẩy",          &SnShortcuts::eraser},
-    {"Select Tool",    "Chọn đối tượng",   &SnShortcuts::select},
-    {"Lasso Select",   "Chọn tự do Lasso", &SnShortcuts::lasso},
-    {"STEM & 3D Shape","Hình học & 3D",    &SnShortcuts::shape},
-    {"Text Box",       "Khung văn bản",    &SnShortcuts::text},
-    {"Toggle Ruler",   "Hiện/Ẩn thước",    &SnShortcuts::ruler},
-    {"Laser Pointer",  "Đèn chỉ Laser",    &SnShortcuts::laser},
-    {"Blackboard",     "Bảng đen",         &SnShortcuts::blackboard},
-    {"Add New Page",   "Thêm trang mới",   &SnShortcuts::add_page},
-    {"Focus Mode",     "Chế độ Tập trung", &SnShortcuts::focus_mode},
-    {"Fullscreen",     "Toàn màn hình",    &SnShortcuts::fullscreen},
+constexpr ShortcutRowDef kShortcutRows[13] = {
+    {"Pen Tool",        "Công cụ Bút",      &SnShortcuts::pen},
+    {"Eraser",          "Cục tẩy",          &SnShortcuts::eraser},
+    {"Select Tool",     "Chọn đối tượng",   &SnShortcuts::select},
+    {"Lasso Select",    "Chọn tự do Lasso", &SnShortcuts::lasso},
+    {"STEM & 3D Shape", "Hình học & 3D",    &SnShortcuts::shape},
+    {"Text Box",        "Khung văn bản",    &SnShortcuts::text},
+    {"Vertical Spacer", "Dãn dòng dọc",     &SnShortcuts::spacer},
+    {"Toggle Ruler",    "Hiện/Ẩn thước",    &SnShortcuts::ruler},
+    {"Laser Pointer",   "Đèn chỉ Laser",    &SnShortcuts::laser},
+    {"Blackboard",      "Bảng đen",         &SnShortcuts::blackboard},
+    {"Add New Page",    "Thêm trang mới",   &SnShortcuts::add_page},
+    {"Focus Mode",      "Chế độ Tập trung", &SnShortcuts::focus_mode},
+    {"Fullscreen",      "Toàn màn hình",    &SnShortcuts::fullscreen},
 };
 
 std::string format_shortcut_key(uint8_t key) {
@@ -180,7 +181,7 @@ void SwiftNoteApp::render_settings_modal(IGpuRenderer& r) {
     r.fill_rounded_rect(brand_sq, 8.0f, thm.logo_bg);
     r.draw_brand_logo({brand_sq.x + 4.5f, brand_sq.y + 4.5f, 19.0f, 19.0f}, thm.logo_fg);
     r.draw_text("Swift note S", {brand_sq.right() + 10.0f, card.y + 17.0f, kNavW - 62.0f, 16.0f}, 13.0f, thm.text_primary, true, 0);
-    r.draw_text(tr(vi, "Version 0.8.0", "Phiên bản 0.8.0"), {brand_sq.right() + 10.0f, card.y + 33.0f, kNavW - 62.0f, 14.0f}, 10.6f, thm.text_secondary, false, 0);
+    r.draw_text(tr(vi, "Version 0.8.5", "Phiên bản 0.8.5"), {brand_sq.right() + 10.0f, card.y + 33.0f, kNavW - 62.0f, 14.0f}, 10.6f, thm.text_secondary, false, 0);
 
     // Sliding Apple-blue active selection pill behind the 5 nav tabs!
     const float nav_top = card.y + 68.0f;
@@ -404,7 +405,7 @@ void SwiftNoteApp::render_settings_modal(IGpuRenderer& r) {
 
         draw_group_box(y, 260.0f);
         const float col_w = (rw - 28.0f) * 0.5f;
-        for (int i = 0; i < 12; ++i) {
+        for (int i = 0; i < 13; ++i) {
             const int col = i / 6;
             const int row = i % 6;
             const float x0 = rx + 10.0f + col * (col_w + 8.0f);
@@ -689,7 +690,7 @@ bool SwiftNoteApp::handle_settings_modal_click(float sx, float sy) {
             rebinding_shortcut_idx_ = (rebinding_shortcut_idx_ == h.arg) ? -1 : h.arg;
             return true;
         case kSetShortcutReset: {
-            SnShortcuts def{'I', 'E', 'S', 'L', 'G', 'T', 'K', 'R', 'P', 'B', 'N', '\t', 'F'};
+            SnShortcuts def{'I', 'E', 'S', 'L', 'G', 'T', 'K', 'R', 'V', 'P', 'B', 'N', '\t', 'F'};
             sn_settings_set_shortcuts(engine_, def);
             save_settings();
             rebinding_shortcut_idx_ = -1;
@@ -837,7 +838,7 @@ bool SwiftNoteApp::handle_settings_modal_drag(float sx, float /*sy*/) {
 }
 
 bool SwiftNoteApp::handle_settings_rebind_key(uint32_t vk) {
-    if (rebinding_shortcut_idx_ < 0 || rebinding_shortcut_idx_ >= 12) return false;
+    if (rebinding_shortcut_idx_ < 0 || rebinding_shortcut_idx_ >= 13) return false;
     if (vk == 0x1B) {
         rebinding_shortcut_idx_ = -1;
         return true;
@@ -856,7 +857,7 @@ bool SwiftNoteApp::handle_settings_rebind_key(uint32_t vk) {
     sn_settings_get_shortcuts(engine_, &sc);
     const uint8_t prev = sc.*(kShortcutRows[rebinding_shortcut_idx_].field);
 
-    for (int i = 0; i < 12; ++i) {
+    for (int i = 0; i < 13; ++i) {
         if (i != rebinding_shortcut_idx_ && sc.*(kShortcutRows[i].field) == ch) {
             sc.*(kShortcutRows[i].field) = prev;
         }
@@ -1088,6 +1089,7 @@ void SwiftNoteApp::submit_security_modal() {
             sn_settings_add_recent_file(engine_, current_file_path_.c_str());
             save_settings();
             if (renderer_) renderer_->invalidate_all_caches();
+            refresh_doc_outline();
             fit_width_initially();
             update_sidebar_target();
             clamp_camera();
