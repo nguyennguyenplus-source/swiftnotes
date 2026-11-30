@@ -37,6 +37,8 @@ static_assert(std::is_standard_layout_v<SnCommitResult>, "SnCommitResult must be
 static_assert(std::is_standard_layout_v<SnEraseResult>, "SnEraseResult must be standard-layout for C-ABI");
 static_assert(std::is_standard_layout_v<SnDirtyResult>, "SnDirtyResult must be standard-layout for C-ABI");
 static_assert(std::is_standard_layout_v<SnPoint2D>, "SnPoint2D must be standard-layout for C-ABI");
+static_assert(std::is_standard_layout_v<SnVaultSettings>, "SnVaultSettings must be standard-layout for C-ABI");
+static_assert(std::is_standard_layout_v<SnLibraryEntry>, "SnLibraryEntry must be standard-layout for C-ABI");
 static_assert(std::is_standard_layout_v<SnAbiLayout>, "SnAbiLayout must be standard-layout for C-ABI");
 
 namespace {
@@ -291,7 +293,7 @@ void test_ffi_abi_layout_contract() {
     SnAbiLayout rust{};
     sn_abi_layout(&rust);
     CHECK(rust.abi_version == SN_ABI_VERSION, "SnAbiLayout.abi_version matches header");
-    CHECK(rust.struct_count == 18u, "SnAbiLayout covers all 18 repr(C) FFI structs");
+    CHECK(rust.struct_count == 20u, "SnAbiLayout covers all 20 repr(C) FFI structs");
     CHECK(rust.sz_rect == sizeof(SnRect), "sizeof(SnRect) matches Rust");
     CHECK(rust.sz_color == sizeof(SnColor), "sizeof(SnColor) matches Rust");
     CHECK(rust.sz_brush_style == sizeof(SnBrushStyle), "sizeof(SnBrushStyle) matches Rust");
@@ -310,6 +312,8 @@ void test_ffi_abi_layout_contract() {
     CHECK(rust.sz_erase_result == sizeof(SnEraseResult), "sizeof(SnEraseResult) matches Rust");
     CHECK(rust.sz_dirty_result == sizeof(SnDirtyResult), "sizeof(SnDirtyResult) matches Rust");
     CHECK(rust.sz_point_2d == sizeof(SnPoint2D), "sizeof(SnPoint2D) matches Rust");
+    CHECK(rust.sz_vault_settings == sizeof(SnVaultSettings), "sizeof(SnVaultSettings) matches Rust");
+    CHECK(rust.sz_library_entry == sizeof(SnLibraryEntry), "sizeof(SnLibraryEntry) matches Rust");
 }
 
 void test_app_controller_inking_undo_and_text_idle_cadence() {

@@ -14,6 +14,7 @@ mod persistence;
 mod selection;
 mod settings_doc;
 pub mod types;
+mod vault;
 
 #[cfg(test)]
 mod tests;
@@ -27,3 +28,4 @@ pub use persistence::*;
 pub use selection::*;
 pub use settings_doc::*;
 pub use types::*;
+pub use vault::*;

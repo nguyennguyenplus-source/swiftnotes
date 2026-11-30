@@ -5,12 +5,15 @@
 use std::collections::{HashMap, HashSet};
 use std::ffi::c_char;
 use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::path::PathBuf;
+use std::sync::Arc;
 
 use swiftnote_core::{
-    AppLanguage, AppSettings, BrushKind, BrushStyle, Color, DirtyRegion, Document, EraserMode,
-    EraserSize, ImageEntity, ImageId, PageId, PagePoint, PaperTemplate, RecognizedShape, Rect,
-    ShapeEntity, ShapeId, ShortcutSettings, Stroke, StrokeId, StrokePoint, StrokeSmoother,
-    TextEntity, TextId, ToolbarLayout, UiThemeMode, UndoStack,
+    AppLanguage, AppSettings, BrushKind, BrushStyle, CloudFolderInfo, Color, DirtyRegion, Document,
+    EraserMode, EraserSize, FileFingerprint, ImageEntity, ImageId, LibraryEntry, PageId, PagePoint,
+    PaperTemplate, RecognizedShape, Rect, ShapeEntity, ShapeId, ShortcutSettings, Stroke, StrokeId,
+    StrokePoint, StrokeSmoother, TextEntity, TextId, ToolbarLayout, UiThemeMode, UndoStack,
+    VaultKeySession,
 };
 
 use crate::autosave::AutoSaveWorker;
@@ -139,6 +142,15 @@ pub struct SnEngine {
     pub(crate) auto_save_enabled: bool,
     pub(crate) shortcuts: ShortcutSettings,
     pub(crate) recent_files: Vec<String>,
+    pub(crate) vault_dir: String,
+    pub(crate) cloud_conflict_safe: bool,
+    pub(crate) e2ee_auto_lock_minimize: bool,
+    pub(crate) pinned_notebooks: Vec<String>,
+    pub(crate) vault_session: Option<Arc<VaultKeySession>>,
+    pub(crate) last_saved_path: Option<PathBuf>,
+    pub(crate) last_saved_fp: Option<FileFingerprint>,
+    pub(crate) cloud_folders_cache: Vec<CloudFolderInfo>,
+    pub(crate) library_cache: Vec<LibraryEntry>,
     pub(crate) smoother: StrokeSmoother,
     pub(crate) wet: Option<ActiveWetStroke>,
     pub(crate) eraser: Option<ActiveEraserSession>,
@@ -192,6 +204,15 @@ impl SnEngine {
             auto_save_enabled: defaults.auto_save_enabled,
             shortcuts: defaults.shortcuts,
             recent_files: defaults.recent_files,
+            vault_dir: defaults.vault_dir,
+            cloud_conflict_safe: defaults.cloud_conflict_safe,
+            e2ee_auto_lock_minimize: defaults.e2ee_auto_lock_minimize,
+            pinned_notebooks: defaults.pinned_notebooks,
+            vault_session: None,
+            last_saved_path: None,
+            last_saved_fp: None,
+            cloud_folders_cache: Vec::new(),
+            library_cache: Vec::new(),
             smoother: StrokeSmoother::from_preset(defaults.stabilizer),
             wet: None,
             eraser: None,
@@ -236,6 +257,10 @@ impl SnEngine {
             auto_save_enabled: self.auto_save_enabled,
             shortcuts: self.shortcuts.clone(),
             recent_files: self.recent_files.clone(),
+            vault_dir: self.vault_dir.clone(),
+            cloud_conflict_safe: self.cloud_conflict_safe,
+            e2ee_auto_lock_minimize: self.e2ee_auto_lock_minimize,
+            pinned_notebooks: self.pinned_notebooks.clone(),
         };
         s.sanitize();
         s
@@ -258,6 +283,10 @@ impl SnEngine {
         self.auto_save_enabled = s.auto_save_enabled;
         self.shortcuts = s.shortcuts;
         self.recent_files = s.recent_files;
+        self.vault_dir = s.vault_dir;
+        self.cloud_conflict_safe = s.cloud_conflict_safe;
+        self.e2ee_auto_lock_minimize = s.e2ee_auto_lock_minimize;
+        self.pinned_notebooks = s.pinned_notebooks;
         if self.doc.pages().len() == 1 && self.doc.pages()[0].stroke_count() == 0 {
             if let Some(pid) = self.doc.pages().first().map(|p| p.id) {
                 if let Ok(page) = self.doc.page_mut(pid) {
@@ -291,6 +320,9 @@ impl SnEngine {
     pub(crate) fn replace_document(&mut self, doc: Document) {
         self.autosave.flush();
         self.doc = doc;
+        self.vault_session = None;
+        self.last_saved_path = None;
+        self.last_saved_fp = None;
         self.undo = UndoStack::new(250);
         self.wet = None;
         self.eraser = None;

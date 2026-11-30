@@ -590,7 +590,88 @@ fn ffi_abi_version_and_layout_match_rust_sizes() {
     sn_abi_layout(&mut layout);
     assert_eq!(layout, SnAbiLayout::current());
     assert_eq!(layout.abi_version, SN_ABI_VERSION);
-    assert_eq!(layout.struct_count, 18);
+    assert_eq!(layout.struct_count, 20);
     assert!(layout.sz_rect > 0);
     assert!(layout.sz_tool_state > 0);
+    assert!(layout.sz_vault_settings > 0);
+    assert!(layout.sz_library_entry > 0);
+}
+
+#[test]
+fn ffi_v08_e2ee_vault_library_and_autosave_roundtrip() {
+    let eng = sn_engine_new();
+    assert!(!eng.is_null());
+
+    let vault_dir = std::env::temp_dir().join("swiftnote_v08_ffi_vault");
+    let _ = std::fs::remove_dir_all(&vault_dir);
+    std::fs::create_dir_all(&vault_dir).unwrap();
+
+    let c_dir = std::ffi::CString::new(vault_dir.to_str().unwrap()).unwrap();
+    assert!(sn_vault_set_dir(eng, c_dir.as_ptr()));
+    assert!(sn_vault_refresh_cloud_folders(eng) >= 1);
+
+    // Enable E2EE encryption on the active document
+    assert!(!sn_doc_is_encrypted(eng));
+    let c_pass = std::ffi::CString::new("ResearchLab#2026").unwrap();
+    let mut rec_buf = [0 as c_char; 64];
+    assert!(sn_doc_enable_encryption(
+        eng,
+        c_pass.as_ptr(),
+        rec_buf.as_mut_ptr(),
+        rec_buf.len()
+    ));
+    assert!(sn_doc_is_encrypted(eng));
+    let rec_key = unsafe { CStr::from_ptr(rec_buf.as_ptr()) }
+        .to_str()
+        .unwrap()
+        .to_string();
+    assert_eq!(rec_key.len(), 39);
+
+    // Save encrypted note into the vault via background Auto-Save
+    let note_path = vault_dir.join("Nghiên cứu Mật mã.swnote");
+    let c_note = std::ffi::CString::new(note_path.to_str().unwrap()).unwrap();
+    assert!(sn_autosave_enqueue(eng, c_note.as_ptr(), false));
+    sn_autosave_flush(eng);
+    assert!(sn_swnote_file_is_encrypted(c_note.as_ptr()));
+
+    // Library scan with Vietnamese accent-insensitive query ("mat ma") finds it as encrypted!
+    let c_query = std::ffi::CString::new("mat ma").unwrap();
+    let count = sn_library_scan(eng, c_query.as_ptr(), SN_LIB_FILTER_ENCRYPTED);
+    assert_eq!(count, 1);
+    let mut entry = SnLibraryEntry::default();
+    let mut path_buf = [0 as c_char; 512];
+    let mut title_buf = [0 as c_char; 256];
+    assert!(sn_library_get_entry(
+        eng,
+        0,
+        &mut entry,
+        path_buf.as_mut_ptr(),
+        path_buf.len(),
+        title_buf.as_mut_ptr(),
+        title_buf.len()
+    ));
+    assert!(entry.encrypted);
+    assert!(!entry.pinned);
+
+    // Pin toggle works and persists across scan
+    assert!(sn_library_toggle_pin(eng, c_note.as_ptr()));
+    assert_eq!(
+        sn_library_scan(eng, c_query.as_ptr(), SN_LIB_FILTER_PINNED),
+        1
+    );
+
+    // Lock & close wipes active session, then unlock with Recovery Key restores it!
+    sn_doc_lock_and_close(eng);
+    assert!(!sn_doc_is_encrypted(eng));
+
+    let c_rec = std::ffi::CString::new(rec_key).unwrap();
+    assert!(sn_doc_load_swnote_recovery(
+        eng,
+        c_note.as_ptr(),
+        c_rec.as_ptr()
+    ));
+    assert!(sn_doc_is_encrypted(eng));
+
+    let _ = std::fs::remove_dir_all(&vault_dir);
+    sn_engine_free(eng);
 }

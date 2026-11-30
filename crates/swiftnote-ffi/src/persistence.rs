@@ -7,8 +7,8 @@ use std::ffi::{c_char, c_void};
 use std::path::{Path, PathBuf};
 
 use swiftnote_core::{
-    load_swnote, load_xopp, save_swnote_atomic, save_xopp, Color, Document, ImageEntity, PageSize,
-    PaperTemplate, PdfPageRef,
+    load_swnote, load_xopp, save_swnote_cloud_safe, save_xopp, Color, Document, FileFingerprint,
+    ImageEntity, PageSize, PaperTemplate, PdfPageRef, SaveOutcome,
 };
 use swiftnote_render::export::{decode_png_rgba, load_document_png, save_document_png_themed};
 use swiftnote_render::{save_document_pdf_themed, save_document_pdf_with_rasterizer};
@@ -383,18 +383,87 @@ pub extern "C" fn sn_doc_set_page_pdf_background_png(
 #[no_mangle]
 pub extern "C" fn sn_doc_save_swnote(engine: *mut SnEngine, path_utf8: *const c_char) -> bool {
     ffi_guard(|| {
+        sn_doc_save_swnote_ex(
+            engine,
+            path_utf8,
+            std::ptr::null_mut(),
+            0,
+            std::ptr::null_mut(),
+        )
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn sn_doc_save_swnote_ex(
+    engine: *mut SnEngine,
+    path_utf8: *const c_char,
+    out_actual_path: *mut c_char,
+    actual_path_cap: usize,
+    out_was_conflict: *mut bool,
+) -> bool {
+    ffi_guard(|| {
+        if !out_was_conflict.is_null() {
+            // SAFETY: Caller provides valid mutable bool pointer when non-null.
+            unsafe { *out_was_conflict = false };
+        }
         // SAFETY: C-ABI caller passes a valid aligned pointer (or null, checked immediately).
         let Some(eng) = (unsafe { engine.as_mut() }) else {
             return false;
         };
-        let Some(path) = cstr_to_str(path_utf8) else {
+        let Some(path_str) = cstr_to_str(path_utf8) else {
             eng.last_error = "invalid UTF-8 file path".into();
             return false;
         };
+        let path = Path::new(path_str);
         // Serialize with any in-flight background Auto-Save so an older rev can never overwrite Ctrl+S!
         eng.autosave.flush();
-        match save_swnote_atomic(&eng.doc, Path::new(path), None) {
-            Ok(()) => {
+        let expected_fp = if eng.last_saved_path.as_deref() == Some(path) {
+            eng.last_saved_fp
+        } else {
+            None
+        };
+        match save_swnote_cloud_safe(
+            &eng.doc,
+            path,
+            None,
+            eng.vault_session.as_deref(),
+            expected_fp,
+            eng.cloud_conflict_safe,
+        ) {
+            Ok(SaveOutcome::Saved {
+                path: saved_path,
+                fingerprint,
+            }) => {
+                eng.last_saved_path = Some(saved_path.clone());
+                eng.last_saved_fp = fingerprint;
+                if !out_actual_path.is_null() && actual_path_cap > 0 {
+                    SnEngine::copy_str_to_c(
+                        &saved_path.to_string_lossy(),
+                        out_actual_path,
+                        actual_path_cap,
+                    );
+                }
+                eng.dirty = false;
+                eng.last_error.clear();
+                true
+            }
+            Ok(SaveOutcome::SavedConflictCopy {
+                path: conflict_path,
+                fingerprint,
+            }) => {
+                eng.last_saved_path = Some(conflict_path.clone());
+                eng.last_saved_fp = fingerprint;
+                if !out_actual_path.is_null() && actual_path_cap > 0 {
+                    SnEngine::copy_str_to_c(
+                        &conflict_path.to_string_lossy(),
+                        out_actual_path,
+                        actual_path_cap,
+                    );
+                }
+                if !out_was_conflict.is_null() {
+                    // SAFETY: Caller provides valid mutable bool pointer when non-null.
+                    unsafe { *out_was_conflict = true };
+                }
                 eng.dirty = false;
                 eng.last_error.clear();
                 true
@@ -414,13 +483,16 @@ pub extern "C" fn sn_doc_load_swnote(engine: *mut SnEngine, path_utf8: *const c_
         let Some(eng) = (unsafe { engine.as_mut() }) else {
             return false;
         };
-        let Some(path) = cstr_to_str(path_utf8) else {
+        let Some(path_str) = cstr_to_str(path_utf8) else {
             eng.last_error = "invalid UTF-8 file path".into();
             return false;
         };
-        match load_swnote(Path::new(path)) {
+        let path = Path::new(path_str);
+        match load_swnote(path) {
             Ok(doc) => {
                 eng.replace_document(doc);
+                eng.last_saved_path = Some(path.to_path_buf());
+                eng.last_saved_fp = FileFingerprint::capture(path);
                 true
             }
             Err(e) => {
@@ -629,10 +701,12 @@ pub extern "C" fn sn_autosave_enqueue(
             return false;
         }
         // `PdfAsset.bytes` is `Arc<[u8]>`, so cloning `Document` shares PDF bytes with zero copy!
+        // Encrypted notes also share `Arc<VaultKeySession>` with cached immutable PDF/Image ciphertext.
         let snapshot = eng.doc.clone();
         let rev = eng.doc_rev;
+        let crypto = eng.vault_session.clone();
         eng.autosave
-            .enqueue(snapshot, PathBuf::from(path), rev, is_draft);
+            .enqueue(snapshot, PathBuf::from(path), rev, is_draft, crypto);
         true
     })
 }

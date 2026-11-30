@@ -4,13 +4,14 @@ use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 
-use swiftnote_core::{save_swnote_atomic, Document};
+use swiftnote_core::{save_swnote_maybe_encrypted_atomic, Document, VaultKeySession};
 
 struct AutoSaveJob {
     doc: Document,
     path: PathBuf,
     rev: u64,
     is_draft: bool,
+    crypto: Option<Arc<VaultKeySession>>,
 }
 
 struct AutoSaveShared {
@@ -69,7 +70,12 @@ impl AutoSaveWorker {
                         }
                     };
 
-                    let save_res = save_swnote_atomic(&job.doc, &job.path, None);
+                    let save_res = save_swnote_maybe_encrypted_atomic(
+                        &job.doc,
+                        &job.path,
+                        None,
+                        job.crypto.as_deref(),
+                    );
 
                     if let Ok(mut guard) = lock.lock() {
                         guard.saving = false;
@@ -93,7 +99,14 @@ impl AutoSaveWorker {
         Self { shared, handle }
     }
 
-    pub(crate) fn enqueue(&self, doc: Document, path: PathBuf, rev: u64, is_draft: bool) {
+    pub(crate) fn enqueue(
+        &self,
+        doc: Document,
+        path: PathBuf,
+        rev: u64,
+        is_draft: bool,
+        crypto: Option<Arc<VaultKeySession>>,
+    ) {
         let (lock, work_cv, _) = &*self.shared;
         if let Ok(mut guard) = lock.lock() {
             guard.pending = Some(AutoSaveJob {
@@ -101,6 +114,7 @@ impl AutoSaveWorker {
                 path,
                 rev,
                 is_draft,
+                crypto,
             });
             work_cv.notify_one();
         }

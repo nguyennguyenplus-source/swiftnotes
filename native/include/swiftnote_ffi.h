@@ -11,7 +11,7 @@ extern "C" {
 typedef struct SnEngine SnEngine;
 
 /* Monotonic ABI contract version checked against `sn_abi_version()` */
-#define SN_ABI_VERSION 1u
+#define SN_ABI_VERSION 2u
 
 /* Brush kind constants */
 #define SN_BRUSH_PEN                0u
@@ -100,6 +100,22 @@ typedef struct SnEngine SnEngine;
 /* UI Language constants */
 #define SN_LANG_EN 0u
 #define SN_LANG_VI 1u
+
+/* Cloud vault provider constants */
+#define SN_CLOUD_LOCAL        0u
+#define SN_CLOUD_ONEDRIVE     1u
+#define SN_CLOUD_GOOGLE_DRIVE 2u
+#define SN_CLOUD_CUSTOM       3u
+
+/* Notebook library document kind & filter constants */
+#define SN_LIB_DOC_SWNOTE 0u
+#define SN_LIB_DOC_PDF    1u
+#define SN_LIB_DOC_XOPP   2u
+
+#define SN_LIB_FILTER_ALL       0u
+#define SN_LIB_FILTER_PINNED    1u
+#define SN_LIB_FILTER_ENCRYPTED 2u
+#define SN_LIB_FILTER_PDF       3u
 
 #define SN_MAX_PEN_SLOTS 10u
 
@@ -304,6 +320,21 @@ typedef struct SnPoint2D {
     float y;
 } SnPoint2D;
 
+typedef struct SnVaultSettings {
+    bool cloud_conflict_safe;
+    bool e2ee_auto_lock_minimize;
+} SnVaultSettings;
+
+typedef struct SnLibraryEntry {
+    uint32_t kind;
+    uint32_t page_count;
+    bool     encrypted;
+    bool     has_pdf;
+    bool     pinned;
+    uint64_t modified_unix_secs;
+    uint64_t file_size_bytes;
+} SnLibraryEntry;
+
 typedef struct SnAbiLayout {
     uint32_t abi_version;
     uint32_t struct_count;
@@ -325,6 +356,8 @@ typedef struct SnAbiLayout {
     size_t   sz_erase_result;
     size_t   sz_dirty_result;
     size_t   sz_point_2d;
+    size_t   sz_vault_settings;
+    size_t   sz_library_entry;
 } SnAbiLayout;
 
 typedef void (*SnStrokeCallback)(const SnStrokeView* stroke, void* user_data);
@@ -518,7 +551,28 @@ bool sn_page_get_stroke_by_id(
 
 /* Unified .swnote Format, Lazy PDF Vault, Background Auto-Save, PDF, XOPP & PNG */
 bool   sn_doc_save_swnote(SnEngine* engine, const char* path_utf8);
+bool   sn_doc_save_swnote_ex(SnEngine* engine, const char* path_utf8, char* out_actual_path, size_t actual_path_cap, bool* out_was_conflict);
 bool   sn_doc_load_swnote(SnEngine* engine, const char* path_utf8);
+
+/* Vault Settings, Cloud Folder Detection (OneDrive / Google Drive), Notebook Library & Per-Shard E2EE */
+void   sn_vault_get_settings(const SnEngine* engine, SnVaultSettings* out_settings);
+void   sn_vault_set_settings(SnEngine* engine, SnVaultSettings settings);
+size_t sn_vault_get_dir(const SnEngine* engine, char* out_buf, size_t buf_cap);
+bool   sn_vault_set_dir(SnEngine* engine, const char* dir_utf8);
+size_t sn_vault_refresh_cloud_folders(SnEngine* engine);
+bool   sn_vault_get_cloud_folder(const SnEngine* engine, size_t index, uint32_t* out_provider, char* out_label, size_t label_cap, char* out_path, size_t path_cap);
+size_t sn_library_scan(SnEngine* engine, const char* query_utf8, uint32_t filter_kind);
+size_t sn_library_entry_count(const SnEngine* engine);
+bool   sn_library_get_entry(const SnEngine* engine, size_t index, SnLibraryEntry* out_entry, char* out_path, size_t path_cap, char* out_title, size_t title_cap);
+bool   sn_library_toggle_pin(SnEngine* engine, const char* path_utf8);
+bool   sn_swnote_file_is_encrypted(const char* path_utf8);
+bool   sn_doc_is_encrypted(const SnEngine* engine);
+bool   sn_doc_enable_encryption(SnEngine* engine, const char* passphrase_utf8, char* out_recovery_key, size_t recovery_cap);
+bool   sn_doc_change_passphrase(SnEngine* engine, const char* new_passphrase_utf8);
+bool   sn_doc_disable_encryption(SnEngine* engine);
+bool   sn_doc_load_swnote_passphrase(SnEngine* engine, const char* path_utf8, const char* passphrase_utf8);
+bool   sn_doc_load_swnote_recovery(SnEngine* engine, const char* path_utf8, const char* recovery_key_utf8);
+void   sn_doc_lock_and_close(SnEngine* engine);
 bool   sn_doc_embed_pdf_file(SnEngine* engine, const char* pdf_path_utf8, char* out_sha256, size_t sha_cap);
 bool   sn_doc_embed_pdf_bytes(SnEngine* engine, const char* filename_utf8, const uint8_t* pdf_bytes, size_t pdf_len, char* out_sha256, size_t sha_cap);
 bool   sn_doc_append_lazy_pdf_page(SnEngine* engine, size_t page_index, const char* pdf_sha256, uint32_t pdf_page_index, double pdf_w_pt, double pdf_h_pt);

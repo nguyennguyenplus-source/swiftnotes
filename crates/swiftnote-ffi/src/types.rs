@@ -10,7 +10,7 @@ use swiftnote_core::{
 
 /// Monotonically incremented whenever any `#[repr(C)]` struct layout or `extern "C"` signature
 /// changes across the Rust ↔ C++20 boundary.
-pub const SN_ABI_VERSION: u32 = 1;
+pub const SN_ABI_VERSION: u32 = 2;
 
 /// Exact byte-size table of all `#[repr(C)]` FFI structs exposed across `swiftnote_ffi.h`.
 /// Verified at runtime by C++ tests (`SwiftNoteS_Tests`) to catch silent struct/padding drift.
@@ -37,6 +37,8 @@ pub struct SnAbiLayout {
     pub sz_erase_result: usize,
     pub sz_dirty_result: usize,
     pub sz_point_2d: usize,
+    pub sz_vault_settings: usize,
+    pub sz_library_entry: usize,
 }
 
 impl SnAbiLayout {
@@ -44,7 +46,7 @@ impl SnAbiLayout {
         use std::mem::size_of;
         Self {
             abi_version: SN_ABI_VERSION,
-            struct_count: 18,
+            struct_count: 20,
             sz_rect: size_of::<SnRect>(),
             sz_color: size_of::<SnColor>(),
             sz_brush_style: size_of::<SnBrushStyle>(),
@@ -63,8 +65,43 @@ impl SnAbiLayout {
             sz_erase_result: size_of::<SnEraseResult>(),
             sz_dirty_result: size_of::<SnDirtyResult>(),
             sz_point_2d: size_of::<SnPoint2D>(),
+            sz_vault_settings: size_of::<SnVaultSettings>(),
+            sz_library_entry: size_of::<SnLibraryEntry>(),
         }
     }
+}
+
+pub const SN_CLOUD_LOCAL: u32 = 0;
+pub const SN_CLOUD_ONEDRIVE: u32 = 1;
+pub const SN_CLOUD_GOOGLE_DRIVE: u32 = 2;
+pub const SN_CLOUD_CUSTOM: u32 = 3;
+
+pub const SN_LIB_DOC_SWNOTE: u32 = 0;
+pub const SN_LIB_DOC_PDF: u32 = 1;
+pub const SN_LIB_DOC_XOPP: u32 = 2;
+
+pub const SN_LIB_FILTER_ALL: u32 = 0;
+pub const SN_LIB_FILTER_PINNED: u32 = 1;
+pub const SN_LIB_FILTER_ENCRYPTED: u32 = 2;
+pub const SN_LIB_FILTER_PDF: u32 = 3;
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SnVaultSettings {
+    pub cloud_conflict_safe: bool,
+    pub e2ee_auto_lock_minimize: bool,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SnLibraryEntry {
+    pub kind: u32,
+    pub page_count: u32,
+    pub encrypted: bool,
+    pub has_pdf: bool,
+    pub pinned: bool,
+    pub modified_unix_secs: u64,
+    pub file_size_bytes: u64,
 }
 
 pub const SN_BRUSH_PEN: u32 = 0;
