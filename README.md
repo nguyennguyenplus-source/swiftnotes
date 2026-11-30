@@ -3,23 +3,33 @@
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/logo-dark.svg">
   <source media="(prefers-color-scheme: light)" srcset="docs/images/logo.svg">
-  <img src="docs/images/logo.svg" alt="Swift note" width="112">
+  <img src="docs/images/logo.svg" alt="Swift note" width="108">
 </picture>
 
 # Swift note
 
 **Write naturally. Ink that keeps up with your pen.**
 
-A fast, lightweight, completely free handwriting and note-taking app for students, researchers, teachers and anyone who thinks with a stylus.
+A native, ultra-low-latency handwriting and PDF study app built in **Rust + C++20** for students, researchers, teachers, and anyone who thinks with a stylus.
 
 [![CI](https://github.com/nguyennguyenplus-source/swiftnotes/actions/workflows/ci.yml/badge.svg)](https://github.com/nguyennguyenplus-source/swiftnotes/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/nguyennguyenplus-source/swiftnotes?include_prereleases&label=version)](https://github.com/nguyennguyenplus-source/swiftnotes/releases)
-[![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11%20%7C%20Linux%20x64-0078D4)](#download)
-[![License](https://img.shields.io/badge/license-PolyForm%20Noncommercial%201.0.0-blue)](LICENSE)
+[![Release](https://img.shields.io/github/v/release/nguyennguyenplus-source/swiftnotes?include_prereleases&style=flat&label=release&color=007AFF)](https://github.com/nguyennguyenplus-source/swiftnotes/releases)
+[![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11%20%7C%20Linux%20x64-18181B?style=flat)](#download)
+[![Bundle](https://img.shields.io/badge/portable%20zip-~2.0%20MB-2E7D32?style=flat)](#why-swift-note)
+[![Idle CPU](https://img.shields.io/badge/idle%20CPU-0%25-007AFF?style=flat)](#why-swift-note)
+[![License](https://img.shields.io/badge/license-PolyForm%20NC%201.0.0-6E6E73?style=flat)](LICENSE)
 
-[Download](#download) · [Features](#features) · [Shortcuts](#keyboard-shortcuts) · [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [FAQ](#faq)
+[Download](#download) · [Features](#features) · [Shortcuts](#keyboard-shortcuts) · [Architecture](#architecture--open-swnote-format) · [Changelog](CHANGELOG.md) · [FAQ](#faq)
 
-<img src="docs/images/hero.png" alt="Swift note main window" width="900">
+<br>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/hero-dark.png">
+  <source media="(prefers-color-scheme: light)" srcset="docs/images/hero-light.png">
+  <img src="docs/images/hero-light.png" alt="Swift note workspace" width="960">
+</picture>
+
+<sub>Automatically adapts to your GitHub Light or Dark theme · Shown above: 240Hz vector ink, 3D geometry &amp; Non-Destructive Blackboard Mode</sub>
 
 </div>
 
@@ -27,136 +37,226 @@ A fast, lightweight, completely free handwriting and note-taking app for student
 
 ## Why Swift note?
 
-- **Ink that feels like paper.** Strokes follow your pen with almost no delay, stay razor-sharp at any zoom level, and look the same while you write and after you lift the pen.
-- **Light on your computer.** It starts quickly, uses little memory, and uses `0%` CPU while you are not writing, so it will not drain your laptop battery.
-- **Made for study and STEM.** Perfect shapes, 3D solids, graph paper, Cornell notes and lossless PDF annotation are built in.
-- **Private & Researcher-Ready (E2EE + Cloud Vault).** Everything is saved in open `.swnote` files with optional **Zero-Knowledge End-to-End Encryption (`Argon2id + AES-256-GCM`)**, recovery keys, and user-configurable **OneDrive / Google Drive / Local** vault folders with conflict-safe saving.
-- **Vietnamese first-class.** Type with UniKey, EVKey or the Windows Vietnamese keyboard (Telex/VNI) directly in text boxes, search your Notebook Library without typing accents (`"giai tich"` → `"Giải tích 1.swnote"`), and switch seamlessly between English and Vietnamese UI.
+Most modern note-taking apps wrap a web browser in Electron, consume hundreds of megabytes of RAM, lag behind fast handwriting, or lock your notebooks inside proprietary cloud subscriptions. **Swift note** is engineered from scratch as a pure native desktop application:
+
+| Metric | Swift note S | Why it matters |
+|---|---|---|
+| **Portable Bundle** | **~2.0 MB** (0 external DLLs) | Instant download & cold start; runs straight from any folder or USB drive |
+| **Idle CPU Usage** | **0.0%** (`INFINITE` wait loop) | Zero background timers when you stop writing — preserves laptop battery |
+| **Stylus Pipeline** | **240Hz+** raw `WM_POINTER` / Wayland | Direct GPU `ID2D1Ink` (Windows) & cached dry-layer Cairo (Linux) with optional Nib Prediction |
+| **Wet-to-Dry Fidelity** | **0.00 px** shift (25%–800% zoom) | Live wet ink and committed dry ink share the exact same Bezier math & pressure curve |
+| **Storage & Privacy** | **100% Offline** open `.swnote` ZIP | Optional **Zero-Knowledge E2EE** (`Argon2id + AES-256-GCM`) & OneDrive / Google Drive Vault |
+
+---
 
 ## Features
 
-### Natural writing
+### Natural 240Hz ink & customizable brushes
 
-Pen, pencil, calligraphy and highlighter, each with adjustable color, thickness and pressure sensitivity. Built-in stabilization smooths shaky lines without rounding off sharp corners.
+Choose from **Pen**, **Pencil** (natural graphite grain), **Calligraphy** (angled ribbon nib), and **Round / Square Highlighters** that layer cleanly behind your ink. Customize up to 10 quick pen slots, line patterns (`Solid`, `Dashed`, `Dotted`), thickness presets, custom HSV/RGBA colors, and a **cusp-preserving stabilizer** that smooths shaky lines without rounding off sharp corners.
 
-<img src="docs/images/writing.png" alt="Handwriting with different pens" width="800">
+<div align="center">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/writing-dark.png">
+  <source media="(prefers-color-scheme: light)" srcset="docs/images/writing-light.png">
+  <img src="docs/images/writing-light.png" alt="Four brush types and pen configuration popover" width="880">
+</picture>
+</div>
 
-### Erase exactly what you want
+- **Smart Erasing:** Whole-stroke or pixel-accurate segment eraser, **Pencil-Only Eraser**, automatic **Back to Pen After Erase**, and optional **Scribble-to-Erase** zig-zag gesture (single atomic Undo step).
+- **Custom Pressure Curve Gamma (`0.40 – 2.20`):** Tune pen feel from feather-light to firm with a live curve preview in Settings.
 
-Erase a whole stroke or just the part you touch. After erasing, the app switches back to your pen automatically. You can also erase pencil strokes only and leave pens and highlights untouched.
+---
 
-### Perfect shapes in one gesture
+### STEM shapes, 3D solids & Pro Ruler / Protractor
 
-Draw roughly and hold the pen, and your sketch snaps into a clean shape. Shapes stay editable: resize, rotate, change corner radius and color at any time.
+Draw roughly and pause briefly (**Hold-to-Shape**) to snap clean lines, circles, and 90° boxes — or insert 14 editable parametric shapes including 2D coordinate axes and **3D Cube & Pyramid** with automatic dashed hidden edges. Pair them with **7 paper templates** (Math Grid, Ruled, Dotted, Cornell, **Isometric 3D**, **Music Staves**, Blank), custom line spacing, and a magnetic **Pro Ruler & Protractor** (`R`) with 15° snap.
 
-14 shapes are included: lines, arrows, rectangles, ellipses, triangles, diamond, parallelogram, pentagon, hexagon, 2D axes, and **3D cube and pyramid** with automatic dashed hidden edges, which is ideal for geometry notes.
+<div align="center">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/shapes-ruler-dark.png">
+  <source media="(prefers-color-scheme: light)" srcset="docs/images/shapes-ruler-light.png">
+  <img src="docs/images/shapes-ruler-light.png" alt="Isometric 3D shapes and Pro Ruler at 30 degrees" width="880">
+</picture>
+</div>
 
-<img src="docs/images/shapes.png" alt="Editable shapes and 3D solids" width="800">
+---
 
-### Text, Offline LaTeX Math (`$...$`), Audio Sync & Split-View
+### Side-by-Side Split-View, 1,000+ page PDFs & Audio Sync-to-Ink
 
-Click anywhere to add a text box with full Vietnamese typing (UniKey/EVKey/Fcitx5/IBus), 7 fonts, bold, italic, underline, alignment, bullet lists, and **offline LaTeX math rendering** (`$...$` / `$$...$$`, e.g., `$$\int_0^\infty e^{-x^2} dx$$` rendered live and exported to Vector PDF). Press `Ctrl+\` for **Side-by-Side Split-View** with a draggable divider and one-click **Copy PDF Page Text**, or `Ctrl+Shift+R` for **Audio Sync-to-Ink** lecture recording that highlights your handwritten strokes in sync with playback.
+Open massive textbooks (1,300+ pages) instantaneously with lazy GPU paging and full **PDF Table of Contents (`Outline`)** navigation in the sidebar. Press **`Ctrl+\`** to open **Side-by-Side Split-View** — scroll and zoom your reference PDF independently on the right, copy PDF page text in one click, and write clean notes on the left.
 
-### Select, move and format
+<div align="center">
+<img src="docs/images/splitview-pdf.png" alt="Side-by-Side Split-View with 1357-page Calculus textbook, Outline sidebar, and handwritten notes" width="880">
+</div>
 
-Drag a box around anything to select strokes, shapes, text and images together. A floating bar appears next to your selection for quick color, thickness, style, duplicate and delete. Pasted images can be moved, rotated and cropped without losing the original.
+- **Lossless Vector PDF Export:** Exports crisp vector ink, shapes, and Unicode text directly over the original PDF pages without rasterizing text — keeping every exported PDF searchable and print-sharp.
+- **Audio Sync-to-Ink (`Ctrl+Shift+R`):** Record lecture audio directly inside `.swnote` files; every stroke written during recording is timestamp-linked and glows in sync during playback via the floating Audio Pill.
+- **Bidirectional `.xopp` & Editable PNG:** Open and save **Xournal++ (`.xopp`)** notebooks or export dual-theme **editable PNG** files.
 
-<img src="docs/images/select.png" alt="Selection and floating toolbar" width="800">
+---
 
-### Blackboard mode
+### Non-Destructive Blackboard Mode
 
-Switch to a dark canvas in one key press. Black and gray ink flips to white while your blue, red, green and highlight colors stay the same. Export a clean white PDF for printing, or a blackboard PDF, from the same note.
+Press **`B`** at any time to switch between crisp daylight paper and eye-friendly **Blackboard Mode**. Black and gray ink automatically invert to clean chalk white while chromatic blues, reds, greens, and highlighters stay vivid — and your underlying ink is never altered, so you can export either a **Clean Print White PDF** or a **Blackboard PDF** from the exact same notebook.
 
 <table>
 <tr>
-<td><img src="docs/images/blackboard-light.png" alt="Light mode"></td>
-<td><img src="docs/images/blackboard-dark.png" alt="Blackboard mode"></td>
+<td align="center" width="50%">
+<img src="docs/images/hero-light.png" alt="Light Paper Mode"><br>
+<sub><b>Porcelain Light Mode</b> · Print-ready daylight canvas</sub>
+</td>
+<td align="center" width="50%">
+<img src="docs/images/hero-dark.png" alt="Non-Destructive Blackboard Mode"><br>
+<sub><b>Blackboard Mode (<code>B</code>)</b> · Zero-glare dark study canvas</sub>
+</td>
 </tr>
 </table>
 
-### PDF annotation, `.xopp` & vector export
+---
 
-Open multi-page PDFs (even 1,000+ page textbooks with lazy GPU paging) and write on top of them. Export your notes to **searchable vector PDF** (overlaying vector ink directly onto the original PDF without rasterizing text), **Blackboard PDF**, or **editable PNG**. Bidirectional **Xournal++ (`.xopp`)** import/export is also supported.
+### Smart selection, Vertical Spacer & Vietnamese first-class
 
-### Multiple pages and quick navigation
+Drag a marquee (`S`) or lasso (`L`) to select strokes, shapes, text boxes, and cropped images together with a floating **Contextual Bar** for instant styling, duplication, rotation, and deletion. Need room mid-page? Use the **Vertical Spacer (`V`)** to shift strokes, shapes, text, and images down or up atomically in one drag.
 
-A page sidebar shows thumbnails of every page. Drag to scroll with smooth momentum, jump to a page, and add pages as you go.
+<div align="center">
+<img src="docs/images/select-text.png" alt="Unified selection, floating contextual bar, and native Vietnamese text box" width="880">
+</div>
 
-### Notebook Library, Cloud Vault & End-to-End Encryption (E2EE)
+- **First-Class Vietnamese & Bilingual UI:** Native IME support for **UniKey, EVKey, Windows Telex/VNI** (Windows) and **Fcitx5 / IBus** (Linux), instant **Vietnamese accent-insensitive search** (`Ctrl+F` and Notebook Library: typing `"giai tich"` finds `"Giải tích"`), and one-click English / Tiếng Việt UI switching.
+- **Presentation Ready (`P`):** Two-mode **Laser Pointer** with classic fading Trail and dim-surround **Spotlight Mode**, plus distraction-free **Focus Mode (`Tab`)**.
 
-Click the **Swift note** logo to open your Notebook Library with instant **Vietnamese accent-insensitive search**, filter pills (`All`, `Pinned`, `Encrypted`, `PDF`), and pin-to-top favorites. Configure your Vault folder in **Settings → Vault & Security** (pick **OneDrive**, **Google Drive**, **Local Documents**, or any custom folder), enable **Cloud Conflict-Safe Save**, and optionally protect sensitive research notes with **Zero-Knowledge Per-Shard E2EE (`Argon2id + AES-256-GCM`)** and a 32-character Recovery Key.
+---
+
+### Deep customization, Cloud Vault & Zero-Knowledge E2EE
+
+Every workflow feature is user-configurable inside a clean, macOS-inspired 5-tab **Settings** modal. Store your notebooks locally or point your **Notebook Vault** directly to **OneDrive**, **Google Drive**, or any custom folder with **Cloud Conflict-Safe Save** and optional per-notebook **Zero-Knowledge End-to-End Encryption** (`Argon2id + AES-256-GCM` + 32-character Recovery Key).
+
+<table>
+<tr>
+<td align="center" width="50%">
+<img src="docs/images/settings-pens.png" alt="Pens and Ink Settings with Pressure Curve Gamma"><br>
+<sub><b>Pens &amp; Ink</b> · Nib Prediction, Scribble-to-Erase &amp; live Pressure Curve Gamma</sub>
+</td>
+<td align="center" width="50%">
+<img src="docs/images/settings-vault.png" alt="Vault and Security Settings with Cloud Sync and E2EE"><br>
+<sub><b>Vault &amp; Security</b> · Cloud folder presets, Conflict-Safe Save &amp; Argon2id E2EE</sub>
+</td>
+</tr>
+</table>
+
+---
 
 ## Download
 
-> Swift note is in active development (`v0.9.2`). Portable Windows & Linux x64 builds and checksums are published on the [Releases](https://github.com/nguyennguyenplus-source/swiftnotes/releases) page.
+Portable builds with SHA-256 checksums for **Windows** and **Linux** are published on the [**Releases**](https://github.com/nguyennguyenplus-source/swiftnotes/releases) page — no installer or account required.
 
-| Platform | Status |
-|---|---|
-| Windows 10 / 11 (64-bit) | Available now (Direct2D 1.3 + DirectWrite + `WM_POINTER` 240Hz+) |
-| Linux (64-bit, Wayland & X11) | Available now (Native C++20 GTK4 + Cairo + Pango + Poppler-GLib; Skia/Vulkan GPU upgrade planned for `v0.9.2`) |
+| Platform | Architecture & Backend | Download & Run |
+|---|---|---|
+| **Windows 10 / 11** | `x86_64` · Direct3D 11 + Direct2D 1.3 + DirectWrite + `WM_POINTER` | Download `SwiftNoteS-v*-win64.zip`, extract, run `SwiftNoteS.exe` |
+| **Linux** *(Ubuntu 24.04, Zorin OS 18, Fedora, Arch…)* | `x86_64` · Native C++20 GTK4 + Cairo + Pango + Poppler-GLib (Wayland & X11) | Download `SwiftNoteS-v*-linux-x64.tar.gz`, extract, run `./SwiftNoteS` |
 
-**Recommended:** a Windows or Linux device with a stylus or touch screen. Mouse and trackpad also work.
+> **Recommended:** Any Windows Ink or Linux libinput stylus device (Surface Pen, Wacom, Huion, XP-Pen, Lenovo/HP active pens). Mouse and trackpad are fully supported.
 
 <details>
-<summary><strong>Build from source (Developers)</strong></summary>
+<summary><strong>Linux runtime dependencies (Ubuntu / Zorin OS / Debian)</strong></summary>
 
+```bash
+sudo apt update
+sudo apt install -y libgtk-4-1 libcairo2 libpango-1.0-0 libpangocairo-1.0-0 libfontconfig1 libpoppler-glib8
+```
+
+*(If running inside a VM such as VMware without 3D acceleration, launch with `GSK_RENDERER=cairo ./SwiftNoteS`.)*
+
+</details>
+
+<details>
+<summary><strong>Build from source (Developers — Windows &amp; Linux)</strong></summary>
+
+**Windows (Rust stable + Visual Studio 2022 C++ / CMake / Ninja):**
 ```powershell
-# Windows (requires Rust stable + Visual Studio 2022 C++ / CMake / Ninja)
 git clone https://github.com/nguyennguyenplus-source/swiftnotes.git
 cd swiftnotes
-cargo test
+cargo test --workspace --exclude swiftnote-gtk
 ./scripts/build-win.ps1 -Test
 ./scripts/package-win.ps1 -SkipBuild
 ```
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for architecture details, Linux build instructions, and coding guidelines.
+**Linux (Rust stable + GCC/Clang + CMake + Ninja + GTK4/Poppler dev headers):**
+```bash
+sudo apt install -y build-essential cmake ninja-build pkg-config \
+  libgtk-4-dev libcairo2-dev libpango1.0-dev libfontconfig-dev libpoppler-glib-dev
+git clone https://github.com/nguyennguyenplus-source/swiftnotes.git
+cd swiftnotes
+chmod +x ./scripts/build-linux.sh
+./scripts/build-linux.sh --test
+./native/build-linux/SwiftNoteS
+```
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for architecture boundaries, testing, and coding guidelines.
 
 </details>
 
+---
+
 ## Keyboard shortcuts
 
-| Key | Action | Key | Action |
+All single-key tool shortcuts can be rebound inside **Settings → Shortcuts**.
+
+| Shortcut | Action | Shortcut | Action |
 |---|---|---|---|
-| `I` | Pen | `T` | Text |
-| `E` | Eraser | `S` | Select |
-| `G` | Shapes | `B` | Blackboard mode |
-| `V` | Vertical Spacer | `R` | Ruler & Protractor |
-| `Shift` + draw | Straight line | `Space` + drag | Pan canvas |
-| `Ctrl+Z` / `Ctrl+Y` | Undo / Redo | `Ctrl+S` | Save |
-| `Ctrl+D` | Duplicate | `Ctrl+V` | Paste text or image |
-| `Ctrl` + scroll | Zoom | `Ctrl+0` | Reset zoom to 100% |
+| `I` | Pen tool (`1–9`, `0` quick slots) | `E` | Eraser |
+| `S` / `L` | Select marquee / Lasso | `G` | 14 STEM & 3D Shapes |
+| `T` | Text box | `V` | Vertical Spacer |
+| `R` | Pro Ruler & Protractor | `P` | Laser Pointer (Trail / Spotlight) |
+| `B` | Toggle Blackboard Mode | `Tab` | Toggle Focus Mode |
+| `N` | Add new page | `F11` | Fullscreen |
+| `Ctrl+\` | Toggle Side-by-Side Split-View | `Ctrl+Shift+R` | Record / Stop Audio Sync-to-Ink |
+| `Ctrl+F` | In-Document Find Bar | `Ctrl+B` | Toggle Page / Outline Sidebar |
+| `Ctrl+S` | Save `.swnote` (`Ctrl+Shift+S` Save As) | `Ctrl+Shift+E` | Export Vector PDF |
+| `Ctrl+Z` / `Ctrl+Y` | Undo / Redo | `Ctrl+D` | Duplicate selection |
+| `Ctrl+V` | Paste clipboard image or text | `Shift` + draw | Snap straight line / 15° ruler |
+| `Ctrl` + scroll | Smooth zoom (`Ctrl+0` reset 100%) | `Space` + drag | Pan canvas |
 
-All single-key tool shortcuts can be customized inside **Settings → Shortcuts**.
+---
 
-## Coming soon
+## Architecture & open `.swnote` format
 
-- Cross-platform Linux C++20 GPU backend (Skia / Vulkan + Wayland/X11)
-- PDF text highlighting, Split-View excerpts with backlinks, and offline LaTeX
-- Audio Sync-to-Ink (Opus) & Direct Cloud Delta Sync (Google Drive / OneDrive / WebDAV)
-- Android Native low-latency stylus app
+Swift note separates OS-independent logic from platform GPU/input code across a strict, layout-verified C-ABI boundary (`swiftnote-ffi`, panic-guarded):
+
+- **Rust Core (`crates/swiftnote-core`, `swiftnote-render`, `swiftnote-ffi`):** Document graph, `rstar` R-Tree spatial index, cusp-preserving stabilizer, pressure gamma, segment eraser, shape recognition, undo/redo command stack, lossless Vector PDF overlay exporter, PDF outline & text extractor, background atomic auto-save, and Argon2id + AES-256-GCM E2EE.
+- **C++20 Native Frontend (`native/`):** Shared editor controller (`src/app/`) paired with Direct3D 11 / Direct2D 1.3 + `WM_POINTER` on Windows (`src/platform/win32/`) and GTK4 + Cairo/Pango + Poppler-GLib on Linux (`src/platform/linux/`).
+- **Open `.swnote` Container:** Standard ZIP archive storing `manifest.json`, per-page compressed `.snpage` vector shards, verbatim embedded PDFs (`assets/pdf/<sha256>.pdf`), lossless pasted images, and optional synchronized lecture audio (`assets/audio/<sha256>.wav`) — with unknown-field round-trip preservation for future compatibility.
+
+---
 
 ## FAQ
 
-**Is it free?**
-Yes! Swift note is completely free for personal, educational and other noncommercial use. See [License](#license).
+**Is Swift note free?**
+Yes. Swift note is completely free for personal, educational, academic, and other noncommercial use under the [PolyForm Noncommercial License 1.0.0](LICENSE).
 
 **Do I need an account or internet connection?**
-No. Swift note works 100% offline and stores your notes locally or in your chosen OneDrive / Google Drive folder — with optional End-to-End Encryption.
+No. Swift note works 100% offline with zero telemetry. If you want cross-device sync, simply point your Vault folder to OneDrive, Google Drive, Syncthing, or any synced directory.
 
-**Where are my notes stored?**
-In open `.swnote` files inside your chosen Vault folder (Local, OneDrive, Google Drive, or any custom directory). The original PDF is embedded unchanged, so your annotations never alter it.
+**Can other people view my exported notes?**
+- **PDF export (`Ctrl+Shift+E`):** Opens in any PDF viewer on Windows, macOS, Linux, iOS, or Android with searchable vector ink and text.
+- **`.swnote` file:** Opens natively in Swift note across both Windows and Linux with full editability (strokes, shapes, PDF backgrounds, audio clips, and optional E2EE).
 
-**Which pens are supported?**
-Any Windows Ink-compatible stylus (Surface Pen, Wacom, Huion, XP-Pen, and active pens on touch laptops).
+**Which styluses are supported?**
+Any Windows Ink-compatible pen (Surface Pen, Wacom, Huion, XP-Pen, active laptop styluses) and Linux Wayland/XInput2 graphics tablets.
+
+---
 
 ## Feedback & Security
 
-- Found a bug or have an idea? Please open an [issue](https://github.com/nguyennguyenplus-source/swiftnotes/issues).
-- For security issues, see [SECURITY.md](SECURITY.md).
-- For release history, see [CHANGELOG.md](CHANGELOG.md).
+- Found a bug or have a feature idea? Open an [issue](https://github.com/nguyennguyenplus-source/swiftnotes/issues).
+- Security disclosures: see [SECURITY.md](SECURITY.md).
+- Full release history: see [CHANGELOG.md](CHANGELOG.md).
 
 ## License
 
-Swift note is licensed under the [PolyForm Noncommercial License 1.0.0](LICENSE). It is free for noncommercial use, and commercial use requires separate permission. Bundled fonts and icons keep their own open-source licenses — see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+Swift note is licensed under the [PolyForm Noncommercial License 1.0.0](LICENSE). Bundled open-source fonts and icons retain their respective licenses — see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
-<sub>Built with Rust and C++20 · Direct2D 1.3 / DirectWrite · `.swnote` document format</sub>
+<div align="center">
+<sub>Built with Rust &amp; C++20 · Direct2D 1.3 (Windows) · GTK4 + Cairo (Linux) · Open <code>.swnote</code> format</sub>
+</div>
