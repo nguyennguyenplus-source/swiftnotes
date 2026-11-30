@@ -89,7 +89,7 @@ void test_abi_v4_contract() {
 
 void test_linux_poppler_pdf_probe_and_render() {
     using namespace swiftnote;
-    const auto tmp = std::filesystem::temp_dir_path() / "swiftnote_linux_test_Bài_giảng.pdf";
+    const auto tmp = std::filesystem::temp_directory_path() / "swiftnote_linux_test_Bài_giảng.pdf";
     const std::string pdf = build_minimal_valid_pdf();
     {
         std::ofstream f(tmp, std::ios::binary);
