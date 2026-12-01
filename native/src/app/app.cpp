@@ -2700,7 +2700,130 @@ void SwiftNoteApp::execute_pending_doc_action() {
         action_new_note_now();
     } else if (act == PendingDocAction::OpenPath && !target.empty()) {
         action_open_file_path_now(target);
+    } else if (act == PendingDocAction::CloseApp) {
+        allow_close_now_ = true;
+        if (host_.request_close_window) {
+            host_.request_close_window();
+        }
     }
+}
+
+bool SwiftNoteApp::on_window_close_requested() {
+    if (!engine_ || allow_close_now_) {
+        return true;
+    }
+    if (text_edit_active_) {
+        finish_text_edit(true);
+    }
+
+    SnToolState ts{};
+    sn_tool_get_state(engine_, &ts);
+    if (ts.auto_save_enabled) {
+        // Auto-Save is active: flush synchronously to bound .swnote or crash-recovery draft with zero friction.
+        flush_autosave_now(true);
+        return true;
+    }
+
+    // Auto-Save is disabled: prompt before discarding unsaved edits.
+    if (has_unsaved_changes()) {
+        return !guard_unsaved_changes(PendingDocAction::CloseApp);
+    }
+    return true;
+}
+
+void SwiftNoteApp::on_files_dropped(const std::vector<std::string>& paths, float screen_x, float screen_y) {
+    if (!engine_ || paths.empty()) return;
+    const bool vi = is_vi();
+
+    // 1. If any dropped file is a supported document (.swnote / .pdf / .xopp), open the first one (guarded by UnsavedModal).
+    for (const auto& p : paths) {
+        if (has_ext_ci(p, ".swnote") || has_ext_ci(p, ".pdf") || has_ext_ci(p, ".xopp")) {
+            action_open_file_path(p);
+            return;
+        }
+    }
+
+    // 2. Otherwise insert dropped images (.png / .jpg / .jpeg / .bmp / .gif / .webp) onto the target page.
+    size_t inserted_count = 0;
+    bool saw_supported_image = false;
+
+    const float top = canvas_top_y();
+    const bool in_canvas =
+        screen_x >= canvas_left() && screen_x <= (canvas_left() + canvas_width()) &&
+        screen_y >= top && screen_y <= viewport_h_;
+
+    double drop_cx = 0.0;
+    double drop_cy = 0.0;
+    if (in_canvas) {
+        camera_.screen_to_canvas(screen_x, screen_y, canvas_left(), canvas_width(), top, drop_cx, drop_cy);
+    } else {
+        drop_cx = camera_.scroll_x;
+        drop_cy = camera_.scroll_y + static_cast<double>(viewport_h_ - top) * 0.44 / camera_.zoom;
+    }
+
+    int32_t pidx = sn_doc_page_index_at_y(engine_, drop_cy);
+    if (pidx < 0) pidx = 0;
+    SnPageInfo pi{};
+    if (!sn_doc_get_page_info(engine_, static_cast<size_t>(pidx), &pi)) return;
+
+    const double base_x = clamp_d(drop_cx + pi.width * 0.5, 80.0, std::max(80.0, pi.width - 80.0));
+    const double base_y = clamp_d(drop_cy - pi.offset_y, 80.0, std::max(80.0, pi.height - 80.0));
+
+    for (const auto& p : paths) {
+        const bool is_img =
+            has_ext_ci(p, ".png") || has_ext_ci(p, ".jpg") || has_ext_ci(p, ".jpeg") ||
+            has_ext_ci(p, ".bmp") || has_ext_ci(p, ".gif") || has_ext_ci(p, ".webp");
+        if (!is_img) continue;
+        saw_supported_image = true;
+        if (!host_.load_image_file) continue;
+
+        ClipboardImageData img = host_.load_image_file(p);
+        if (img.bytes.empty()) continue;
+
+        const double off = static_cast<double>(inserted_count) * 24.0;
+        const double ix = clamp_d(base_x + off, 80.0, std::max(80.0, pi.width - 80.0));
+        const double iy = clamp_d(base_y + off, 80.0, std::max(80.0, pi.height - 80.0));
+
+        uint64_t id = 0;
+        if (img.is_png) {
+            id = sn_image_paste_png(engine_, static_cast<size_t>(pidx), ix, iy, img.bytes.data(), img.bytes.size());
+        } else if (img.width > 0 && img.height > 0) {
+            id = sn_image_paste_rgba(
+                engine_, static_cast<size_t>(pidx), ix, iy, img.width, img.height, img.bytes.data(), img.bytes.size()
+            );
+        }
+        if (id > 0) {
+            ++inserted_count;
+        }
+    }
+
+    if (inserted_count > 0) {
+        image_crop_mode_ = false;
+        if (renderer_) renderer_->invalidate_page_thumbnails();
+        sync_window_title();
+        if (inserted_count == 1) {
+            show_toast(
+                tr(vi, "Image inserted in Select mode · Move, resize or Crop", "Đã chèn ảnh (chế độ Chọn) · Di chuyển, co giãn hoặc Cắt ảnh"),
+                2200
+            );
+        } else {
+            char buf[96]{};
+            std::snprintf(
+                buf, sizeof(buf),
+                tr(vi, "Inserted %zu images onto page", "Đã chèn %zu ảnh vào trang"),
+                inserted_count
+            );
+            show_toast(buf, 2200);
+        }
+    } else if (saw_supported_image) {
+        show_toast(tr(vi, "Could not decode dropped image", "Không thể giải mã ảnh vừa kéo thả"), 2400);
+    } else {
+        show_toast(
+            tr(vi, "Unsupported file · Drop .swnote, .pdf, .xopp, or image", "Định dạng chưa hỗ trợ · Kéo thả .swnote, .pdf, .xopp hoặc ảnh"),
+            2600
+        );
+    }
+    if (host_.request_redraw) host_.request_redraw();
 }
 
 void SwiftNoteApp::action_new_note() {

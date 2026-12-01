@@ -239,6 +239,7 @@ struct LinuxWindowState {
 
     guint   idle_timer_id = 0;
     bool    fullscreen = false;
+    bool    was_minimized = false;
     bool    mouse_down = false;
     guint   mouse_button = 0;
     bool    stylus_down = false;
@@ -433,6 +434,117 @@ ClipboardImageData read_gtk_clipboard_image(GtkWidget* widget) {
     g_main_loop_run(ctx.loop);
     g_main_loop_unref(ctx.loop);
     return ctx.data;
+}
+
+bool ends_with_ci_ascii(const std::string& s, const char* ext) {
+    const size_t elen = std::strlen(ext);
+    if (s.size() < elen) return false;
+    const size_t off = s.size() - elen;
+    for (size_t i = 0; i < elen; ++i) {
+        const char a = (s[off + i] >= 'A' && s[off + i] <= 'Z') ? static_cast<char>(s[off + i] + 32) : s[off + i];
+        const char b = (ext[i] >= 'A' && ext[i] <= 'Z') ? static_cast<char>(ext[i] + 32) : ext[i];
+        if (a != b) return false;
+    }
+    return true;
+}
+
+ClipboardImageData load_linux_image_file(const std::string& path) {
+    ClipboardImageData out{};
+    if (path.empty()) return out;
+
+    // Fast path for PNG: read raw file bytes directly without re-encoding.
+    if (ends_with_ci_ascii(path, ".png")) {
+        std::ifstream f(path, std::ios::binary | std::ios::ate);
+        if (!f) return out;
+        const auto sz = f.tellg();
+        if (sz > 16 && sz <= 64LL * 1024LL * 1024LL) {
+            f.seekg(0, std::ios::beg);
+            out.bytes.resize(static_cast<size_t>(sz));
+            if (f.read(reinterpret_cast<char*>(out.bytes.data()), sz)) {
+                out.is_png = true;
+            } else {
+                out.bytes.clear();
+            }
+        }
+        return out;
+    }
+
+    // Decode JPEG / BMP / GIF / TIFF / WEBP via GTK4 GdkTexture (0 extra dependencies).
+    if (GdkTexture* tex = gdk_texture_new_from_filename(path.c_str(), nullptr)) {
+        if (GBytes* png = gdk_texture_save_to_png_bytes(tex)) {
+            gsize sz = 0;
+            const auto* ptr = static_cast<const uint8_t*>(g_bytes_get_data(png, &sz));
+            if (ptr && sz > 0) {
+                out.is_png = true;
+                out.width = static_cast<uint32_t>(gdk_texture_get_width(tex));
+                out.height = static_cast<uint32_t>(gdk_texture_get_height(tex));
+                out.bytes.assign(ptr, ptr + sz);
+            }
+            g_bytes_unref(png);
+        }
+        g_object_unref(tex);
+    }
+    return out;
+}
+
+gboolean on_drop_files(GtkDropTarget* /*target*/, const GValue* value, double x, double y, gpointer user_data) {
+    auto* st = static_cast<LinuxWindowState*>(user_data);
+    if (!st || !st->app || !value) return FALSE;
+
+    std::vector<std::string> paths;
+    if (G_VALUE_HOLDS(value, GDK_TYPE_FILE_LIST)) {
+        auto* list = static_cast<GdkFileList*>(g_value_get_boxed(value));
+        if (list) {
+            GSList* files = gdk_file_list_get_files(list);
+            for (GSList* it = files; it != nullptr; it = it->next) {
+                if (auto* f = static_cast<GFile*>(it->data)) {
+                    if (char* p = g_file_get_path(f)) {
+                        paths.emplace_back(p);
+                        g_free(p);
+                    }
+                }
+            }
+            g_slist_free(files);
+        }
+    } else if (G_VALUE_HOLDS(value, G_TYPE_FILE)) {
+        if (auto* f = static_cast<GFile*>(g_value_get_object(value))) {
+            if (char* p = g_file_get_path(f)) {
+                paths.emplace_back(p);
+                g_free(p);
+            }
+        }
+    }
+
+    if (paths.empty()) return FALSE;
+    st->app->on_files_dropped(paths, static_cast<float>(x), static_cast<float>(y));
+    return TRUE;
+}
+
+gboolean on_window_close_request(GtkWindow* /*win*/, gpointer user_data) {
+    auto* st = static_cast<LinuxWindowState*>(user_data);
+    if (st && st->app && !st->app->on_window_close_requested()) {
+        return TRUE; // Keep window open while UnsavedModal is active
+    }
+    return FALSE; // Allow GTK to close the window
+}
+
+void on_toplevel_state_notify(GObject* obj, GParamSpec* /*pspec*/, gpointer user_data) {
+    auto* st = static_cast<LinuxWindowState*>(user_data);
+    if (!st || !st->app) return;
+    const GdkToplevelState state = gdk_toplevel_get_state(GDK_TOPLEVEL(obj));
+    const bool minimized = (state & GDK_TOPLEVEL_STATE_MINIMIZED) != 0;
+    if (minimized && !st->was_minimized) {
+        st->app->on_window_minimized();
+    }
+    st->was_minimized = minimized;
+}
+
+void on_window_realize(GtkWidget* widget, gpointer user_data) {
+    if (GdkSurface* surf = gtk_native_get_surface(GTK_NATIVE(widget))) {
+        if (GDK_IS_TOPLEVEL(surf)) {
+            g_signal_connect(surf, "notify::state", G_CALLBACK(on_toplevel_state_notify), user_data);
+        }
+    }
 }
 
 // ---- Drawing & Event Callbacks ----
@@ -674,6 +786,8 @@ void on_activate_common(GtkApplication* gapp, LinuxWindowState* st) {
     st->window = gtk_application_window_new(gapp);
     gtk_window_set_title(GTK_WINDOW(st->window), "Swift note S");
     gtk_window_set_default_size(GTK_WINDOW(st->window), 1366, 820);
+    g_signal_connect(st->window, "close-request", G_CALLBACK(on_window_close_request), st);
+    g_signal_connect(st->window, "realize", G_CALLBACK(on_window_realize), st);
 
     st->area = gtk_drawing_area_new();
     gtk_widget_set_hexpand(st->area, TRUE);
@@ -717,6 +831,11 @@ void on_activate_common(GtkApplication* gapp, LinuxWindowState* st) {
     g_signal_connect(key_ctrl, "key-released", G_CALLBACK(on_key_released), st);
     gtk_widget_add_controller(st->area, key_ctrl);
 
+    // Drag & Drop support (.swnote, .pdf, .xopp, images)
+    GtkDropTarget* drop = gtk_drop_target_new(GDK_TYPE_FILE_LIST, GDK_ACTION_COPY);
+    g_signal_connect(drop, "drop", G_CALLBACK(on_drop_files), st);
+    gtk_widget_add_controller(st->area, GTK_EVENT_CONTROLLER(drop));
+
     PlatformHost host{};
     host.show_save_file_dialog = [st](const std::string& def, SaveFileKind) {
         return run_save_dialog(GTK_WINDOW(st->window), def);
@@ -749,6 +868,9 @@ void on_activate_common(GtkApplication* gapp, LinuxWindowState* st) {
     host.remove_file = [](const std::string& p) {
         std::error_code ec;
         return std::filesystem::remove(p, ec);
+    };
+    host.load_image_file = [](const std::string& p) {
+        return load_linux_image_file(p);
     };
     host.read_clipboard_image = [st]() {
         return read_gtk_clipboard_image(st->area);
@@ -806,6 +928,9 @@ void on_activate_common(GtkApplication* gapp, LinuxWindowState* st) {
     host.set_window_title = [st](const std::string& title) {
         if (st->window) gtk_window_set_title(GTK_WINDOW(st->window), title.c_str());
     };
+    host.request_close_window = [st]() {
+        if (st->window) gtk_window_close(GTK_WINDOW(st->window));
+    };
     host.request_redraw = [st]() { st->request_redraw(); };
     host.now_ms = []() { return monotonic_ms(); };
     host.log_event = [](int, const char*, const std::string&) {};
@@ -837,15 +962,22 @@ void on_activate_common(GtkApplication* gapp, LinuxWindowState* st) {
 
 void on_open_files(GtkApplication* gapp, GFile** files, gint n_files, const gchar* /*hint*/, gpointer user_data) {
     auto* st = static_cast<LinuxWindowState*>(user_data);
+    const bool already_open = (st->window != nullptr);
+    std::string requested_path;
     if (n_files > 0 && files && files[0]) {
         if (char* p = g_file_get_path(files[0])) {
-            st->startup_path = p;
+            requested_path = p;
             g_free(p);
         }
     }
+    if (!already_open) {
+        st->startup_path = requested_path;
+        on_activate_common(gapp, st);
+        return;
+    }
     on_activate_common(gapp, st);
-    if (st->app && !st->startup_path.empty()) {
-        st->app->open_startup_file(st->startup_path);
+    if (st->app && !requested_path.empty()) {
+        st->app->open_startup_file(requested_path);
     }
 }
 

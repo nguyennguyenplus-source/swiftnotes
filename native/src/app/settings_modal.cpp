@@ -1479,7 +1479,15 @@ void SwiftNoteApp::render_unsaved_modal(IGpuRenderer& r) {
     sn_doc_get_title(engine_, tbuf, sizeof(tbuf));
     const std::string cur_name = truncate_utf8_modal(tbuf[0] ? std::string(tbuf) : std::string("Untitled"), 28);
     std::string msg;
-    if (pending_doc_action_ == PendingDocAction::OpenPath && !pending_open_path_.empty()) {
+    if (pending_doc_action_ == PendingDocAction::CloseApp) {
+        if (vi) {
+            msg = "Bạn có muốn lưu ghi chú \"" + cur_name +
+                  "\" thành tệp .swnote trước khi đóng Swift note không? Nếu chọn Không lưu, các thay đổi chưa lưu sẽ bị mất.";
+        } else {
+            msg = "Do you want to save \"" + cur_name +
+                  "\" before closing Swift note? If you don't save, your unsaved changes will be lost.";
+        }
+    } else if (pending_doc_action_ == PendingDocAction::OpenPath && !pending_open_path_.empty()) {
         const std::string tgt_name = truncate_utf8_modal(basename_utf8_modal(pending_open_path_), 28);
         if (vi) {
             msg = "Bạn có muốn lưu ghi chú \"" + cur_name + "\" thành tệp .swnote trước khi mở \"" + tgt_name +

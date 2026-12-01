@@ -157,6 +157,8 @@ Portable builds with SHA-256 checksums for **Windows** and **Linux** are publish
 | **Linux** *(Ubuntu 24.04, Zorin OS 18, Fedora, Arch…)* | `x86_64` · Native C++20 GTK4 + Cairo + Pango + Poppler-GLib (Wayland & X11) | Download `SwiftNoteS-v*-linux-x64.tar.gz`, extract, run `./SwiftNoteS` |
 
 > **Recommended:** Any Windows Ink or Linux libinput stylus device (Surface Pen, Wacom, Huion, XP-Pen, Lenovo/HP active pens). Mouse and trackpad are fully supported.
+>
+> **Windows SmartScreen note:** Because Swift note is a free, open-source app without a paid Authenticode certificate, Windows Defender SmartScreen may show *"Windows protected your PC"* on first launch. Click **More info → Run anyway** (all release binaries are built transparently via GitHub Actions and include `.sha256` checksums).
 
 <details>
 <summary><strong>Linux runtime dependencies (Ubuntu / Zorin OS / Debian)</strong></summary>

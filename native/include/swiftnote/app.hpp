@@ -32,6 +32,7 @@ enum class PendingDocAction : uint8_t {
     None = 0,
     NewNote,
     OpenPath,
+    CloseApp,
 };
 
 enum class SettingsTab : uint8_t {
@@ -147,6 +148,10 @@ public:
     void on_text_char(uint32_t codepoint);
     void on_double_click(float screen_x, float screen_y);
     void on_window_minimized();
+    // Returns true if the window may close immediately; false if UnsavedModal was opened.
+    [[nodiscard]] bool on_window_close_requested();
+    // Handle OS file Drag & Drop (.swnote/.pdf/.xopp open document; .png/.jpg/.bmp/.gif/.webp insert image).
+    void on_files_dropped(const std::vector<std::string>& paths, float screen_x, float screen_y);
     [[nodiscard]] bool is_editing_text() const noexcept {
         return text_edit_active_ || ctx_size_editing_ || find_bar_open_ ||
                open_flyout_ == FlyoutKind::RecentNotes ||
@@ -612,6 +617,7 @@ private:
     std::string       security_error_;
 
     bool              recovered_unsaved_draft_ = false;
+    bool              allow_close_now_ = false;
     PendingDocAction  pending_doc_action_ = PendingDocAction::None;
     std::string       pending_open_path_;
 

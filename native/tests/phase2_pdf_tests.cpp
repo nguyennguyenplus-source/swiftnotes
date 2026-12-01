@@ -556,6 +556,52 @@ void test_unsaved_changes_guard_modal() {
     DeleteFileA(target_other.c_str());
 }
 
+void test_close_guard_and_drag_drop() {
+    char tmp_dir[MAX_PATH]{};
+    GetTempPathA(MAX_PATH, tmp_dir);
+    const std::string saved_close = std::string(tmp_dir) + "swiftnote_close_guard_test.swnote";
+    DeleteFileA(saved_close.c_str());
+
+    bool close_requested = false;
+    swiftnote::PlatformHost host{};
+    host.now_ms = []() -> uint64_t { return 2000; };
+    host.show_save_file_dialog = [&](const std::string&, swiftnote::SaveFileKind) { return saved_close; };
+    host.request_close_window = [&]() { close_requested = true; };
+    host.load_image_file = [](const std::string&) {
+        swiftnote::ClipboardImageData img{};
+        img.is_png = false;
+        img.width = 2;
+        img.height = 2;
+        img.bytes = {
+            255, 0, 0, 255,   0, 255, 0, 255,
+            0, 0, 255, 255,   255, 255, 255, 255,
+        };
+        return img;
+    };
+
+    swiftnote::SwiftNoteApp app(std::move(host));
+    app.on_resize(1280.0f, 800.0f);
+
+    // 1. Drag & Drop an image onto the canvas inserts it onto page 0
+    const size_t before_imgs = sn_page_image_count(app.engine(), 0);
+    app.on_files_dropped({"C:\\fake\\diagram.jpg"}, 640.0f, 400.0f);
+    CHECK(sn_page_image_count(app.engine(), 0) == before_imgs + 1u, "Drag & Drop image inserts ImageEntity onto page 0");
+
+    // 2. Disable Auto-Save -> closing window must block and open UnsavedModal
+    sn_settings_set_auto_save(app.engine(), false);
+    CHECK(!app.on_window_close_requested(), "Closing window with Auto-Save OFF and unsaved changes opens UnsavedModal");
+    CHECK(app.is_unsaved_modal_open(), "UnsavedModal is open on window close");
+    CHECK(!close_requested, "Window close callback not fired before user confirms");
+
+    // 3. Pressing Enter saves the note and triggers request_close_window, then allows close
+    app.on_key_down(VK_RETURN, false, false, false);
+    CHECK(close_requested, "Confirming Save in close UnsavedModal triggers request_close_window");
+    CHECK(app.on_window_close_requested(), "Subsequent close check passes immediately after Save");
+    CHECK(GetFileAttributesA(saved_close.c_str()) != INVALID_FILE_ATTRIBUTES, "Saved .swnote exists on disk after close Save");
+
+    DeleteFileA(saved_close.c_str());
+}
+
 } // namespace
 
 int main() {
@@ -564,21 +610,23 @@ int main() {
     std::printf("[INFO] Running SwiftNoteS_Tests...\n");
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     test_ffi_abi_layout_contract();
-    std::printf("[INFO] 1/8 ABI layout OK\n");
+    std::printf("[INFO] 1/9 ABI layout OK\n");
     test_bmp_unpacker_guards();
-    std::printf("[INFO] 2/8 BMP unpacker OK\n");
+    std::printf("[INFO] 2/9 BMP unpacker OK\n");
     test_win32_pdf_vietnamese_path_and_errors();
-    std::printf("[INFO] 3/8 Win32 PDF Vietnamese OK\n");
+    std::printf("[INFO] 3/9 Win32 PDF Vietnamese OK\n");
     test_app_open_corrupt_pdf_preserves_current_document();
-    std::printf("[INFO] 4/8 Corrupt PDF preserve OK\n");
+    std::printf("[INFO] 4/9 Corrupt PDF preserve OK\n");
     test_async_pdf_worker_non_blocking();
-    std::printf("[INFO] 5/8 Async PDF worker OK\n");
+    std::printf("[INFO] 5/9 Async PDF worker OK\n");
     test_app_controller_inking_undo_and_text_idle_cadence();
-    std::printf("[INFO] 6/8 App controller OK\n");
+    std::printf("[INFO] 6/9 App controller OK\n");
     test_win32_diagnostics_rotation_and_logging();
-    std::printf("[INFO] 7/8 Diagnostics rotation OK\n");
+    std::printf("[INFO] 7/9 Diagnostics rotation OK\n");
     test_unsaved_changes_guard_modal();
-    std::printf("[INFO] 8/8 Unsaved Changes Modal guard OK\n");
+    std::printf("[INFO] 8/9 Unsaved Changes Modal guard OK\n");
+    test_close_guard_and_drag_drop();
+    std::printf("[INFO] 9/9 Close Guard & Drag-and-Drop OK\n");
     swiftnote::clear_win32_pdf_cache();
     swiftnote::shutdown_win32_pdf_worker();
     CoUninitialize();

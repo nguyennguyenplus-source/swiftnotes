@@ -234,6 +234,7 @@ struct PlatformHost {
     )>                                                                             rasterize_pdf_page_rgba;
     std::function<bool(const std::string& path_utf8)>                              file_exists;
     std::function<bool(const std::string& path_utf8)>                              remove_file;
+    std::function<ClipboardImageData(const std::string& path_utf8)>                load_image_file;
     std::function<ClipboardImageData()>                                            read_clipboard_image;
     std::function<std::string()>                                                   read_clipboard_text;
     std::function<void(const std::string& utf8)>                                   write_clipboard_text;
@@ -244,6 +245,7 @@ struct PlatformHost {
     std::function<void(bool dark_titlebar)>                                        set_titlebar_dark;
     std::function<void()>                                                          toggle_fullscreen;
     std::function<void(const std::string& title)>                                  set_window_title;
+    std::function<void()>                                                          request_close_window;
     std::function<void()>                                                          request_redraw;
     std::function<uint64_t()>                                                      now_ms;
     std::function<void(int level, const char* subsystem, const std::string& msg)>  log_event;

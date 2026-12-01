@@ -14,6 +14,7 @@
 #include <shobjidl.h>
 #include <tchar.h>
 #include <tpcshrd.h>
+#include <wincodec.h>
 #include <wrl/client.h>
 
 #include <algorithm>
@@ -291,6 +292,81 @@ void apply_titlebar_dark_mode(HWND hwnd, bool dark) {
         // Fallback attribute ID for older Windows 10 1903/1909 builds
         DwmSetWindowAttribute(hwnd, 19, &val, sizeof(val));
     }
+}
+
+bool ends_with_ci_ascii(const std::string& s, const char* ext) {
+    const size_t elen = std::strlen(ext);
+    if (s.size() < elen) return false;
+    const size_t off = s.size() - elen;
+    for (size_t i = 0; i < elen; ++i) {
+        const char a = (s[off + i] >= 'A' && s[off + i] <= 'Z') ? static_cast<char>(s[off + i] + 32) : s[off + i];
+        const char b = (ext[i] >= 'A' && ext[i] <= 'Z') ? static_cast<char>(ext[i] + 32) : ext[i];
+        if (a != b) return false;
+    }
+    return true;
+}
+
+ClipboardImageData load_win32_image_file(const std::string& path_utf8) {
+    ClipboardImageData out{};
+    if (path_utf8.empty()) return out;
+    const std::wstring wpath = utf8_to_wide(path_utf8);
+    if (wpath.empty()) return out;
+
+    // Fast path for PNG: read raw bytes directly with zero re-encoding.
+    if (ends_with_ci_ascii(path_utf8, ".png")) {
+        HANDLE h = CreateFileW(wpath.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (h == INVALID_HANDLE_VALUE) return out;
+        LARGE_INTEGER sz{};
+        if (GetFileSizeEx(h, &sz) && sz.QuadPart > 16 && sz.QuadPart <= 64LL * 1024LL * 1024LL) {
+            out.bytes.resize(static_cast<size_t>(sz.QuadPart));
+            DWORD read_bytes = 0;
+            if (ReadFile(h, out.bytes.data(), static_cast<DWORD>(out.bytes.size()), &read_bytes, nullptr) &&
+                read_bytes == out.bytes.size()) {
+                out.is_png = true;
+            } else {
+                out.bytes.clear();
+            }
+        }
+        CloseHandle(h);
+        return out;
+    }
+
+    // Decode JPEG / BMP / GIF / WEBP via built-in Windows Imaging Component (WIC, 0 external DLLs).
+    Microsoft::WRL::ComPtr<IWICImagingFactory> factory;
+    if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory)))) {
+        return out;
+    }
+    Microsoft::WRL::ComPtr<IWICBitmapDecoder> decoder;
+    if (FAILED(factory->CreateDecoderFromFilename(wpath.c_str(), nullptr, GENERIC_READ, WICDecodeMetadataCacheOnLoad, &decoder))) {
+        return out;
+    }
+    Microsoft::WRL::ComPtr<IWICBitmapFrameDecode> frame;
+    if (FAILED(decoder->GetFrame(0, &frame))) return out;
+
+    UINT w = 0;
+    UINT h = 0;
+    if (FAILED(frame->GetSize(&w, &h)) || w == 0 || h == 0 || w > 12000 || h > 12000) return out;
+
+    Microsoft::WRL::ComPtr<IWICFormatConverter> converter;
+    if (FAILED(factory->CreateFormatConverter(&converter))) return out;
+    if (FAILED(converter->Initialize(
+            frame.Get(), GUID_WICPixelFormat32bppRGBA, WICBitmapDitherTypeNone, nullptr, 0.0, WICBitmapPaletteTypeCustom))) {
+        return out;
+    }
+
+    const uint64_t stride = static_cast<uint64_t>(w) * 4ULL;
+    const uint64_t total = stride * static_cast<uint64_t>(h);
+    if (total > 128ULL * 1024ULL * 1024ULL) return out;
+
+    out.bytes.resize(static_cast<size_t>(total));
+    if (FAILED(converter->CopyPixels(nullptr, static_cast<UINT>(stride), static_cast<UINT>(total), out.bytes.data()))) {
+        out.bytes.clear();
+        return out;
+    }
+    out.is_png = false;
+    out.width = static_cast<uint32_t>(w);
+    out.height = static_cast<uint32_t>(h);
+    return out;
 }
 
 bool query_windows_system_dark_mode() {
@@ -881,9 +957,39 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         }
         return 0;
     }
+    case WM_DROPFILES: {
+        HDROP hdrop = reinterpret_cast<HDROP>(wp);
+        if (st && st->app && hdrop) {
+            POINT pt{};
+            DragQueryPoint(hdrop, &pt);
+            const float scale = (st->dpi > 0.0f) ? (96.0f / st->dpi) : 1.0f;
+            const float dip_x = static_cast<float>(pt.x) * scale;
+            const float dip_y = static_cast<float>(pt.y) * scale;
+
+            const UINT count = DragQueryFileW(hdrop, 0xFFFFFFFFu, nullptr, 0);
+            std::vector<std::string> dropped;
+            dropped.reserve(count);
+            for (UINT i = 0; i < count; ++i) {
+                const UINT len = DragQueryFileW(hdrop, i, nullptr, 0);
+                if (len == 0) continue;
+                std::wstring wbuf(static_cast<size_t>(len) + 1, L'\0');
+                if (DragQueryFileW(hdrop, i, wbuf.data(), len + 1) > 0) {
+                    wbuf.resize(len);
+                    dropped.push_back(wide_to_utf8(wbuf));
+                }
+            }
+            DragFinish(hdrop);
+            if (!dropped.empty()) {
+                st->app->on_files_dropped(dropped, dip_x, dip_y);
+            }
+        } else if (hdrop) {
+            DragFinish(hdrop);
+        }
+        return 0;
+    }
     case WM_CLOSE: {
-        if (st && st->app) {
-            st->app->flush_autosave_now(true);
+        if (st && st->app && !st->app->on_window_close_requested()) {
+            return 0;
         }
         DestroyWindow(hwnd);
         return 0;
@@ -967,6 +1073,7 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE, PWSTR, int cmd_show) {
     apply_titlebar_dark_mode(hwnd, false);
 
     // Disable Windows press-and-hold, flicks, and pen ripple delays so stylus starts inking in <1ms!
+    DragAcceptFiles(hwnd, TRUE);
     EnableMouseInPointer(FALSE);
     {
         const DWORD_PTR tablet_flags =
@@ -1021,6 +1128,7 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE, PWSTR, int cmd_show) {
     };
     host.file_exists = [](const std::string& path) { return win32_file_exists_utf8(path); };
     host.remove_file = [](const std::string& path) { return win32_remove_file_utf8(path); };
+    host.load_image_file = [](const std::string& path) { return load_win32_image_file(path); };
     host.read_clipboard_image = [hwnd]() { return read_win32_clipboard_image(hwnd); };
     host.read_clipboard_text = [hwnd]() { return read_win32_clipboard_text(hwnd); };
     host.write_clipboard_text = [hwnd](const std::string& utf8) { write_win32_clipboard_text(hwnd, utf8); };
@@ -1039,6 +1147,7 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE, PWSTR, int cmd_show) {
         const std::wstring w = utf8_to_wide(title);
         SetWindowTextW(hwnd, w.c_str());
     };
+    host.request_close_window = [hwnd]() { PostMessageW(hwnd, WM_CLOSE, 0, 0); };
     host.request_redraw = [st = state.get()]() { st->dirty_frame = true; };
     host.now_ms = []() { return steady_now_ms(); };
     host.log_event = [](int level, const char* subsystem, const std::string& msg) {

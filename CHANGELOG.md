@@ -11,6 +11,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Hardware-accelerated Skia/Vulkan GPU backend option for Linux `IGpuRenderer`.
 - Final polish, accessibility & Windows/Linux production parity for `v1.0.0`.
 
+## [0.9.3] - 2026-12-01
+
+### Added
+- **Cross-Platform File Drag & Drop (Windows `WM_DROPFILES` + Linux `GtkDropTarget`):**
+  - Drop `.swnote`, `.pdf`, or `.xopp` files directly onto the Swift note window to open them (protected by the Unsaved Changes modal when the current note has unsaved edits).
+  - Drop `.png`, `.jpg`/`.jpeg`, `.bmp`, `.gif`, or `.webp` images directly onto any page to insert them at the drop location as editable `ImageEntity` objects (decoded via built-in Windows WIC / GTK4 `GdkTexture` with zero new external dependencies).
+- **Window Close Unsaved Changes Guard (`WM_CLOSE` & GTK4 `close-request`):**
+  - Closing the application window when Auto-Save is disabled and unsaved changes exist now opens the native bilingual **Unsaved Changes** modal (`Save` / `Don't Save` / `Cancel`) instead of silently discarding edits, while keeping zero-friction instant flush when Auto-Save is enabled.
+- **README Windows SmartScreen Guidance:**
+  - Added clear first-launch SmartScreen verification instructions alongside `.sha256` checksums for Windows portable releases.
+
+### Fixed
+- **Linux Startup File Open (`linux_main.cpp`):** Fixed `on_open_files` opening a command-line/file-manager startup file twice on cold launch.
+- **Linux E2EE Auto-Lock on Minimize (`linux_main.cpp`):** Connected `GdkToplevel` `notify::state` (`GDK_TOPLEVEL_STATE_MINIMIZED`) to `SwiftNoteApp::on_window_minimized()` for full parity with Windows.
+
 ## [0.9.2] - 2026-11-30
 
 ### Added
