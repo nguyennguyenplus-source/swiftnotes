@@ -25,6 +25,13 @@ enum class FlyoutKind : uint8_t {
     Settings,
     Pages,
     SecurityModal,
+    UnsavedModal,
+};
+
+enum class PendingDocAction : uint8_t {
+    None = 0,
+    NewNote,
+    OpenPath,
 };
 
 enum class SettingsTab : uint8_t {
@@ -143,8 +150,13 @@ public:
     [[nodiscard]] bool is_editing_text() const noexcept {
         return text_edit_active_ || ctx_size_editing_ || find_bar_open_ ||
                open_flyout_ == FlyoutKind::RecentNotes ||
-               open_flyout_ == FlyoutKind::SecurityModal;
+               open_flyout_ == FlyoutKind::SecurityModal ||
+               open_flyout_ == FlyoutKind::UnsavedModal;
     }
+    [[nodiscard]] bool is_unsaved_modal_open() const noexcept {
+        return open_flyout_ == FlyoutKind::UnsavedModal;
+    }
+    [[nodiscard]] bool has_unsaved_changes() const noexcept;
 
     // Frame tick & render (strict 2-phase GPU pipeline).
     void render_frame();
@@ -210,6 +222,13 @@ private:
     void handle_security_modal_char(uint32_t codepoint);
     void submit_security_modal();
 
+    // Apple-Grade Unsaved Changes Confirmation Modal (guards New / Open / Recent / Library / Drop)
+    bool guard_unsaved_changes(PendingDocAction action, std::string target_path = {});
+    void execute_pending_doc_action();
+    void render_unsaved_modal(IGpuRenderer& r);
+    bool handle_unsaved_modal_click(float sx, float sy);
+    void handle_unsaved_modal_key(uint32_t vk);
+
     // Notebook Library helpers (Vietnamese accent-insensitive search & pin)
     void refresh_library_cache();
     bool handle_library_key(uint32_t vk, bool ctrl);
@@ -266,13 +285,15 @@ private:
 
     // Document & view actions (.swnote, PDF, Xournal++ .xopp, Editable PNG).
     void action_new_note();
-    void action_save_swnote(bool save_as);
+    void action_new_note_now();
+    bool action_save_swnote(bool save_as);
     void action_save_png(bool save_as);
     void action_save_png_themed(bool save_as, bool blackboard_export);
     void action_save_xopp(bool save_as);
     void action_export_pdf(bool blackboard_export);
     void action_open_file();
     void action_open_file_path(const std::string& path);
+    void action_open_file_path_now(const std::string& path);
     void clear_recovery_draft();
     void sync_autosave_revisions();
     void action_paste_clipboard_image();
@@ -589,6 +610,10 @@ private:
     bool              security_use_recovery_ = false;
     std::string       security_recovery_key_;
     std::string       security_error_;
+
+    bool              recovered_unsaved_draft_ = false;
+    PendingDocAction  pending_doc_action_ = PendingDocAction::None;
+    std::string       pending_open_path_;
 
     // In-Document Find Bar (Ctrl+F) state
     struct FindHitRow {

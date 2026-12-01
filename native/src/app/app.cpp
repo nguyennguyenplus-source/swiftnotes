@@ -145,6 +145,7 @@ SwiftNoteApp::SwiftNoteApp(PlatformHost host)
     // Crash / Unsaved Draft Auto-Recovery (seamless zero-data-loss startup, UTF-8 / Vietnamese safe!)
     if (!draft_path_.empty() && host_.file_exists && host_.file_exists(draft_path_)) {
         if (sn_doc_load_swnote(engine_, draft_path_.c_str())) {
+            recovered_unsaved_draft_ = true;
             show_toast(tr(is_vi(), "Recovered unsaved draft (.swnote)", "Đã khôi phục bản nháp tự động (.swnote)"), 2600);
         }
     }
@@ -1511,8 +1512,19 @@ void SwiftNoteApp::on_pointer_down(const PointerPacket& pkt) {
         }
     }
 
-    // 2. Open Settings Modal, Security Modal, or Popover interaction
+    // 2. Open Settings Modal, Security Modal, Unsaved Changes Modal, or Popover interaction
     if (open_flyout_ != FlyoutKind::None) {
+        if (open_flyout_ == FlyoutKind::UnsavedModal) {
+            if (flyout_rect_.contains(pkt.screen_x, pkt.screen_y)) {
+                handle_unsaved_modal_click(pkt.screen_x, pkt.screen_y);
+            } else {
+                pending_doc_action_ = PendingDocAction::None;
+                pending_open_path_.clear();
+                open_flyout_ = FlyoutKind::None;
+            }
+            if (host_.request_redraw) host_.request_redraw();
+            return;
+        }
         if (open_flyout_ == FlyoutKind::SecurityModal) {
             if (flyout_rect_.contains(pkt.screen_x, pkt.screen_y)) {
                 handle_security_modal_click(pkt.screen_x, pkt.screen_y);
@@ -2315,7 +2327,7 @@ void SwiftNoteApp::on_mouse_wheel(float screen_x, float screen_y, float delta_y,
         if (host_.request_redraw) host_.request_redraw();
         return;
     }
-    if (open_flyout_ == FlyoutKind::SecurityModal) {
+    if (open_flyout_ == FlyoutKind::SecurityModal || open_flyout_ == FlyoutKind::UnsavedModal) {
         return;
     }
     scroll_vel_x_ = 0.0;
@@ -2405,6 +2417,10 @@ void SwiftNoteApp::on_key_down(uint32_t key, bool ctrl, bool shift, bool alt) {
     if (key == kKeyShift) shift_held_ = true;
     if (key == kKeySpace) space_held_ = true;
 
+    if (open_flyout_ == FlyoutKind::UnsavedModal) {
+        handle_unsaved_modal_key(key);
+        return;
+    }
     if (open_flyout_ == FlyoutKind::SecurityModal) {
         handle_security_modal_key(key, ctrl);
         return;
@@ -2635,9 +2651,68 @@ void SwiftNoteApp::on_key_up(uint32_t key) {
     if (key == kKeySpace) space_held_ = false;
 }
 
+bool SwiftNoteApp::has_unsaved_changes() const noexcept {
+    if (!engine_) return false;
+    SnToolState ts{};
+    sn_tool_get_state(engine_, &ts);
+    const bool bound_swnote = has_ext_ci(current_file_path_, ".swnote");
+    return ts.dirty || (recovered_unsaved_draft_ && !bound_swnote);
+}
+
+bool SwiftNoteApp::guard_unsaved_changes(PendingDocAction action, std::string target_path) {
+    if (!engine_) return false;
+    if (text_edit_active_) {
+        finish_text_edit(true);
+    }
+
+    SnToolState ts{};
+    sn_tool_get_state(engine_, &ts);
+    const bool bound_swnote = has_ext_ci(current_file_path_, ".swnote");
+
+    // If this document is already bound to a real .swnote file AND Auto-Save is enabled,
+    // flush any pending debounced edits straight to that .swnote file cleanly without interrupting the user!
+    if (bound_swnote && ts.auto_save_enabled && ts.dirty) {
+        flush_autosave_now(true);
+        sn_tool_get_state(engine_, &ts);
+    }
+
+    const bool needs_prompt = ts.dirty || (recovered_unsaved_draft_ && !bound_swnote);
+    if (!needs_prompt) {
+        return false;
+    }
+
+    pending_doc_action_ = action;
+    pending_open_path_ = std::move(target_path);
+    open_flyout_ = FlyoutKind::UnsavedModal;
+    flyout_anim_ = 0.0f;
+    if (host_.request_redraw) host_.request_redraw();
+    return true;
+}
+
+void SwiftNoteApp::execute_pending_doc_action() {
+    const PendingDocAction act = pending_doc_action_;
+    std::string target = std::move(pending_open_path_);
+    pending_doc_action_ = PendingDocAction::None;
+    pending_open_path_.clear();
+    open_flyout_ = FlyoutKind::None;
+
+    if (act == PendingDocAction::NewNote) {
+        action_new_note_now();
+    } else if (act == PendingDocAction::OpenPath && !target.empty()) {
+        action_open_file_path_now(target);
+    }
+}
+
 void SwiftNoteApp::action_new_note() {
     if (!engine_) return;
+    if (guard_unsaved_changes(PendingDocAction::NewNote)) return;
+    action_new_note_now();
+}
+
+void SwiftNoteApp::action_new_note_now() {
+    if (!engine_) return;
     clear_recovery_draft();
+    recovered_unsaved_draft_ = false;
     SnColor white{255, 255, 255, 255};
     sn_doc_new(engine_, "grid", SN_PAPER_GRID, 36.0, white);
     current_file_path_.clear();
@@ -2651,22 +2726,25 @@ void SwiftNoteApp::action_new_note() {
     if (host_.request_redraw) host_.request_redraw();
 }
 
-void SwiftNoteApp::action_save_swnote(bool save_as) {
-    if (!engine_) return;
+bool SwiftNoteApp::action_save_swnote(bool save_as) {
+    if (!engine_) return false;
     const bool vi = is_vi();
     std::string path = has_ext_ci(current_file_path_, ".swnote") ? current_file_path_ : std::string{};
     if (save_as || path.empty()) {
-        if (!host_.show_save_file_dialog) return;
+        if (!host_.show_save_file_dialog) return false;
         char tbuf[128]{};
         sn_doc_get_title(engine_, tbuf, sizeof(tbuf));
         std::string def = std::string(tbuf[0] ? tbuf : "SwiftNote") + ".swnote";
         path = host_.show_save_file_dialog(def, SaveFileKind::Swnote);
-        if (path.empty()) return;
+        if (path.empty()) return false;
     }
     char actual_buf[1024]{};
     bool was_conflict = false;
+    bool saved_ok = false;
     if (sn_doc_save_swnote_ex(engine_, path.c_str(), actual_buf, sizeof(actual_buf), &was_conflict)) {
+        saved_ok = true;
         current_file_path_ = actual_buf[0] ? std::string(actual_buf) : path;
+        recovered_unsaved_draft_ = false;
         clear_recovery_draft();
         sync_autosave_revisions();
         sn_settings_add_recent_file(engine_, current_file_path_.c_str());
@@ -2691,6 +2769,7 @@ void SwiftNoteApp::action_save_swnote(bool save_as) {
         show_toast(std::string(tr(vi, "Save .swnote failed: ", "Lưu .swnote thất bại: ")) + ebuf, 3200);
     }
     if (host_.request_redraw) host_.request_redraw();
+    return saved_ok;
 }
 
 void SwiftNoteApp::action_save_png(bool save_as) {
@@ -2713,6 +2792,8 @@ void SwiftNoteApp::action_save_png_themed(bool save_as, bool blackboard_export) 
     if (sn_doc_save_png_themed(engine_, path.c_str(), 2.0, blackboard_export)) {
         if (!blackboard_export) {
             current_file_path_ = path;
+            recovered_unsaved_draft_ = false;
+            clear_recovery_draft();
         }
         bool has_any_pdf_bg = false;
         const size_t pc = sn_doc_page_count(engine_);
@@ -2760,6 +2841,8 @@ void SwiftNoteApp::action_save_xopp(bool save_as) {
     }
     if (sn_doc_save_xopp(engine_, path.c_str())) {
         current_file_path_ = path;
+        recovered_unsaved_draft_ = false;
+        clear_recovery_draft();
         sn_settings_add_recent_file(engine_, path.c_str());
         save_settings();
         show_toast(tr(vi, "Saved Xournal++ (.xopp)", "Đã lưu tệp Xournal++ (.xopp)"), 2100);
@@ -2846,6 +2929,12 @@ void SwiftNoteApp::action_open_file() {
 
 void SwiftNoteApp::action_open_file_path(const std::string& path) {
     if (!engine_ || path.empty()) return;
+    if (guard_unsaved_changes(PendingDocAction::OpenPath, path)) return;
+    action_open_file_path_now(path);
+}
+
+void SwiftNoteApp::action_open_file_path_now(const std::string& path) {
+    if (!engine_ || path.empty()) return;
     const bool vi = is_vi();
 
     if (has_ext_ci(path, ".swnote")) {
@@ -2856,6 +2945,7 @@ void SwiftNoteApp::action_open_file_path(const std::string& path) {
         }
         if (sn_doc_load_swnote(engine_, path.c_str())) {
             current_file_path_ = path;
+            recovered_unsaved_draft_ = false;
             clear_recovery_draft();
             sync_autosave_revisions();
             sn_settings_add_recent_file(engine_, path.c_str());
@@ -2929,6 +3019,7 @@ void SwiftNoteApp::action_open_file_path(const std::string& path) {
             }
         }
         current_file_path_ = path;
+        recovered_unsaved_draft_ = false;
         clear_recovery_draft();
         sync_autosave_revisions();
         sn_settings_add_recent_file(engine_, path.c_str());
@@ -2969,6 +3060,7 @@ void SwiftNoteApp::action_open_file_path(const std::string& path) {
                 }
             }
             current_file_path_ = path;
+            recovered_unsaved_draft_ = false;
             clear_recovery_draft();
             sync_autosave_revisions();
             sn_settings_add_recent_file(engine_, path.c_str());
@@ -2998,6 +3090,7 @@ void SwiftNoteApp::action_open_file_path(const std::string& path) {
 
     if (sn_doc_load_png(engine_, path.c_str())) {
         current_file_path_ = path;
+        recovered_unsaved_draft_ = false;
         clear_recovery_draft();
         sync_autosave_revisions();
         sn_settings_add_recent_file(engine_, path.c_str());
@@ -3530,8 +3623,10 @@ void SwiftNoteApp::render_frame() {
         render_find_bar(*renderer_);
     }
 
-    // Active Popover / macOS Inset-Grouped Settings Modal / E2EE Security Modal
-    if (open_flyout_ == FlyoutKind::SecurityModal) {
+    // Active Popover / macOS Inset-Grouped Settings Modal / E2EE Security Modal / Unsaved Changes Modal
+    if (open_flyout_ == FlyoutKind::UnsavedModal) {
+        render_unsaved_modal(*renderer_);
+    } else if (open_flyout_ == FlyoutKind::SecurityModal) {
         render_security_modal(*renderer_);
     } else if (open_flyout_ == FlyoutKind::Settings) {
         render_settings_modal(*renderer_);

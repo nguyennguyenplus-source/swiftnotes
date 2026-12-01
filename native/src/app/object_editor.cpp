@@ -313,6 +313,9 @@ void SwiftNoteApp::commit_ctx_size_edit() {
 }
 
 void SwiftNoteApp::on_text_char(uint32_t codepoint) {
+    if (open_flyout_ == FlyoutKind::UnsavedModal) {
+        return;
+    }
     if (open_flyout_ == FlyoutKind::SecurityModal) {
         handle_security_modal_char(codepoint);
         return;

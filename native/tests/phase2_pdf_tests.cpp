@@ -474,6 +474,88 @@ void test_win32_diagnostics_rotation_and_logging() {
     RemoveDirectoryW(base_dir.c_str());
 }
 
+void test_unsaved_changes_guard_modal() {
+    using namespace swiftnote;
+    wchar_t tmp_dir_w[MAX_PATH]{};
+    const DWORD n = GetTempPathW(MAX_PATH, tmp_dir_w);
+    CHECK(n > 0 && n < MAX_PATH, "GetTempPathW succeeds for unsaved modal test");
+    std::string tmp_dir;
+    {
+        const int len = WideCharToMultiByte(CP_UTF8, 0, tmp_dir_w, static_cast<int>(n), nullptr, 0, nullptr, nullptr);
+        tmp_dir.resize(static_cast<size_t>(len));
+        WideCharToMultiByte(CP_UTF8, 0, tmp_dir_w, static_cast<int>(n), tmp_dir.data(), len, nullptr, nullptr);
+    }
+
+    const std::string saved_old = tmp_dir + "swiftnote_unsaved_old.swnote";
+    const std::string target_other = tmp_dir + "swiftnote_unsaved_target.swnote";
+    DeleteFileA(saved_old.c_str());
+    DeleteFileA(target_other.c_str());
+
+    // Prepare a valid 2-page target .swnote on disk
+    {
+        SnEngine* prep = sn_engine_new();
+        sn_doc_set_title(prep, "TargetBook");
+        sn_doc_add_page(prep);
+        CHECK(sn_doc_save_swnote(prep, target_other.c_str()), "Save target .swnote fixture");
+        sn_engine_free(prep);
+    }
+
+    std::string next_save_dialog_result;
+    PlatformHost host{};
+    host.now_ms = []() -> uint64_t { return 2000; };
+    host.file_exists = [](const std::string&) { return false; };
+    host.remove_file = [](const std::string&) { return true; };
+    host.show_save_file_dialog = [&](const std::string&, SaveFileKind) -> std::string {
+        return next_save_dialog_result;
+    };
+
+    SwiftNoteApp app(std::move(host));
+    app.on_resize(1280.0f, 800.0f);
+
+    // 1. Clean untitled doc opens another file immediately (no modal)
+    CHECK(!app.has_unsaved_changes(), "Fresh note has no unsaved changes");
+    app.open_startup_file(target_other);
+    CHECK(!app.is_unsaved_modal_open(), "Clean note opens target file without prompt");
+    CHECK(sn_doc_page_count(app.engine()) == 2u, "Target 2-page .swnote loaded");
+
+    // 2. Switch to fresh untitled note (clean) and add unsaved work
+    app.on_key_down('N', true, false, false);
+    CHECK(!app.is_unsaved_modal_open(), "Clean .swnote creates new note without prompt");
+    CHECK(sn_doc_page_count(app.engine()) == 1u, "Fresh untitled note has 1 page");
+    sn_doc_set_title(app.engine(), "MyDraft");
+    CHECK(app.has_unsaved_changes(), "Edited untitled note reports unsaved changes");
+
+    // 3. Attempt to open target_other -> UnsavedModal MUST open and preserve MyDraft!
+    app.open_startup_file(target_other);
+    CHECK(app.is_unsaved_modal_open(), "Opening another file with unsaved draft shows UnsavedModal");
+    CHECK(sn_doc_page_count(app.engine()) == 1u, "Current unsaved note preserved while modal is open");
+
+    // 4. Pressing Escape cancels cleanly
+    app.on_key_down(VK_ESCAPE, false, false, false);
+    CHECK(!app.is_unsaved_modal_open(), "Escape closes UnsavedModal");
+    CHECK(sn_doc_page_count(app.engine()) == 1u, "Original unsaved note still open after Cancel");
+
+    // 5. Try again + press Enter (Save), but user cancels Save File dialog -> stays safely on MyDraft!
+    next_save_dialog_result.clear();
+    app.open_startup_file(target_other);
+    CHECK(app.is_unsaved_modal_open(), "UnsavedModal opens again");
+    app.on_key_down(VK_RETURN, false, false, false);
+    CHECK(!app.is_unsaved_modal_open(), "Cancelling Save dialog closes modal");
+    CHECK(sn_doc_page_count(app.engine()) == 1u, "Cancelling Save dialog keeps original note untouched");
+
+    // 6. Try again + press Enter (Save) with valid path -> saves MyDraft to disk AND opens target_other!
+    next_save_dialog_result = saved_old;
+    app.open_startup_file(target_other);
+    CHECK(app.is_unsaved_modal_open(), "UnsavedModal opens before Save+Switch");
+    app.on_key_down(VK_RETURN, false, false, false);
+    CHECK(!app.is_unsaved_modal_open(), "Modal closes after Save+Switch");
+    CHECK(sn_doc_page_count(app.engine()) == 2u, "Target 2-page .swnote opened automatically after saving old note");
+    CHECK(GetFileAttributesA(saved_old.c_str()) != INVALID_FILE_ATTRIBUTES, "Old unsaved note was written to .swnote on disk");
+
+    DeleteFileA(saved_old.c_str());
+    DeleteFileA(target_other.c_str());
+}
+
 } // namespace
 
 int main() {
@@ -482,25 +564,27 @@ int main() {
     std::printf("[INFO] Running SwiftNoteS_Tests...\n");
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     test_ffi_abi_layout_contract();
-    std::printf("[INFO] 1/7 ABI layout OK\n");
+    std::printf("[INFO] 1/8 ABI layout OK\n");
     test_bmp_unpacker_guards();
-    std::printf("[INFO] 2/7 BMP unpacker OK\n");
+    std::printf("[INFO] 2/8 BMP unpacker OK\n");
     test_win32_pdf_vietnamese_path_and_errors();
-    std::printf("[INFO] 3/7 Win32 PDF Vietnamese OK\n");
+    std::printf("[INFO] 3/8 Win32 PDF Vietnamese OK\n");
     test_app_open_corrupt_pdf_preserves_current_document();
-    std::printf("[INFO] 4/7 Corrupt PDF preserve OK\n");
+    std::printf("[INFO] 4/8 Corrupt PDF preserve OK\n");
     test_async_pdf_worker_non_blocking();
-    std::printf("[INFO] 5/7 Async PDF worker OK\n");
+    std::printf("[INFO] 5/8 Async PDF worker OK\n");
     test_app_controller_inking_undo_and_text_idle_cadence();
-    std::printf("[INFO] 6/7 App controller OK\n");
+    std::printf("[INFO] 6/8 App controller OK\n");
     test_win32_diagnostics_rotation_and_logging();
-    std::printf("[INFO] 7/7 Diagnostics rotation OK\n");
+    std::printf("[INFO] 7/8 Diagnostics rotation OK\n");
+    test_unsaved_changes_guard_modal();
+    std::printf("[INFO] 8/8 Unsaved Changes Modal guard OK\n");
     swiftnote::clear_win32_pdf_cache();
     swiftnote::shutdown_win32_pdf_worker();
     CoUninitialize();
 
     if (g_failures == 0) {
-        std::printf("[PASS] All Phase 2-5.5 Win32/PDF/UTF-8/ABI/Controller/Diag C++ tests passed!\n");
+        std::printf("[PASS] All Phase 2-5.5 Win32/PDF/UTF-8/ABI/Controller/Diag/Unsaved C++ tests passed!\n");
         return 0;
     }
     std::fprintf(stderr, "[FAIL] %d assertion(s) failed.\n", g_failures);

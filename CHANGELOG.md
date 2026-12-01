@@ -34,6 +34,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Persisted `eraser_mode`, `ink_mode`, active pen slot, paper spacing, and up to `6` user-saved custom RGBA swatches (`custom_colors`) atomically in `settings.json`, flushing on every tool change, slider/picker release, pointer cancel, and popover dismiss.
   - Added **`+ Save` Custom RGBA** and a shared **Saved Colors** row (left-click to apply, right-click to remove) in both **Pen Config** and the new **Text Color Palette + Custom RGBA Popover** on the TextBox Contextual Bar (12 presets + saved colors + live GPU SV/Hue/Alpha picker + hex readout).
   - Enabled smooth **background drag-to-scroll** in **Select (`S`)** mode when dragging on the canvas margin outside a page (while dragging empty space inside a page continues to draw the marquee box).
+- **Zero-Data-Loss Unsaved Changes Confirmation Modal (`FlyoutKind::UnsavedModal`):**
+  - Guards every document-switching flow (`New Note`, `Open...`, `Recent Notes`, `Notebook Library`, and Explorer startup file opens) when the current note only exists as a temporary Auto-Save draft (or has unsaved edits on a PDF/PNG/XOPP or with Auto-Save disabled).
+  - Presents a native Apple-grade bilingual modal (`Save` / `Don't Save` / `Cancel`, with `Enter`/`Esc` keyboard support) that saves the current note to `.swnote` before seamlessly completing the pending open/new action — while bound `.swnote` files with Auto-Save enabled flush automatically with zero interruption.
 - **Linux Cached Dry-Layer Backing Surface Engine (`native/src/platform/linux/linux_renderer.cpp`):**
   - Bounded 6-page LRU Cairo dry-layer backing surface cache keyed by `(page_id, generation, blackboard, zoom_bucket)` — reducing Linux 240Hz stylus writing & scroll dry-layer compositing to an O(1) ~0.15ms blit with zero new external dependencies.
 

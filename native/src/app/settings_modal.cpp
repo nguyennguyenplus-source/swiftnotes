@@ -57,6 +57,9 @@ enum SetHitKind : int {
     kSecToggleRecovery,
     kSecSubmit,
     kSecCopyRecovery,
+    kUnsavedSave,
+    kUnsavedDiscard,
+    kUnsavedCancel,
 };
 
 struct ShortcutRowDef {
@@ -1228,6 +1231,7 @@ void SwiftNoteApp::submit_security_modal() {
             : sn_doc_load_swnote_passphrase(engine_, security_target_path_.c_str(), security_input_a_.c_str());
         if (ok) {
             current_file_path_ = security_target_path_;
+            recovered_unsaved_draft_ = false;
             clear_recovery_draft();
             sync_autosave_revisions();
             sn_settings_add_recent_file(engine_, current_file_path_.c_str());
@@ -1391,6 +1395,193 @@ void SwiftNoteApp::handle_security_modal_char(uint32_t codepoint) {
     append_utf8_cp(target, codepoint);
     security_error_.clear();
     if (host_.request_redraw) host_.request_redraw();
+}
+
+// ============================================================================
+// Apple-Grade Unsaved Changes Confirmation Modal (New / Open / Recent / Library)
+// ============================================================================
+
+namespace {
+
+std::string truncate_utf8_modal(const std::string& s, size_t max_chars) {
+    size_t chars = 0;
+    size_t i = 0;
+    while (i < s.size()) {
+        const unsigned char c = static_cast<unsigned char>(s[i]);
+        size_t clen = 1;
+        if ((c & 0xE0u) == 0xC0u) clen = 2;
+        else if ((c & 0xF0u) == 0xE0u) clen = 3;
+        else if ((c & 0xF8u) == 0xF0u) clen = 4;
+        if (i + clen > s.size()) break;
+        if (chars >= max_chars) {
+            return s.substr(0, i) + "...";
+        }
+        i += clen;
+        ++chars;
+    }
+    return s;
+}
+
+} // namespace
+
+void SwiftNoteApp::render_unsaved_modal(IGpuRenderer& r) {
+    popover_hits_.clear();
+    const bool dark_ui = effective_dark_ui();
+    const bool vi = is_vi();
+    const UiTheme thm = make_ui_theme(dark_ui);
+
+    const float scrim_a = (dark_ui ? 0.62f : 0.36f) * flyout_anim_;
+    r.fill_rect({0.0f, 0.0f, viewport_w_, viewport_h_}, {0.04f, 0.05f, 0.08f, scrim_a});
+
+    const float mw = std::min(468.0f, viewport_w_ - 32.0f);
+    const float mh = 228.0f;
+    const float dy = (1.0f - flyout_anim_) * 10.0f;
+    const RectF card{(viewport_w_ - mw) * 0.5f, (viewport_h_ - mh) * 0.5f + dy, mw, mh};
+    flyout_rect_ = card;
+
+    r.draw_elevation_shadow(card, 14.0f, 3, dark_ui);
+    r.fill_rounded_rect(card, 14.0f, thm.card_bg);
+    r.stroke_rounded_rect(card, 14.0f, thm.card_border, 1.0f);
+
+    const float px = card.x + 22.0f;
+    const float pw = card.w - 44.0f;
+    float y = card.y + 20.0f;
+
+    // 1. Header + Close button
+    r.draw_text(
+        tr(vi, "Unsaved Changes", "Thay đổi chưa được lưu"),
+        {px, y, pw - 34.0f, 24.0f}, 16.0f, thm.text_primary, true, 0
+    );
+    const RectF close_btn{card.right() - 40.0f, card.y + 16.0f, 26.0f, 26.0f};
+    popover_hits_.push_back({close_btn, kUnsavedCancel, 0});
+    if (close_btn.contains(hover_sx_, hover_sy_)) {
+        r.fill_rounded_rect(close_btn, 7.0f, thm.hover_bg);
+    }
+    r.draw_icon(ToolbarIcon::Close, {close_btn.x + 6.0f, close_btn.y + 6.0f, 14.0f, 14.0f}, thm.text_secondary, false);
+    y += 30.0f;
+
+    // 2. Context badge (explains Auto-Save Draft vs Unsaved .swnote edits clearly!)
+    const bool bound_swnote = ends_with_swnote_ci(current_file_path_);
+    const ColorF badge_fg = bound_swnote ? thm.accent : ColorF::from_rgba8(0xD9, 0x77, 0x06, 255);
+    const ColorF badge_bg = bound_swnote
+        ? thm.active_tint
+        : (dark_ui ? ColorF{0.96f, 0.62f, 0.04f, 0.16f} : ColorF{0.96f, 0.62f, 0.04f, 0.14f});
+    const char* badge_lbl = bound_swnote
+        ? tr(vi, "Unsaved edits (Auto-Save is off)", "Có chỉnh sửa chưa lưu (Tự động lưu đang tắt)")
+        : tr(vi, "Temporary Auto-Save Draft · Not saved to a file yet", "Bản nháp tự động tạm · Chưa lưu thành tệp .swnote");
+    const RectF badge_rc{px, y, pw, 24.0f};
+    r.fill_rounded_rect(badge_rc, 7.0f, badge_bg);
+    r.draw_text(badge_lbl, {badge_rc.x + 10.0f, badge_rc.y, badge_rc.w - 20.0f, badge_rc.h}, 11.0f, badge_fg, true, 0);
+    y += 34.0f;
+
+    // 3. Clear contextual message naming current document & destination
+    char tbuf[128]{};
+    sn_doc_get_title(engine_, tbuf, sizeof(tbuf));
+    const std::string cur_name = truncate_utf8_modal(tbuf[0] ? std::string(tbuf) : std::string("Untitled"), 28);
+    std::string msg;
+    if (pending_doc_action_ == PendingDocAction::OpenPath && !pending_open_path_.empty()) {
+        const std::string tgt_name = truncate_utf8_modal(basename_utf8_modal(pending_open_path_), 28);
+        if (vi) {
+            msg = "Bạn có muốn lưu ghi chú \"" + cur_name + "\" thành tệp .swnote trước khi mở \"" + tgt_name +
+                  "\" không? Nếu chọn Không lưu, bản nháp hiện tại sẽ bị xóa.";
+        } else {
+            msg = "Do you want to save \"" + cur_name + "\" before opening \"" + tgt_name +
+                  "\"? If you don't save, the current draft changes will be discarded.";
+        }
+    } else {
+        if (vi) {
+            msg = "Bạn có muốn lưu ghi chú \"" + cur_name +
+                  "\" thành tệp .swnote trước khi tạo ghi chú mới không? Nếu chọn Không lưu, bản nháp hiện tại sẽ bị xóa.";
+        } else {
+            msg = "Do you want to save \"" + cur_name +
+                  "\" before creating a new note? If you don't save, the current draft changes will be discarded.";
+        }
+    }
+    r.draw_text(msg, {px, y, pw, 62.0f}, 12.2f, thm.text_secondary, false, 0);
+
+    // 4. Bottom Action Bar: [Don't Save]   [Cancel] [Save]
+    const float by = card.bottom() - 52.0f;
+    const float bh = 36.0f;
+    const float discard_w = vi ? 114.0f : 118.0f;
+    const float cancel_w = 88.0f;
+    const float save_w = 108.0f;
+
+    const RectF discard_btn{px, by, discard_w, bh};
+    const RectF save_btn{card.right() - 22.0f - save_w, by, save_w, bh};
+    const RectF cancel_btn{save_btn.x - 10.0f - cancel_w, by, cancel_w, bh};
+
+    popover_hits_.push_back({discard_btn, kUnsavedDiscard, 0});
+    popover_hits_.push_back({cancel_btn, kUnsavedCancel, 0});
+    popover_hits_.push_back({save_btn, kUnsavedSave, 0});
+
+    const bool disc_hov = discard_btn.contains(hover_sx_, hover_sy_);
+    r.fill_rounded_rect(
+        discard_btn, 8.0f,
+        disc_hov ? ColorF{thm.danger.r, thm.danger.g, thm.danger.b, 0.16f} : thm.grouped_bg
+    );
+    r.stroke_rounded_rect(
+        discard_btn, 8.0f,
+        disc_hov ? thm.danger : thm.divider, 1.0f
+    );
+    r.draw_text(tr(vi, "Don't Save", "Không lưu"), discard_btn, 12.2f, thm.danger, true, 1);
+
+    r.fill_rounded_rect(cancel_btn, 8.0f, cancel_btn.contains(hover_sx_, hover_sy_) ? thm.hover_bg : thm.grouped_bg);
+    r.stroke_rounded_rect(cancel_btn, 8.0f, thm.divider, 1.0f);
+    r.draw_text(tr(vi, "Cancel", "Hủy"), cancel_btn, 12.2f, thm.text_primary, true, 1);
+
+    r.fill_rounded_rect(save_btn, 8.0f, save_btn.contains(hover_sx_, hover_sy_) ? thm.accent_hover : thm.accent);
+    r.draw_text(tr(vi, "Save", "Lưu lại"), save_btn, 12.2f, {1, 1, 1, 1}, true, 1);
+}
+
+bool SwiftNoteApp::handle_unsaved_modal_click(float sx, float sy) {
+    for (const auto& h : popover_hits_) {
+        if (!h.rect.contains(sx, sy)) continue;
+        if (h.kind == kUnsavedCancel) {
+            pending_doc_action_ = PendingDocAction::None;
+            pending_open_path_.clear();
+            open_flyout_ = FlyoutKind::None;
+            return true;
+        }
+        if (h.kind == kUnsavedDiscard) {
+            execute_pending_doc_action();
+            return true;
+        }
+        if (h.kind == kUnsavedSave) {
+            if (action_save_swnote(false)) {
+                execute_pending_doc_action();
+            } else {
+                // User cancelled the Save dialog or save failed — stay safely on current note!
+                pending_doc_action_ = PendingDocAction::None;
+                pending_open_path_.clear();
+                open_flyout_ = FlyoutKind::None;
+            }
+            return true;
+        }
+    }
+    return true;
+}
+
+void SwiftNoteApp::handle_unsaved_modal_key(uint32_t vk) {
+    constexpr uint32_t kVkReturn = 0x0D;
+    constexpr uint32_t kVkEscape = 0x1B;
+
+    if (vk == kVkEscape) {
+        pending_doc_action_ = PendingDocAction::None;
+        pending_open_path_.clear();
+        open_flyout_ = FlyoutKind::None;
+        if (host_.request_redraw) host_.request_redraw();
+        return;
+    }
+    if (vk == kVkReturn) {
+        if (action_save_swnote(false)) {
+            execute_pending_doc_action();
+        } else {
+            pending_doc_action_ = PendingDocAction::None;
+            pending_open_path_.clear();
+            open_flyout_ = FlyoutKind::None;
+        }
+        if (host_.request_redraw) host_.request_redraw();
+    }
 }
 
 } // namespace swiftnote
