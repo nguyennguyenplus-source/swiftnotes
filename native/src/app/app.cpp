@@ -931,7 +931,10 @@ void SwiftNoteApp::sync_window_title() {
         total,
         ts.dirty ? " *" : ""
     );
-    host_.set_window_title(out);
+    if (last_window_title_ != out) {
+        last_window_title_ = out;
+        host_.set_window_title(last_window_title_);
+    }
 }
 
 void SwiftNoteApp::clamp_camera(bool allow_top_rubber_band) {
@@ -1007,9 +1010,15 @@ bool SwiftNoteApp::maybe_auto_append_page(double desired_scroll_y, double veloci
 }
 
 void SwiftNoteApp::tick_animations(uint64_t now_ms) {
-    const double dt = (last_tick_ms_ > 0 && now_ms > last_tick_ms_)
-        ? clamp_d(static_cast<double>(now_ms - last_tick_ms_) / 1000.0, 0.001, 0.05)
-        : 0.016;
+    // When waking from 0%-CPU idle sleep (gap > 45 ms), NEVER inject a huge 50ms dt jump on
+    // frame 1 — start smoothly with a nominal 8ms (120Hz) step so short mouse scrolls never jerk!
+    double dt = 0.008;
+    if (last_tick_ms_ > 0 && now_ms > last_tick_ms_) {
+        const uint64_t delta_ms = now_ms - last_tick_ms_;
+        dt = (delta_ms > 45ULL)
+            ? 0.008
+            : clamp_d(static_cast<double>(delta_ms) / 1000.0, 0.001, 0.025);
+    }
     last_tick_ms_ = now_ms;
     const float dtf = static_cast<float>(dt);
 
@@ -1134,21 +1143,45 @@ void SwiftNoteApp::tick_animations(uint64_t now_ms) {
         moved = true;
     }
 
-    // 5. Fluid 120-240Hz Mouse Wheel Interpolation!
+    // 5. Silky Critically-Damped 2nd-Order Spring Mouse Wheel Interpolation (0% overshoot, zero initial jerk!)
     if (wheel_smooth_active_) {
-        const double diff = wheel_target_y_ - camera_.scroll_y;
-        if (std::abs(diff) < 0.4) {
+        constexpr double kWheelOmega = 24.0;
+        const double x = camera_.scroll_y - wheel_target_y_;
+        if (std::abs(x) < 0.25 && std::abs(wheel_vel_y_) < 4.0) {
             camera_.scroll_y = wheel_target_y_;
+            wheel_vel_y_ = 0.0;
             wheel_smooth_active_ = false;
         } else {
-            const double alpha = 1.0 - std::exp(-18.0 * dt);
-            const double step = diff * alpha;
-            camera_.scroll_y += step;
+            const double exp_term = std::exp(-kWheelOmega * dt);
+            const double c1 = x;
+            const double c2 = wheel_vel_y_ + kWheelOmega * x;
+            const double next_y = wheel_target_y_ + (c1 + c2 * dt) * exp_term;
+            const double step = next_y - camera_.scroll_y;
+            camera_.scroll_y = next_y;
+            wheel_vel_y_ = (c2 - kWheelOmega * (c1 + c2 * dt)) * exp_term;
             if (step > 0.0) {
                 maybe_auto_append_page(wheel_target_y_, step / dt, now_ms);
             }
         }
         moved = true;
+    }
+
+    // 5b. Identical Critically-Damped Wheel Spring for Right Split-View Reference Pane
+    if (split_wheel_active_) {
+        constexpr double kWheelOmega = 24.0;
+        const double x = split_camera_.scroll_y - split_wheel_target_y_;
+        if (std::abs(x) < 0.25 && std::abs(split_wheel_vel_y_) < 4.0) {
+            split_camera_.scroll_y = split_wheel_target_y_;
+            split_wheel_vel_y_ = 0.0;
+            split_wheel_active_ = false;
+        } else {
+            const double exp_term = std::exp(-kWheelOmega * dt);
+            const double c1 = x;
+            const double c2 = split_wheel_vel_y_ + kWheelOmega * x;
+            split_camera_.scroll_y = split_wheel_target_y_ + (c1 + c2 * dt) * exp_term;
+            split_wheel_vel_y_ = (c2 - kWheelOmega * (c1 + c2 * dt)) * exp_term;
+        }
+        clamp_split_camera();
     }
 
     // 6. Kinetic momentum inertia after background pen/mouse drag-scroll!
@@ -1238,7 +1271,7 @@ bool SwiftNoteApp::needs_continuous_animation() const noexcept {
     }
     if (std::abs(sidebar_visual_w_ - sidebar_target_w_) > 0.4f) return true;
     if (std::abs(sidebar_vel_y_) > 4.0f) return true;
-    if (smooth_scroll_active_ || wheel_smooth_active_) return true;
+    if (smooth_scroll_active_ || wheel_smooth_active_ || split_wheel_active_) return true;
     if (!panning_ && (std::abs(scroll_vel_x_) > 8.0 || std::abs(scroll_vel_y_) > 8.0)) return true;
     const double top_pad = is_floating_pill() ? 64.0 : 28.0;
     const double min_y = -top_pad / camera_.zoom;
@@ -1444,6 +1477,9 @@ void SwiftNoteApp::on_pointer_down(const PointerPacket& pkt) {
     scroll_vel_y_ = 0.0;
     smooth_scroll_active_ = false;
     wheel_smooth_active_ = false;
+    wheel_vel_y_ = 0.0;
+    split_wheel_active_ = false;
+    split_wheel_vel_y_ = 0.0;
     auto_appended_this_gesture_ = false;
 
     const float top = canvas_top_y();
@@ -2266,20 +2302,35 @@ void SwiftNoteApp::on_mouse_wheel(float screen_x, float screen_y, float delta_y,
     // Independent wheel scroll / Ctrl+Zoom for the Right Reference Pane in Split-View
     if (split_view_active_ && screen_x >= split_right_left() && screen_y >= top) {
         if (ctrl) {
+            split_wheel_active_ = false;
+            split_wheel_vel_y_ = 0.0;
             const double factor = std::pow(1.12, static_cast<double>(delta_y));
             split_camera_.zoom_at(factor, screen_x, screen_y, split_right_left(), split_right_width(), top);
+            clamp_split_camera();
         } else if (shift) {
             split_camera_.scroll_x -= static_cast<double>(delta_y) * 72.0 / split_camera_.zoom;
+            clamp_split_camera();
         } else {
-            split_camera_.scroll_y -= static_cast<double>(delta_y) * 102.0 / split_camera_.zoom;
+            const double dy = -static_cast<double>(delta_y) * 102.0 / split_camera_.zoom;
+            const double base_y = split_wheel_active_ ? split_wheel_target_y_ : split_camera_.scroll_y;
+            const double total_h = sn_doc_total_height(engine_);
+            const double view_h = static_cast<double>(std::max(100.0f, viewport_h_ - top)) / std::max(0.1, split_camera_.zoom);
+            const double top_pad = is_floating_pill() ? 64.0 : 28.0;
+            const double min_y = -top_pad / std::max(0.1, split_camera_.zoom);
+            const double max_y = std::max(min_y, total_h - view_h * 0.55);
+            split_wheel_target_y_ = clamp_d(base_y + dy, min_y, max_y);
+            if (!split_wheel_active_) {
+                split_wheel_vel_y_ = 0.0;
+            }
+            split_wheel_active_ = true;
         }
-        clamp_split_camera();
         if (host_.request_redraw) host_.request_redraw();
         return;
     }
 
     if (ctrl) {
         wheel_smooth_active_ = false;
+        wheel_vel_y_ = 0.0;
         const double factor = std::pow(1.12, static_cast<double>(delta_y));
         camera_.zoom_at(factor, screen_x, screen_y, canvas_left(), canvas_width(), top);
         update_sidebar_target();
@@ -2309,6 +2360,9 @@ void SwiftNoteApp::on_mouse_wheel(float screen_x, float screen_y, float delta_y,
 
         const double elastic_min = min_y - 38.0 / camera_.zoom;
         wheel_target_y_ = clamp_d(desired, elastic_min, max_y);
+        if (!wheel_smooth_active_) {
+            wheel_vel_y_ = 0.0;
+        }
         wheel_smooth_active_ = true;
     }
     sync_window_title();

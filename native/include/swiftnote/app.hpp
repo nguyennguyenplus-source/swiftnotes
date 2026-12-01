@@ -381,9 +381,14 @@ private:
     double   smooth_scroll_target_y_ = 0.0;
     bool     wheel_smooth_active_ = false;
     double   wheel_target_y_ = 0.0;
+    double   wheel_vel_y_ = 0.0;
+    bool     split_wheel_active_ = false;
+    double   split_wheel_target_y_ = 0.0;
+    double   split_wheel_vel_y_ = 0.0;
     bool     auto_appended_this_gesture_ = false;
     uint64_t last_auto_append_ms_ = 0;
     uint64_t last_wheel_ms_ = 0;
+    std::string last_window_title_;
 
     // Hold-to-Shape dwell detector & Apple-blue haptic-feel pulse ring
     bool     dwell_armed_ = false;

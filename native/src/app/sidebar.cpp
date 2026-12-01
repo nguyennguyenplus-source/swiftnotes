@@ -70,6 +70,7 @@ void SwiftNoteApp::scroll_to_page_smooth(size_t page_index) {
         smooth_scroll_target_y_ = pi.offset_y - (is_floating_pill() ? 60.0 / camera_.zoom : 12.0 / camera_.zoom);
         smooth_scroll_active_ = true;
         wheel_smooth_active_ = false;
+        wheel_vel_y_ = 0.0;
         scroll_vel_x_ = 0.0;
         scroll_vel_y_ = 0.0;
         if (host_.request_redraw) host_.request_redraw();
