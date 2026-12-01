@@ -342,20 +342,22 @@ public:
             }
         }
 
+        // Zero-copy fast path: once WinRT PdfDocument is already open for `sha256_key` on the
+        // worker thread, never retain a duplicate 50+ MB PDF byte vector in `owned_pdfs_`!
         std::shared_ptr<const std::vector<uint8_t>> owned;
-        auto it = owned_pdfs_.find(sha256_key);
-        if (it != owned_pdfs_.end()) {
-            owned = it->second;
-        } else {
-            if (owned_pdfs_.size() >= 2) {
+        if (loaded_doc_sha_ != sha256_key) {
+            auto it = owned_pdfs_.find(sha256_key);
+            if (it != owned_pdfs_.end()) {
+                owned = it->second;
+            } else {
                 owned_pdfs_.clear();
+                auto buf = std::make_shared<std::vector<uint8_t>>(pdf_bytes, pdf_bytes + pdf_len);
+                owned = buf;
+                owned_pdfs_.emplace(sha256_key, std::move(buf));
             }
-            auto buf = std::make_shared<std::vector<uint8_t>>(pdf_bytes, pdf_bytes + pdf_len);
-            owned = buf;
-            owned_pdfs_.emplace(sha256_key, std::move(buf));
         }
 
-        while (async_queue_.size() >= 12) {
+        while (async_queue_.size() >= 8) {
             async_queue_.pop_front();
         }
         async_queue_.push_back(AsyncRenderJob{
@@ -386,6 +388,7 @@ public:
         async_queue_.clear();
         async_results_.clear();
         owned_pdfs_.clear();
+        loaded_doc_sha_.clear();
         if (!started_) return;
         req_kind_ = ReqKind::Clear;
         req_done_ = false;
@@ -466,6 +469,12 @@ private:
                 }
                 cached_doc = load_pdf_doc_from_bytes(bytes, len);
                 cached_sha = sha;
+                // Release temporary PDF byte copy immediately now that WinRT holds the document!
+                {
+                    std::unique_lock<std::mutex> lk(mu_);
+                    loaded_doc_sha_ = sha;
+                    owned_pdfs_.erase(sha);
+                }
             }
             if (!cached_doc) {
                 err_msg = "Failed to open embedded PDF";
@@ -695,6 +704,7 @@ private:
     std::vector<PdfPageMeta> res_pages_;
     std::string              res_error_;
     std::unordered_map<std::string, std::shared_ptr<const std::vector<uint8_t>>> owned_pdfs_;
+    std::string                     loaded_doc_sha_;
     std::deque<AsyncRenderJob>      async_queue_;
     std::vector<PdfAsyncPageResult> async_results_;
     std::string                     in_flight_async_key_;

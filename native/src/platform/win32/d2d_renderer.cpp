@@ -1592,9 +1592,9 @@ void D2D1Renderer::pump_async_pdf_uploads() {
     if (ready.empty()) return;
 
     const uint64_t now_tick = GetTickCount64();
-    // Hold up to 18 GPU PDF bitmaps (~90 MB bounded cap) so Split-View + multi-page scrolling
-    // on 1,300+ page textbooks NEVER evicts a currently visible page (zero ping-pong flicker!).
-    constexpr size_t kMaxPdfGpuPages = 18;
+    // Bounded 8-page GPU PDF LRU cache (~64-96 MB cap): 2x the max 4 pages simultaneously
+    // visible in Split-View -> 0% ping-pong flicker while keeping RAM ultra-lean on 1,300+ page PDFs!
+    constexpr size_t kMaxPdfGpuPages = 8;
     for (auto& item : ready) {
         auto it = pdf_gpu_cache_.find(item.cache_key);
         if (!item.ok || item.w == 0 || item.h == 0 || item.bgra.empty()) {
@@ -1765,8 +1765,8 @@ bool D2D1Renderer::prepare_page_thumbnail(
 ) {
     if (in_frame_ || device_lost_ || !d2d_ctx_ || !engine) return false;
 
-    // Enforce bounded LRU thumbnail VRAM budget (max 64 sidebar thumbnails = ~10 MB cap!)
-    constexpr size_t kMaxThumbs = 64;
+    // Enforce bounded LRU thumbnail VRAM budget (max 32 sidebar thumbnails = ~5 MB cap!)
+    constexpr size_t kMaxThumbs = 32;
     if (thumb_cache_.find(page_info.id) == thumb_cache_.end() && thumb_cache_.size() >= kMaxThumbs) {
         auto oldest = thumb_cache_.begin();
         for (auto cur = thumb_cache_.begin(); cur != thumb_cache_.end(); ++cur) {

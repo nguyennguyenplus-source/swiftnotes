@@ -257,7 +257,7 @@ void LinuxRenderer::pump_async_pdf_uploads() {
             continue;
         }
         const std::string key = res.sha256 + "#" + std::to_string(res.page_index);
-        if (pdf_surface_cache_.find(key) == pdf_surface_cache_.end() && pdf_surface_cache_.size() >= 20) {
+        if (pdf_surface_cache_.find(key) == pdf_surface_cache_.end() && pdf_surface_cache_.size() >= 10) {
             auto victim = pdf_surface_cache_.begin();
             for (auto cur = pdf_surface_cache_.begin(); cur != pdf_surface_cache_.end(); ++cur) {
                 if (cur->second.gen < victim->second.gen) {
