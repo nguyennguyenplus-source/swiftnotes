@@ -135,6 +135,12 @@ SwiftNoteApp::SwiftNoteApp(PlatformHost host)
     }
     load_settings();
     sync_hsv_from_active_slot();
+    {
+        SnPageInfo p0{};
+        if (sn_doc_get_page_info(engine_, 0, &p0) && p0.template_kind != SN_PAPER_BLANK && p0.template_spacing >= 12.0) {
+            paper_spacing_px_ = clamp_d(p0.template_spacing, 18.0, 56.0);
+        }
+    }
 
     // Crash / Unsaved Draft Auto-Recovery (seamless zero-data-loss startup, UTF-8 / Vietnamese safe!)
     if (!draft_path_.empty() && host_.file_exists && host_.file_exists(draft_path_)) {
@@ -766,6 +772,7 @@ void SwiftNoteApp::on_window_minimized() {
     current_file_path_.clear();
     sync_autosave_revisions();
     if (renderer_) renderer_->invalidate_all_caches();
+    save_settings();
     sync_window_title();
 }
 
@@ -1532,12 +1539,18 @@ void SwiftNoteApp::on_pointer_down(const PointerPacket& pkt) {
             }
         } else {
             if (flyout_rect_.contains(pkt.screen_x, pkt.screen_y)) {
-                if (handle_flyout_click(pkt.screen_x, pkt.screen_y)) {
+                if (handle_flyout_click(pkt.screen_x, pkt.screen_y, pkt.right_button)) {
                     active_pointer_id_ = pkt.pointer_id;
                     if (host_.request_redraw) host_.request_redraw();
                     return;
                 }
             } else if (!point_in_toolbar_chrome(pkt.screen_x, pkt.screen_y)) {
+                if (open_flyout_ == FlyoutKind::PenConfig ||
+                    open_flyout_ == FlyoutKind::EraserConfig ||
+                    open_flyout_ == FlyoutKind::PaperConfig ||
+                    open_flyout_ == FlyoutKind::InkMode) {
+                    save_settings();
+                }
                 open_flyout_ = FlyoutKind::None;
                 if (host_.request_redraw) host_.request_redraw();
                 return;
@@ -1844,9 +1857,16 @@ void SwiftNoteApp::on_pointer_move_batch(const PointerPacket* pkts, size_t count
         return;
     }
 
-    if (dragging_width_slider_ || dragging_pressure_slider_ ||
+    if (dragging_width_slider_ || dragging_pressure_slider_ || dragging_paper_spacing_slider_ ||
         dragging_sv_box_ || dragging_hue_bar_ || dragging_alpha_bar_) {
         if (handle_flyout_drag(last.screen_x, last.screen_y)) {
+            if (host_.request_redraw) host_.request_redraw();
+        }
+        return;
+    }
+
+    if (ctx_dragging_sv_ || ctx_dragging_hue_ || ctx_dragging_alpha_) {
+        if (handle_ctx_color_drag(last.screen_x, last.screen_y)) {
             if (host_.request_redraw) host_.request_redraw();
         }
         return;
@@ -2258,13 +2278,24 @@ void SwiftNoteApp::on_pointer_cancel(uint32_t pointer_id) {
     ruler_.dragging = false;
     ruler_.rotating = false;
     dragging_scrollbar_ = false;
+    const bool had_settings_drag =
+        dragging_width_slider_ || dragging_pressure_slider_ || dragging_dwell_slider_ ||
+        dragging_gamma_slider_ || dragging_paper_spacing_slider_ ||
+        dragging_sv_box_ || dragging_hue_bar_ || dragging_alpha_bar_;
     dragging_width_slider_ = false;
     dragging_pressure_slider_ = false;
     dragging_dwell_slider_ = false;
+    dragging_gamma_slider_ = false;
     dragging_paper_spacing_slider_ = false;
     dragging_sv_box_ = false;
     dragging_hue_bar_ = false;
     dragging_alpha_bar_ = false;
+    ctx_dragging_sv_ = false;
+    ctx_dragging_hue_ = false;
+    ctx_dragging_alpha_ = false;
+    if (had_settings_drag) {
+        save_settings();
+    }
     if (host_.request_redraw) host_.request_redraw();
 }
 
@@ -3231,6 +3262,7 @@ void SwiftNoteApp::action_set_paper_spacing(double spacing_px, bool apply_all_pa
         }
     }
     if (renderer_) renderer_->invalidate_all_caches();
+    save_settings();
     sync_window_title();
     if (host_.request_redraw) host_.request_redraw();
 }

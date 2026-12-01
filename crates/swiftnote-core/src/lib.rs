@@ -49,8 +49,8 @@ pub use library::{
 };
 pub use media::{decode_base64, encode_base64, normalize_clipboard_rgba, ImageEntity, ImageId};
 pub use settings::{
-    AppLanguage, AppSettings, ShortcutSettings, ToolbarLayout, UiThemeMode, MAX_PEN_SLOTS,
-    MAX_RECENT_FILES, SETTINGS_SCHEMA_VERSION,
+    AppLanguage, AppSettings, ShortcutSettings, ToolbarLayout, UiThemeMode, MAX_CUSTOM_COLORS,
+    MAX_PEN_SLOTS, MAX_RECENT_FILES, SETTINGS_SCHEMA_VERSION,
 };
 pub use shape::{
     recognize_shape, recognize_shape_descriptor, snap_straight_line, InkMode, RecognizedShape,

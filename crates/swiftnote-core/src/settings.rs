@@ -4,11 +4,14 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{BrushKind, BrushStyle, Color, PaperTemplate, StabilizerPreset};
+use crate::{
+    BrushKind, BrushStyle, Color, EraserMode, EraserSize, PaperTemplate, StabilizerPreset,
+};
 
 pub const SETTINGS_SCHEMA_VERSION: u32 = 2;
 pub const MAX_PEN_SLOTS: usize = 10;
 pub const MAX_RECENT_FILES: usize = 8;
+pub const MAX_CUSTOM_COLORS: usize = 6;
 
 /// Independent UI chrome theme mode (decoupled from Non-Destructive Blackboard view).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -117,6 +120,12 @@ pub struct AppSettings {
     pub latex_auto_render: bool,
     /// User-configurable real-time ink glow highlight during Audio Sync-to-Ink playback (default `true`).
     pub audio_ink_sync_highlight: bool,
+    /// Persisted active eraser behavior (Segment Small/Medium/Large or Whole Stroke).
+    pub eraser_mode: EraserMode,
+    /// Persisted active ink mode (`0` = Freehand, `1` = Straight Line, `2` = Instant Ink-to-Shape).
+    pub ink_mode: u32,
+    /// User-saved custom RGBA swatches shared across Pen Config and Text Color Picker (max 6).
+    pub custom_colors: Vec<Color>,
 }
 
 impl AppSettings {
@@ -146,6 +155,21 @@ impl AppSettings {
         self.recent_files.truncate(MAX_RECENT_FILES);
     }
 
+    pub fn push_custom_color(&mut self, color: Color) {
+        self.custom_colors.retain(|existing| *existing != color);
+        self.custom_colors.insert(0, color);
+        self.custom_colors.truncate(MAX_CUSTOM_COLORS);
+    }
+
+    pub fn remove_custom_color(&mut self, index: usize) -> bool {
+        if index < self.custom_colors.len() {
+            self.custom_colors.remove(index);
+            true
+        } else {
+            false
+        }
+    }
+
     pub fn sanitize(&mut self) {
         self.schema_version = SETTINGS_SCHEMA_VERSION;
         if self.pen_slots.is_empty() {
@@ -168,6 +192,19 @@ impl AppSettings {
         } else {
             1.0
         };
+        if self.ink_mode > 2 {
+            self.ink_mode = 0;
+        }
+        let mut dedup_colors = Vec::with_capacity(self.custom_colors.len().min(MAX_CUSTOM_COLORS));
+        for &c in &self.custom_colors {
+            if !dedup_colors.contains(&c) {
+                dedup_colors.push(c);
+                if dedup_colors.len() >= MAX_CUSTOM_COLORS {
+                    break;
+                }
+            }
+        }
+        self.custom_colors = dedup_colors;
     }
 
     #[must_use]
@@ -221,6 +258,9 @@ impl Default for AppSettings {
             pressure_gamma: 1.0,
             latex_auto_render: true,
             audio_ink_sync_highlight: true,
+            eraser_mode: EraserMode::Segment(EraserSize::Medium),
+            ink_mode: 0,
+            custom_colors: Vec::new(),
         }
     }
 }
@@ -239,6 +279,12 @@ mod tests {
         s.toolbar_layout = ToolbarLayout::PureTopBar;
         s.blackboard_mode = true;
         s.hold_to_shape_ms = 420;
+        s.eraser_mode = EraserMode::Stroke;
+        s.ink_mode = 2;
+        s.pen_slots[0].color = Color::rgba(0xC3, 0x00, 0x02, 0xFF);
+        s.pen_slots[0].width = 1.4;
+        s.push_custom_color(Color::rgba(0xC3, 0x00, 0x02, 0xFF));
+        s.push_custom_color(Color::rgba(0x10, 0xB9, 0x81, 0xC0));
         s.push_recent_file("C:/notes/math.png".into());
         s.save_atomic(&tmp).unwrap();
 
@@ -248,7 +294,21 @@ mod tests {
         assert_eq!(loaded.toolbar_layout, ToolbarLayout::PureTopBar);
         assert!(loaded.blackboard_mode);
         assert_eq!(loaded.hold_to_shape_ms, 420);
+        assert_eq!(loaded.eraser_mode, EraserMode::Stroke);
+        assert_eq!(loaded.ink_mode, 2);
         assert_eq!(loaded.pen_slots.len(), 5);
+        assert_eq!(
+            loaded.pen_slots[0].color,
+            Color::rgba(0xC3, 0x00, 0x02, 0xFF)
+        );
+        assert!((loaded.pen_slots[0].width - 1.4).abs() < 1e-4);
+        assert_eq!(
+            loaded.custom_colors,
+            vec![
+                Color::rgba(0x10, 0xB9, 0x81, 0xC0),
+                Color::rgba(0xC3, 0x00, 0x02, 0xFF),
+            ]
+        );
         assert_eq!(loaded.recent_files, vec!["C:/notes/math.png".to_string()]);
         let _ = std::fs::remove_file(tmp);
     }

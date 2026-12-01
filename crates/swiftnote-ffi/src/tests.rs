@@ -787,10 +787,10 @@ fn ffi_v090_ink_prefs_prediction_scribble_erase_and_search() {
     let eng = sn_engine_new();
     assert!(!eng.is_null());
 
-    // 1. ABI v6 layout check
+    // 1. ABI layout check
     let mut layout = SnAbiLayout::default();
     sn_abi_layout(&mut layout);
-    assert_eq!(layout.abi_version, 6);
+    assert_eq!(layout.abi_version, SN_ABI_VERSION);
     assert_eq!(layout.struct_count, 24);
     assert_eq!(layout.sz_ink_prefs, std::mem::size_of::<SnInkPrefs>());
     assert_eq!(layout.sz_search_hit, std::mem::size_of::<SnSearchHit>());
@@ -1221,4 +1221,74 @@ fn ffi_insert_page_after_and_large_doc_o1_layout_cache() {
     }
 
     sn_engine_free(eng);
+}
+
+#[test]
+fn ffi_settings_persist_tools_and_custom_colors_roundtrip() {
+    let tmp = std::env::temp_dir().join(format!(
+        "swiftnote_ffi_tool_persist_{}.json",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_file(&tmp);
+    let path_c = std::ffi::CString::new(tmp.to_string_lossy().as_ref()).unwrap();
+
+    let eng = sn_engine_new();
+    let custom_red = SnColor {
+        r: 0xC3,
+        g: 0x00,
+        b: 0x02,
+        a: 255,
+    };
+    let custom_teal = SnColor {
+        r: 0x10,
+        g: 0xB9,
+        b: 0x81,
+        a: 180,
+    };
+
+    let mut st = SnBrushStyle::default();
+    assert!(sn_tool_get_pen_slot(eng, 0, &mut st));
+    st.color = custom_red;
+    st.width = 1.65;
+    st.pressure_sensitivity = 0.42;
+    st.pattern = SN_PATTERN_DASHED;
+    assert!(sn_tool_set_pen_slot(eng, 0, st));
+    assert!(sn_tool_select_pen_slot(eng, 2));
+    sn_tool_set_eraser_mode(eng, SN_ERASER_WHOLE_STROKE);
+    sn_tool_set_ink_mode(eng, SN_INK_MODE_INK_TO_SHAPE);
+    assert!(sn_settings_add_custom_color(eng, custom_red));
+    assert!(sn_settings_add_custom_color(eng, custom_teal));
+    assert_eq!(sn_settings_custom_color_count(eng), 2);
+    assert!(sn_settings_save(eng, path_c.as_ptr()));
+    sn_engine_free(eng);
+
+    // Reload into a brand-new engine and verify EVERY tool customization & custom color survived!
+    let eng2 = sn_engine_new();
+    assert!(sn_settings_load(eng2, path_c.as_ptr()));
+    let mut ts = SnToolState::default();
+    sn_tool_get_state(eng2, &mut ts);
+    assert_eq!(ts.active_pen_slot, 2);
+    assert_eq!(ts.eraser_mode, SN_ERASER_WHOLE_STROKE);
+    assert_eq!(ts.ink_mode, SN_INK_MODE_INK_TO_SHAPE);
+
+    let mut st2 = SnBrushStyle::default();
+    assert!(sn_tool_get_pen_slot(eng2, 0, &mut st2));
+    assert_eq!(st2.color, custom_red);
+    assert!((st2.width - 1.65).abs() < 1e-4);
+    assert!((st2.pressure_sensitivity - 0.42).abs() < 1e-4);
+    assert_eq!(st2.pattern, SN_PATTERN_DASHED);
+
+    assert_eq!(sn_settings_custom_color_count(eng2), 2);
+    let mut c0 = SnColor::default();
+    let mut c1 = SnColor::default();
+    assert!(sn_settings_get_custom_color(eng2, 0, &mut c0));
+    assert!(sn_settings_get_custom_color(eng2, 1, &mut c1));
+    assert_eq!(c0, custom_teal);
+    assert_eq!(c1, custom_red);
+
+    assert!(sn_settings_remove_custom_color(eng2, 0));
+    assert_eq!(sn_settings_custom_color_count(eng2), 1);
+
+    sn_engine_free(eng2);
+    let _ = std::fs::remove_file(&tmp);
 }

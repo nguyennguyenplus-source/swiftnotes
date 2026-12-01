@@ -191,7 +191,7 @@ private:
     void render_scrollbar(IGpuRenderer& r);
 
     bool handle_toolbar_click(float sx, float sy, bool right_click);
-    bool handle_flyout_click(float sx, float sy);
+    bool handle_flyout_click(float sx, float sy, bool right_click = false);
     bool handle_flyout_drag(float sx, float sy);
     bool handle_scrollbar_down(float sx, float sy);
     bool handle_scrollbar_drag(float sx, float sy);
@@ -247,7 +247,10 @@ private:
     void render_image_adorner(IGpuRenderer& r);
     void render_object_editor_overlays(IGpuRenderer& r);
     void render_contextual_bar(IGpuRenderer& r);
-    bool handle_contextual_bar_click(float sx, float sy);
+    bool handle_contextual_bar_click(float sx, float sy, bool right_click = false);
+    void sync_ctx_hsv_from_color(SnColor c);
+    void apply_ctx_text_color(SnColor c, bool push_undo);
+    bool handle_ctx_color_drag(float sx, float sy);
     bool handle_object_pointer_down(const PointerPacket& pkt, double cx, double cy);
     bool handle_object_pointer_move(const PointerPacket& pkt, double cx, double cy);
     bool handle_object_pointer_up(const PointerPacket& pkt);
@@ -463,6 +466,20 @@ private:
     bool                     ctx_font_picker_open_ = false;
     RectF                    ctx_font_picker_rect_{};
     std::vector<UiHitTarget> ctx_font_picker_hits_;
+    bool                     ctx_color_picker_open_ = false;
+    RectF                    ctx_color_picker_rect_{};
+    std::vector<UiHitTarget> ctx_color_picker_hits_;
+    float                    ctx_hsv_h_ = 0.0f;
+    float                    ctx_hsv_s_ = 0.0f;
+    float                    ctx_hsv_v_ = 0.10f;
+    float                    ctx_hsv_a_ = 1.0f;
+    bool                     ctx_dragging_sv_ = false;
+    bool                     ctx_dragging_hue_ = false;
+    bool                     ctx_dragging_alpha_ = false;
+    RectF                    ctx_sv_rect_{};
+    RectF                    ctx_hue_rect_{};
+    RectF                    ctx_alpha_rect_{};
+    SnColor                  text_default_color_{0x18, 0x18, 0x1B, 255};
     bool                     ctx_size_editing_ = false;
     std::string              ctx_size_buf_;
     bool                     select_mode_is_lasso_ = false;

@@ -25,15 +25,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Side-by-Side Split-View (`Ctrl+\`) & PDF Text Extraction (`swiftnote-render/src/pdf_text.rs`):**
   - Independent dual-camera Split-View with a draggable center divider (`30%–72%`), independent right-pane pan/wheel/zoom, quick page stepping (`< / >`), and one-click **Copy PDF Page Text** extraction straight to the system clipboard (works identically on Windows and Linux).
 - **Large-PDF Engine Optimization (1,300+ Page Textbooks) & Fast Page Navigation:**
-  - Eliminated PDF page flickering during Split-View and end-of-book scrolling by expanding the bounded GPU PDF bitmap LRU cache (`3 → 18` pages on Windows Direct2D, `20`-entry true single-victim LRU on Linux Cairo), preventing stale lower-res overwrites, and expanding the async PDF queue (`4 → 12`).
+  - Eliminated PDF page flickering during Split-View and end-of-book scrolling with a memory-balanced GPU PDF LRU cache (`8` pages on Windows Direct2D, `10` on Linux Cairo, `32` thumbnails), zero-copy WinRT PDF worker (releasing temporary PDF buffers immediately after load), stale lower-res overwrite protection, and expanded async PDF queue (`4 → 12`).
   - Added O(1) prefix-sum page layout cache and O(log N) binary-search visible-page culling across Rust FFI (`engine.rs`) and both main + Split-View C++20 render passes (~1,000× fewer per-frame FFI calls on 1,357-page PDFs), plus scroll-aware virtualized Sidebar thumbnail baking.
+  - Upgraded mouse wheel scrolling (main canvas & Split-View right pane) to a closed-form critically-damped 2nd-order spring (`omega = 24`) with idle wake `dt` clamping so short flicks start smoothly with zero initial stutter.
   - Added **one-click Insert Page between any two pages** in the Sidebar (hover/left-click the gap/number strip below any page thumbnail to insert a writable note sheet right after it via `sn_doc_insert_page_after`).
   - Added an interactive draggable **Sidebar Scrollbar** (for both `Pages` and `Outline` tabs) and a direct **"Go to Page" number input** + scrollable windowed list inside the `Pages` (`1/1357`) toolbar popover.
+- **Full Tool Persistence, Shared Saved Custom RGBA Colors & Text Color Picker:**
+  - Persisted `eraser_mode`, `ink_mode`, active pen slot, paper spacing, and up to `6` user-saved custom RGBA swatches (`custom_colors`) atomically in `settings.json`, flushing on every tool change, slider/picker release, pointer cancel, and popover dismiss.
+  - Added **`+ Save` Custom RGBA** and a shared **Saved Colors** row (left-click to apply, right-click to remove) in both **Pen Config** and the new **Text Color Palette + Custom RGBA Popover** on the TextBox Contextual Bar (12 presets + saved colors + live GPU SV/Hue/Alpha picker + hex readout).
+  - Enabled smooth **background drag-to-scroll** in **Select (`S`)** mode when dragging on the canvas margin outside a page (while dragging empty space inside a page continues to draw the marquee box).
 - **Linux Cached Dry-Layer Backing Surface Engine (`native/src/platform/linux/linux_renderer.cpp`):**
   - Bounded 6-page LRU Cairo dry-layer backing surface cache keyed by `(page_id, generation, blackboard, zoom_bucket)` — reducing Linux 240Hz stylus writing & scroll dry-layer compositing to an O(1) ~0.15ms blit with zero new external dependencies.
 
 ### Changed
-- **C-ABI Contract:** Bumped `SN_ABI_VERSION` to `6` (`24` layout-verified `#[repr(C)]` structs) adding `SnAudioClipInfo`, `SnInkPrefs.{latex_auto_render, audio_ink_sync_highlight}`, `sn_doc_insert_page_after`, `sn_page_get_text_rendered`, `sn_pdf_extract_page_text`, and `sn_audio_*` entrypoints.
+- **C-ABI Contract:** Bumped `SN_ABI_VERSION` to `7` (`24` layout-verified `#[repr(C)]` structs) adding `SnAudioClipInfo`, `SnInkPrefs.{latex_auto_render, audio_ink_sync_highlight}`, `sn_doc_insert_page_after`, `sn_page_get_text_rendered`, `sn_pdf_extract_page_text`, `sn_audio_*`, and `sn_settings_custom_color_*` entrypoints.
 
 ## [0.9.0] - 2026-11-30
 

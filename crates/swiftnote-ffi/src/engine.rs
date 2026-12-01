@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use swiftnote_core::{
     AppLanguage, AppSettings, BrushKind, BrushStyle, CloudFolderInfo, Color, DirtyRegion, Document,
-    EraserMode, EraserSize, FileFingerprint, ImageEntity, ImageId, LibraryEntry, PageId, PagePoint,
+    EraserMode, FileFingerprint, ImageEntity, ImageId, LibraryEntry, PageId, PagePoint,
     PaperTemplate, RecognizedShape, Rect, ShapeEntity, ShapeId, ShortcutSettings, Stroke, StrokeId,
     StrokePoint, StrokeSmoother, TextEntity, TextId, ToolbarLayout, UiThemeMode, UndoStack,
     VaultKeySession,
@@ -155,6 +155,7 @@ pub struct SnEngine {
     pub(crate) audio_playback_ms: u64,
     pub(crate) shortcuts: ShortcutSettings,
     pub(crate) recent_files: Vec<String>,
+    pub(crate) custom_colors: Vec<Color>,
     pub(crate) vault_dir: String,
     pub(crate) cloud_conflict_safe: bool,
     pub(crate) e2ee_auto_lock_minimize: bool,
@@ -208,9 +209,13 @@ impl SnEngine {
             pen_slots: defaults.pen_slots,
             active_pen_slot: defaults.active_pen_slot,
             active_tool: SN_TOOL_PEN,
-            eraser_mode: EraserMode::Segment(EraserSize::Medium),
+            eraser_mode: defaults.eraser_mode,
             eraser_pencil_only: defaults.eraser_pencil_only,
-            ink_mode: FfiInkMode::Freehand,
+            ink_mode: match defaults.ink_mode {
+                1 => FfiInkMode::StraightLine,
+                2 => FfiInkMode::InkToShape,
+                _ => FfiInkMode::Freehand,
+            },
             back_to_pen: defaults.back_to_pen_after_erase,
             ui_theme: defaults.ui_theme,
             toolbar_layout: defaults.toolbar_layout,
@@ -234,6 +239,7 @@ impl SnEngine {
             audio_playback_ms: 0,
             shortcuts: defaults.shortcuts,
             recent_files: defaults.recent_files,
+            custom_colors: defaults.custom_colors,
             vault_dir: defaults.vault_dir,
             cloud_conflict_safe: defaults.cloud_conflict_safe,
             e2ee_auto_lock_minimize: defaults.e2ee_auto_lock_minimize,
@@ -297,6 +303,13 @@ impl SnEngine {
             laser_spotlight: self.laser_spotlight,
             latex_auto_render: self.latex_auto_render,
             audio_ink_sync_highlight: self.audio_ink_sync_highlight,
+            eraser_mode: self.eraser_mode,
+            ink_mode: match self.ink_mode {
+                FfiInkMode::Freehand => 0,
+                FfiInkMode::StraightLine => 1,
+                FfiInkMode::InkToShape => 2,
+            },
+            custom_colors: self.custom_colors.clone(),
             pressure_gamma: self.pressure_gamma,
             shortcuts: self.shortcuts.clone(),
             recent_files: self.recent_files.clone(),
@@ -313,6 +326,13 @@ impl SnEngine {
         s.sanitize();
         self.pen_slots = s.pen_slots;
         self.active_pen_slot = s.active_pen_slot;
+        self.eraser_mode = s.eraser_mode;
+        self.ink_mode = match s.ink_mode {
+            1 => FfiInkMode::StraightLine,
+            2 => FfiInkMode::InkToShape,
+            _ => FfiInkMode::Freehand,
+        };
+        self.custom_colors = s.custom_colors;
         self.ui_theme = s.ui_theme;
         self.toolbar_layout = s.toolbar_layout;
         self.language = s.language;

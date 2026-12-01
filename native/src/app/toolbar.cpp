@@ -53,6 +53,8 @@ enum PopHitKind : int {
     kHitWidthPreset,
     kHitColorPreset,
     kHitColorCustomToggle,
+    kHitSavedColor,
+    kHitSaveCustomColor,
     kHitRemovePenSlot,
     kHitInkMode,
     kHitEraserMode,
@@ -601,6 +603,7 @@ bool SwiftNoteApp::handle_toolbar_click(float sx, float sy, bool right_click) {
             const bool was_active = (ts.active_tool == SN_TOOL_PEN && ts.active_pen_slot == slot);
             sn_tool_select_pen_slot(engine_, slot);
             sync_hsv_from_active_slot();
+            save_settings();
             if (was_active || right_click) {
                 open_flyout(FlyoutKind::PenConfig);
             } else {
@@ -994,9 +997,11 @@ void SwiftNoteApp::render_flyout(IGpuRenderer& r) {
         draw_row({ix, y, iw, 30.0f}, tr(vi, "Clear Current Page", "Xóa sạch trang hiện tại"), kHitFileClearPage, 0, false, true);
     } else if (open_flyout_ == FlyoutKind::PenConfig) {
         const bool can_remove = (ts.pen_slot_count > 1);
+        const size_t saved_cnt = sn_settings_custom_color_count(engine_);
         const float w = 312.0f;
-        const float extra_rgba = color_picker_expanded_ ? 168.0f : 0.0f;
-        const float h = (can_remove ? 380.0f : 342.0f) + extra_rgba;
+        const float extra_saved = (saved_cnt > 0) ? 46.0f : 0.0f;
+        const float extra_rgba = color_picker_expanded_ ? 172.0f : 0.0f;
+        const float h = (can_remove ? 380.0f : 342.0f) + extra_saved + extra_rgba;
         begin_card({pill_center_rect_.x, pop_top, w, h});
 
         SnBrushStyle st{};
@@ -1123,7 +1128,35 @@ void SwiftNoteApp::render_flyout(IGpuRenderer& r) {
         }
         y += 74.0f;
 
-        // 5b. Expandable Custom RGBA Color Picker (GPU HSV 2D Square + Hue + Alpha + Hex Readout!)
+        // 5a. Saved Custom Colors row (shared with Text Color Picker & persisted in settings.json!)
+        if (saved_cnt > 0) {
+            r.draw_text(
+                tr(vi, "Saved Colors (right-click to remove)", "Màu đã lưu (chuột phải để xóa)"),
+                {ix, y, iw, 15.0f}, 10.2f, thm.text_secondary, false, 0
+            );
+            y += 17.0f;
+            const size_t shown = std::min<size_t>(saved_cnt, SN_MAX_CUSTOM_COLORS);
+            for (size_t i = 0; i < shown; ++i) {
+                SnColor sc{};
+                if (!sn_settings_get_custom_color(engine_, i, &sc)) continue;
+                const float cx = ix + static_cast<float>(i) * sw + sw * 0.5f;
+                const float cy = y + 12.0f;
+                popover_hits_.push_back({{cx - 15.0f, cy - 15.0f, 30.0f, 30.0f}, kHitSavedColor, static_cast<int>(i)});
+                // Subtle checker backing when alpha < 255
+                if (sc.a < 250) {
+                    r.fill_circle(cx, cy, 11.5f, thm.segment_bg);
+                }
+                r.fill_circle(cx, cy, 11.5f, ColorF::from_sn(sc));
+                if (sc.r == st.color.r && sc.g == st.color.g && sc.b == st.color.b && sc.a == st.color.a) {
+                    r.stroke_circle(cx, cy, 14.2f, thm.accent, 2.0f);
+                } else {
+                    r.stroke_circle(cx, cy, 11.5f, thm.divider, 1.0f);
+                }
+            }
+            y += 29.0f;
+        }
+
+        // 5b. Expandable Custom RGBA Color Picker (GPU HSV 2D Square + Hue + Alpha + Hex Readout + Save!)
         if (color_picker_expanded_) {
             sv_box_rect_ = {ix, y, iw, 94.0f};
             r.draw_sv_gradient(sv_box_rect_, hsv_h_);
@@ -1151,16 +1184,22 @@ void SwiftNoteApp::render_flyout(IGpuRenderer& r) {
             r.stroke_circle(ax, alpha_bar_rect_.y + 7.0f, 7.5f, thm.card_border, 1.8f);
             y += 22.0f;
 
-            // Live swatch preview + #RRGGBBAA readout
-            r.fill_rounded_rect({ix, y, 22.0f, 18.0f}, 5.0f, ColorF::from_sn(st.color));
-            r.stroke_rounded_rect({ix, y, 22.0f, 18.0f}, 5.0f, thm.divider, 1.0f);
+            // Live swatch preview + #RRGGBB · Alpha XX% + "+ Save" pill button!
+            r.fill_rounded_rect({ix, y + 1.0f, 22.0f, 20.0f}, 5.0f, ColorF::from_sn(st.color));
+            r.stroke_rounded_rect({ix, y + 1.0f, 22.0f, 20.0f}, 5.0f, thm.divider, 1.0f);
             char hex_buf[64]{};
-            std::snprintf(hex_buf, sizeof(hex_buf), "#%02X%02X%02X  ·  %s %d%%",
+            std::snprintf(hex_buf, sizeof(hex_buf), "#%02X%02X%02X · %d%%",
                 st.color.r, st.color.g, st.color.b,
-                tr(vi, "Alpha", "Độ mờ"),
                 static_cast<int>(std::round(st.color.a * 100.0f / 255.0f)));
-            r.draw_text(hex_buf, {ix + 30.0f, y, iw - 30.0f, 18.0f}, 11.2f, thm.text_secondary, true, 0);
-            y += 24.0f;
+            const float save_w = 68.0f;
+            r.draw_text(hex_buf, {ix + 28.0f, y, iw - 28.0f - save_w - 6.0f, 22.0f}, 11.0f, thm.text_secondary, true, 0);
+
+            const RectF save_btn{ix + iw - save_w, y, save_w, 22.0f};
+            popover_hits_.push_back({save_btn, kHitSaveCustomColor, 0});
+            const bool save_hov = save_btn.contains(hover_sx_, hover_sy_);
+            r.fill_rounded_rect(save_btn, 11.0f, save_hov ? thm.accent_hover : thm.accent);
+            r.draw_text(tr(vi, "+ Save", "+ Lưu"), save_btn, 10.6f, {1, 1, 1, 1}, true, 1);
+            y += 26.0f;
         } else {
             sv_box_rect_ = {};
             hue_bar_rect_ = {};
@@ -1442,18 +1481,18 @@ void SwiftNoteApp::render_flyout(IGpuRenderer& r) {
     }
 }
 
-bool SwiftNoteApp::handle_flyout_click(float sx, float sy) {
+bool SwiftNoteApp::handle_flyout_click(float sx, float sy, bool right_click) {
     SnToolState ts{};
     sn_tool_get_state(engine_, &ts);
 
     // Interactive Paper Spacing slider inside PaperConfig
-    if (open_flyout_ == FlyoutKind::PaperConfig && paper_spacing_slider_rect_.contains(sx, sy)) {
+    if (!right_click && open_flyout_ == FlyoutKind::PaperConfig && paper_spacing_slider_rect_.contains(sx, sy)) {
         dragging_paper_spacing_slider_ = true;
         return handle_flyout_drag(sx, sy);
     }
 
     // Interactive sliders & HSV color picker inside PenConfig
-    if (open_flyout_ == FlyoutKind::PenConfig) {
+    if (!right_click && open_flyout_ == FlyoutKind::PenConfig) {
         if (width_slider_rect_.contains(sx, sy)) {
             dragging_width_slider_ = true;
             return handle_flyout_drag(sx, sy);
@@ -1592,13 +1631,15 @@ bool SwiftNoteApp::handle_flyout_click(float sx, float sy) {
         case kHitBrushKind: {
             SnBrushStyle st{};
             sn_tool_get_pen_slot(engine_, ts.active_pen_slot, &st);
+            const bool was_hl = is_highlighter_kind(st.kind);
             const uint32_t k = static_cast<uint32_t>(h.arg);
+            const bool now_hl = is_highlighter_kind(k);
             st.kind = k;
-            if (is_highlighter_kind(k)) {
+            if (now_hl && !was_hl) {
                 st.color.a = 140;
                 if (st.width < 6.0f) st.width = 16.0f;
                 st.pressure_sensitivity = 0.0f;
-            } else {
+            } else if (!now_hl && was_hl) {
                 st.color.a = 255;
                 if (st.width > 8.0f) st.width = 1.2f;
                 if (st.pressure_sensitivity < 0.05f) st.pressure_sensitivity = 0.65f;
@@ -1640,6 +1681,35 @@ bool SwiftNoteApp::handle_flyout_click(float sx, float sy) {
             color_picker_expanded_ = !color_picker_expanded_;
             sync_hsv_from_active_slot();
             return true;
+        case kHitSavedColor: {
+            const size_t idx = static_cast<size_t>(std::max(0, h.arg));
+            if (right_click) {
+                if (sn_settings_remove_custom_color(engine_, idx)) {
+                    save_settings();
+                    show_toast(tr(is_vi(), "Removed saved color", "Đã xóa màu đã lưu"), 1300);
+                }
+            } else {
+                SnColor sc{};
+                SnBrushStyle st{};
+                if (sn_settings_get_custom_color(engine_, idx, &sc) &&
+                    sn_tool_get_pen_slot(engine_, ts.active_pen_slot, &st)) {
+                    st.color = sc;
+                    sn_tool_set_pen_slot(engine_, ts.active_pen_slot, st);
+                    sync_hsv_from_active_slot();
+                    save_settings();
+                }
+            }
+            return true;
+        }
+        case kHitSaveCustomColor: {
+            SnBrushStyle st{};
+            if (sn_tool_get_pen_slot(engine_, ts.active_pen_slot, &st)) {
+                sn_settings_add_custom_color(engine_, st.color);
+                save_settings();
+                show_toast(tr(is_vi(), "Saved custom color", "Đã lưu màu tùy chỉnh"), 1400);
+            }
+            return true;
+        }
         case kHitRemovePenSlot:
             if (sn_tool_remove_pen_slot(engine_, ts.active_pen_slot)) {
                 layout_toolbar();
@@ -1650,6 +1720,7 @@ bool SwiftNoteApp::handle_flyout_click(float sx, float sy) {
             return true;
         case kHitInkMode:
             sn_tool_set_ink_mode(engine_, static_cast<uint32_t>(h.arg));
+            save_settings();
             open_flyout_ = FlyoutKind::None;
             return true;
         case kHitEraserMode:

@@ -80,7 +80,7 @@ void test_abi_v4_contract() {
     CHECK(sn_abi_version() == SN_ABI_VERSION, "sn_abi_version matches SN_ABI_VERSION");
     SnAbiLayout rust{};
     sn_abi_layout(&rust);
-    CHECK(rust.abi_version == 6u, "ABI version is 6");
+    CHECK(rust.abi_version == 7u, "ABI version is 7");
     CHECK(rust.struct_count == 24u, "All 24 repr(C) structs verified");
     CHECK(rust.sz_ink_prefs == sizeof(SnInkPrefs), "sizeof(SnInkPrefs) matches Rust");
     CHECK(rust.sz_search_hit == sizeof(SnSearchHit), "sizeof(SnSearchHit) matches Rust");

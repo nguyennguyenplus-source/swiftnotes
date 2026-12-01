@@ -7,7 +7,7 @@ use std::path::Path;
 
 use swiftnote_core::{
     AppLanguage, AppSettings, Color, Command, Document, PageId, Stroke, ToolbarLayout, UiThemeMode,
-    UndoStack, MAX_PEN_SLOTS, MAX_RECENT_FILES,
+    UndoStack, MAX_CUSTOM_COLORS, MAX_PEN_SLOTS, MAX_RECENT_FILES,
 };
 
 use crate::engine::{FfiInkMode, SnEngine};
@@ -207,6 +207,63 @@ pub extern "C" fn sn_settings_get_recent_file(
             return 0;
         };
         SnEngine::copy_str_to_c(path, out_buf, buf_cap)
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn sn_settings_custom_color_count(engine: *const SnEngine) -> usize {
+    // SAFETY: C-ABI caller passes a valid aligned pointer (or null, checked immediately).
+    ffi_guard(|| unsafe { engine.as_ref() }.map_or(0, |e| e.custom_colors.len()))
+}
+
+#[no_mangle]
+pub extern "C" fn sn_settings_get_custom_color(
+    engine: *const SnEngine,
+    index: usize,
+    out_color: *mut SnColor,
+) -> bool {
+    ffi_guard(|| {
+        // SAFETY: C-ABI caller passes a valid aligned pointer (or null, checked immediately).
+        let (Some(eng), Some(out)) = (unsafe { engine.as_ref() }, unsafe { out_color.as_mut() })
+        else {
+            return false;
+        };
+        let Some(&color) = eng.custom_colors.get(index) else {
+            return false;
+        };
+        *out = color.into();
+        true
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn sn_settings_add_custom_color(engine: *mut SnEngine, color: SnColor) -> bool {
+    ffi_guard(|| {
+        // SAFETY: C-ABI caller passes a valid aligned pointer (or null, checked immediately).
+        let Some(eng) = (unsafe { engine.as_mut() }) else {
+            return false;
+        };
+        let c = Color::from(color);
+        eng.custom_colors.retain(|existing| *existing != c);
+        eng.custom_colors.insert(0, c);
+        eng.custom_colors.truncate(MAX_CUSTOM_COLORS);
+        true
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn sn_settings_remove_custom_color(engine: *mut SnEngine, index: usize) -> bool {
+    ffi_guard(|| {
+        // SAFETY: C-ABI caller passes a valid aligned pointer (or null, checked immediately).
+        let Some(eng) = (unsafe { engine.as_mut() }) else {
+            return false;
+        };
+        if index < eng.custom_colors.len() {
+            eng.custom_colors.remove(index);
+            true
+        } else {
+            false
+        }
     })
 }
 

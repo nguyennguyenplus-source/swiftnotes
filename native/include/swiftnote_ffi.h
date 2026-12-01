@@ -11,7 +11,7 @@ extern "C" {
 typedef struct SnEngine SnEngine;
 
 /* Monotonic ABI contract version checked against `sn_abi_version()` */
-#define SN_ABI_VERSION 6u
+#define SN_ABI_VERSION 7u
 
 /* Brush kind constants */
 #define SN_BRUSH_PEN                0u
@@ -120,7 +120,8 @@ typedef struct SnEngine SnEngine;
 #define SN_LIB_FILTER_ENCRYPTED 2u
 #define SN_LIB_FILTER_PDF       3u
 
-#define SN_MAX_PEN_SLOTS 10u
+#define SN_MAX_PEN_SLOTS     10u
+#define SN_MAX_CUSTOM_COLORS 6u
 
 typedef struct SnRect {
     double min_x;
@@ -416,6 +417,10 @@ void sn_settings_set_auto_save(SnEngine* engine, bool enabled);
 void sn_settings_add_recent_file(SnEngine* engine, const char* path_utf8);
 size_t sn_settings_recent_file_count(const SnEngine* engine);
 size_t sn_settings_get_recent_file(const SnEngine* engine, size_t index, char* out_buf, size_t buf_cap);
+size_t sn_settings_custom_color_count(const SnEngine* engine);
+bool   sn_settings_get_custom_color(const SnEngine* engine, size_t index, SnColor* out_color);
+bool   sn_settings_add_custom_color(SnEngine* engine, SnColor color);
+bool   sn_settings_remove_custom_color(SnEngine* engine, size_t index);
 
 /* Non-Destructive Blackboard Mode */
 bool    sn_view_get_blackboard(const SnEngine* engine);
