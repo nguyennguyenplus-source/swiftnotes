@@ -234,8 +234,13 @@ private:
     bool handle_sidebar_wheel(float delta_y);
     void clamp_sidebar_scroll();
     void scroll_to_page_smooth(size_t page_index);
+    void scroll_sidebar_to_page(size_t page_index);
     [[nodiscard]] RectF sidebar_card_rect(size_t index) const noexcept;
+    [[nodiscard]] RectF sidebar_gap_rect(size_t index) const noexcept;
     [[nodiscard]] RectF sidebar_add_btn_rect() const noexcept;
+    bool handle_pages_flyout_key(uint32_t vk);
+    void handle_pages_flyout_char(uint32_t codepoint);
+    void submit_page_jump_input();
 
     // PictureLayer / ShapeLayer / TextLayer unified Object Editor (object_editor.cpp)
     bool hit_test_selected_image_adorner(float sx, float sy, ImageHandle& out_handle) const;
@@ -271,6 +276,7 @@ private:
     void action_undo();
     void action_redo();
     void action_add_page();
+    void action_insert_page_after(size_t after_index);
     void action_duplicate_page(size_t page_index);
     void action_delete_page(size_t page_index);
     void action_clear_current_page();
@@ -357,6 +363,14 @@ private:
     bool        sidebar_bg_panning_ = false;
     float       sidebar_pan_last_y_ = 0.0f;
     uint64_t    sidebar_pan_last_ms_ = 0;
+    bool        sidebar_dragging_scrollbar_ = false;
+    float       sidebar_sb_grab_offset_y_ = 0.0f;
+    RectF       sidebar_sb_track_rect_{};
+    RectF       sidebar_sb_thumb_rect_{};
+
+    // Direct Go-to-Page input inside Pages popover (1/1357)
+    std::string page_jump_input_;
+    int32_t     pages_flyout_scroll_ = 0;
 
     // Fluid Physics: smooth wheel, kinetic scroll, top spring rubber-band & infinite flow
     uint64_t last_tick_ms_ = 0;

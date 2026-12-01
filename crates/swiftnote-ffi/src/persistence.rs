@@ -325,6 +325,11 @@ pub extern "C" fn sn_doc_append_pdf_page_png(
                 crop_bottom: 1.0,
                 png_bytes: raw.to_vec(),
             });
+            if page_index == 0 {
+                eng.rebuild_page_layout_cache();
+            } else {
+                eng.append_page_layout_entry(width, height);
+            }
             eng.bump_page_gen(pid);
             return true;
         }
@@ -373,6 +378,11 @@ pub extern "C" fn sn_doc_set_page_pdf_background_png(
                 crop_bottom: 1.0,
                 png_bytes: raw.to_vec(),
             });
+            if page_index == 0 {
+                eng.rebuild_page_layout_cache();
+            } else {
+                eng.append_page_layout_entry(size.width, size.height);
+            }
             eng.bump_page_gen(pid);
             return true;
         }
@@ -612,6 +622,11 @@ pub extern "C" fn sn_doc_append_lazy_pdf_page(
                 asset_sha256: sha.to_string(),
                 page_index: pdf_page_index,
             });
+            if page_index == 0 {
+                eng.rebuild_page_layout_cache();
+            } else {
+                eng.append_page_layout_entry(width, height);
+            }
             eng.bump_page_gen(pid);
             return true;
         }

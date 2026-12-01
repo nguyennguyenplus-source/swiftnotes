@@ -355,7 +355,7 @@ public:
             owned_pdfs_.emplace(sha256_key, std::move(buf));
         }
 
-        while (async_queue_.size() >= 4) {
+        while (async_queue_.size() >= 12) {
             async_queue_.pop_front();
         }
         async_queue_.push_back(AsyncRenderJob{

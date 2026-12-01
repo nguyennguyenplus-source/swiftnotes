@@ -10,7 +10,7 @@ use swiftnote_core::{
 
 /// Monotonically incremented whenever any `#[repr(C)]` struct layout or `extern "C"` signature
 /// changes across the Rust ↔ C++20 boundary.
-pub const SN_ABI_VERSION: u32 = 5;
+pub const SN_ABI_VERSION: u32 = 6;
 
 /// Exact byte-size table of all `#[repr(C)]` FFI structs exposed across `swiftnote_ffi.h`.
 /// Verified at runtime by C++ tests (`SwiftNoteS_Tests`) to catch silent struct/padding drift.

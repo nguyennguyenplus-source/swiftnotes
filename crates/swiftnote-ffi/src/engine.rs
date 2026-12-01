@@ -176,6 +176,9 @@ pub struct SnEngine {
     pub(crate) shape_transform: Option<ShapeTransformSnapshot>,
     pub(crate) text_transform: Option<TextTransformSnapshot>,
     pub(crate) page_generations: HashMap<PageId, u64>,
+    pub(crate) page_offsets_y: Vec<f64>,
+    pub(crate) total_canvas_h: f64,
+    pub(crate) max_canvas_w: f64,
     pub(crate) next_wet_serial: u64,
     pub(crate) dirty: bool,
     pub(crate) doc_rev: u64,
@@ -199,7 +202,7 @@ impl SnEngine {
         for p in doc.pages() {
             gens.insert(p.id, 1);
         }
-        Self {
+        let mut eng = Self {
             doc,
             undo: UndoStack::new(250),
             pen_slots: defaults.pen_slots,
@@ -252,6 +255,9 @@ impl SnEngine {
             shape_transform: None,
             text_transform: None,
             page_generations: gens,
+            page_offsets_y: Vec::new(),
+            total_canvas_h: 0.0,
+            max_canvas_w: 0.0,
             next_wet_serial: 1,
             dirty: false,
             doc_rev: 0,
@@ -259,7 +265,9 @@ impl SnEngine {
             scratch_points: Vec::with_capacity(512),
             scratch_hits: HashSet::with_capacity(256),
             last_error: String::new(),
-        }
+        };
+        eng.rebuild_page_layout_cache();
+        eng
     }
 
     pub(crate) fn export_settings(&self) -> AppSettings {
@@ -383,9 +391,45 @@ impl SnEngine {
         for p in self.doc.pages() {
             self.page_generations.insert(p.id, 1);
         }
+        self.rebuild_page_layout_cache();
         self.dirty = false;
         self.doc_rev = self.doc_rev.wrapping_add(1);
         self.last_error.clear();
+    }
+
+    pub(crate) fn rebuild_page_layout_cache(&mut self) {
+        let pages = self.doc.pages();
+        let gap = self.doc.page_gap;
+        self.page_offsets_y.clear();
+        self.page_offsets_y.reserve(pages.len());
+        let mut y = 0.0_f64;
+        let mut max_w = 0.0_f64;
+        for (i, page) in pages.iter().enumerate() {
+            self.page_offsets_y.push(y);
+            max_w = max_w.max(page.size.width);
+            y += page.size.height;
+            if i + 1 < pages.len() {
+                y += gap;
+            }
+        }
+        self.total_canvas_h = y;
+        self.max_canvas_w = max_w;
+    }
+
+    pub(crate) fn append_page_layout_entry(&mut self, width: f64, height: f64) {
+        let pages_len = self.doc.pages().len();
+        if self.page_offsets_y.len() + 1 != pages_len {
+            self.rebuild_page_layout_cache();
+            return;
+        }
+        let y = if self.page_offsets_y.is_empty() {
+            0.0
+        } else {
+            self.total_canvas_h + self.doc.page_gap
+        };
+        self.page_offsets_y.push(y);
+        self.total_canvas_h = y + height;
+        self.max_canvas_w = self.max_canvas_w.max(width);
     }
 
     pub(crate) fn page_index_of(&self, page_id: PageId) -> Option<usize> {
@@ -393,15 +437,28 @@ impl SnEngine {
     }
 
     pub(crate) fn page_offset_y(&self, page_index: usize) -> Option<f64> {
+        self.page_offsets_y.get(page_index).copied()
+    }
+
+    pub(crate) fn page_index_at_y(&self, canvas_y: f64) -> usize {
         let pages = self.doc.pages();
-        if page_index >= pages.len() {
-            return None;
+        let n = pages.len();
+        if n <= 1 || self.page_offsets_y.len() != n {
+            return 0;
         }
-        let mut y = 0.0;
-        for page in &pages[..page_index] {
-            y += page.size.height + self.doc.page_gap;
+        let half_gap = self.doc.page_gap * 0.5;
+        let mut lo = 0usize;
+        let mut hi = n - 1;
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            let boundary = self.page_offsets_y[mid] + pages[mid].size.height + half_gap;
+            if canvas_y < boundary {
+                hi = mid;
+            } else {
+                lo = mid + 1;
+            }
         }
-        Some(y)
+        lo
     }
 
     pub(crate) fn locate_page_clamped(

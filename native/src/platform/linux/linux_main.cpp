@@ -44,6 +44,9 @@ uint32_t gdk_keyval_to_app_vk(guint keyval) noexcept {
     if (keyval >= 'a' && keyval <= 'z') return static_cast<uint32_t>(keyval - 'a' + 'A');
     if (keyval >= 'A' && keyval <= 'Z') return static_cast<uint32_t>(keyval);
     if (keyval >= '0' && keyval <= '9') return static_cast<uint32_t>(keyval);
+    if (keyval >= GDK_KEY_KP_0 && keyval <= GDK_KEY_KP_9) {
+        return static_cast<uint32_t>(0x60 + (keyval - GDK_KEY_KP_0));
+    }
     switch (keyval) {
     case GDK_KEY_BackSpace:    return 0x08;
     case GDK_KEY_Tab:

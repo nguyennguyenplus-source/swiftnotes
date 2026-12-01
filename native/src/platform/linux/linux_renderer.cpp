@@ -257,20 +257,30 @@ void LinuxRenderer::pump_async_pdf_uploads() {
             continue;
         }
         const std::string key = res.sha256 + "#" + std::to_string(res.page_index);
-        if (pdf_surface_cache_.size() >= 16) {
-            pdf_surface_cache_.clear();
-            pdf_dark_cache_.clear();
+        if (pdf_surface_cache_.find(key) == pdf_surface_cache_.end() && pdf_surface_cache_.size() >= 20) {
+            auto victim = pdf_surface_cache_.begin();
+            for (auto cur = pdf_surface_cache_.begin(); cur != pdf_surface_cache_.end(); ++cur) {
+                if (cur->second.gen < victim->second.gen) {
+                    victim = cur;
+                }
+            }
+            const std::string victim_key = victim->first;
+            pdf_surface_cache_.erase(victim);
+            pdf_dark_cache_.erase(victim_key);
         }
+        const uint64_t stamp = ++dry_lru_clock_;
         SurfaceHolder light{};
         light.surf = create_surface_from_bgra(res.w, res.h, res.bgra, false);
         light.w = res.w;
         light.h = res.h;
+        light.gen = stamp;
         pdf_surface_cache_[key] = std::move(light);
 
         SurfaceHolder dark{};
         dark.surf = create_surface_from_bgra(res.w, res.h, res.bgra, true);
         dark.w = res.w;
         dark.h = res.h;
+        dark.gen = stamp;
         pdf_dark_cache_[key] = std::move(dark);
         dry_page_cache_.clear();
     }
@@ -491,6 +501,10 @@ cairo_surface_t* LinuxRenderer::get_or_request_pdf_surface(
     auto& map = blackboard ? pdf_dark_cache_ : pdf_surface_cache_;
     auto it = map.find(key);
     if (it != map.end() && it->second.surf) {
+        it->second.gen = ++dry_lru_clock_;
+        if (auto it_l = pdf_surface_cache_.find(key); it_l != pdf_surface_cache_.end()) {
+            it_l->second.gen = it->second.gen;
+        }
         return it->second.surf;
     }
     const uint8_t* ptr = nullptr;

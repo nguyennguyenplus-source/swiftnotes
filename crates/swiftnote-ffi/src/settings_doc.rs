@@ -303,13 +303,13 @@ pub extern "C" fn sn_doc_page_count(engine: *const SnEngine) -> usize {
 #[no_mangle]
 pub extern "C" fn sn_doc_total_height(engine: *const SnEngine) -> f64 {
     // SAFETY: C-ABI caller passes a valid aligned pointer (or null, checked immediately).
-    ffi_guard(|| unsafe { engine.as_ref() }.map_or(0.0, |e| e.doc.total_canvas_bounds().height()))
+    ffi_guard(|| unsafe { engine.as_ref() }.map_or(0.0, |e| e.total_canvas_h))
 }
 
 #[no_mangle]
 pub extern "C" fn sn_doc_max_width(engine: *const SnEngine) -> f64 {
     // SAFETY: C-ABI caller passes a valid aligned pointer (or null, checked immediately).
-    ffi_guard(|| unsafe { engine.as_ref() }.map_or(0.0, |e| e.doc.total_canvas_bounds().width()))
+    ffi_guard(|| unsafe { engine.as_ref() }.map_or(0.0, |e| e.max_canvas_w))
 }
 
 #[no_mangle]
@@ -364,8 +364,34 @@ pub extern "C" fn sn_doc_add_page(engine: *mut SnEngine) -> i32 {
         };
         let pid = eng.doc.add_page();
         eng.page_generations.insert(pid, 1);
+        if let Some(last) = eng.doc.pages().last() {
+            let (w, h) = (last.size.width, last.size.height);
+            eng.append_page_layout_entry(w, h);
+        }
         eng.mark_doc_mutated();
         (eng.doc.pages().len().saturating_sub(1)) as i32
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn sn_doc_insert_page_after(engine: *mut SnEngine, after_index: usize) -> i32 {
+    ffi_guard(|| {
+        // SAFETY: C-ABI caller passes a valid aligned pointer (or null, checked immediately).
+        let Some(eng) = (unsafe { engine.as_mut() }) else {
+            return -1;
+        };
+        let Some((insert_at, new_id)) = eng.doc.insert_page_after(after_index) else {
+            return -1;
+        };
+        eng.page_generations.insert(new_id, 1);
+        eng.selection = None;
+        eng.selected_image = None;
+        eng.shape_transform = None;
+        eng.text_transform = None;
+        eng.wet = None;
+        eng.rebuild_page_layout_cache();
+        eng.mark_doc_mutated();
+        insert_at as i32
     })
 }
 
@@ -385,6 +411,7 @@ pub extern "C" fn sn_doc_duplicate_page(engine: *mut SnEngine, page_index: usize
         eng.shape_transform = None;
         eng.text_transform = None;
         eng.wet = None;
+        eng.rebuild_page_layout_cache();
         eng.mark_doc_mutated();
         insert_at as i32
     })
@@ -409,6 +436,7 @@ pub extern "C" fn sn_doc_move_page(
         eng.shape_transform = None;
         eng.text_transform = None;
         eng.wet = None;
+        eng.rebuild_page_layout_cache();
         eng.mark_doc_mutated();
         true
     })
@@ -451,6 +479,7 @@ pub extern "C" fn sn_doc_delete_page(engine: *mut SnEngine, page_index: usize) -
         eng.shape_transform = None;
         eng.text_transform = None;
         eng.wet = None;
+        eng.rebuild_page_layout_cache();
         eng.mark_doc_mutated();
         true
     })
@@ -522,19 +551,7 @@ pub extern "C" fn sn_doc_page_index_at_y(engine: *const SnEngine, canvas_y: f64)
         let Some(eng) = (unsafe { engine.as_ref() }) else {
             return 0;
         };
-        let pages = eng.doc.pages();
-        if pages.is_empty() {
-            return 0;
-        }
-        let mut y = 0.0;
-        for (i, page) in pages.iter().enumerate() {
-            let next_y = y + page.size.height + eng.doc.page_gap * 0.5;
-            if canvas_y < next_y || i + 1 == pages.len() {
-                return i as i32;
-            }
-            y += page.size.height + eng.doc.page_gap;
-        }
-        0
+        eng.page_index_at_y(canvas_y) as i32
     })
 }
 

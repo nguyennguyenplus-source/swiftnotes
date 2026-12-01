@@ -261,6 +261,10 @@ void SwiftNoteApp::on_text_char(uint32_t codepoint) {
         handle_library_char(codepoint);
         return;
     }
+    if (open_flyout_ == FlyoutKind::Pages) {
+        handle_pages_flyout_char(codepoint);
+        return;
+    }
     if (find_bar_open_) {
         handle_find_bar_char(codepoint);
         return;

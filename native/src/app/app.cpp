@@ -416,6 +416,13 @@ void SwiftNoteApp::open_flyout(FlyoutKind kind) {
     } else if (kind == FlyoutKind::RecentNotes) {
         library_scroll_idx_ = 0;
         refresh_library_cache();
+    } else if (kind == FlyoutKind::Pages) {
+        page_jump_input_.clear();
+        const size_t n = sn_doc_page_count(engine_);
+        const double mid_cy = camera_.scroll_y + (viewport_h_ - canvas_top_y()) * 0.35 / camera_.zoom;
+        const int32_t cur = sn_doc_page_index_at_y(engine_, mid_cy);
+        const int32_t max_start = std::max<int32_t>(0, static_cast<int32_t>(n) - 7);
+        pages_flyout_scroll_ = std::clamp<int32_t>(cur - 3, 0, max_start);
     } else if (kind == FlyoutKind::Settings && settings_tab_ == SettingsTab::VaultSecurity) {
         cloud_folders_.clear();
         const size_t n = sn_vault_refresh_cloud_folders(engine_);
@@ -1787,7 +1794,7 @@ void SwiftNoteApp::on_pointer_move_batch(const PointerPacket* pkts, size_t count
         return;
     }
 
-    if (sidebar_pressed_idx_ >= 0 || sidebar_bg_panning_) {
+    if (sidebar_pressed_idx_ >= 0 || sidebar_bg_panning_ || sidebar_dragging_scrollbar_) {
         if (handle_sidebar_move(last.screen_x, last.screen_y)) {
             if (host_.request_redraw) host_.request_redraw();
         }
@@ -2030,7 +2037,7 @@ void SwiftNoteApp::on_pointer_up(const PointerPacket& pkt) {
         return;
     }
 
-    if (sidebar_pressed_idx_ >= 0 || sidebar_bg_panning_) {
+    if (sidebar_pressed_idx_ >= 0 || sidebar_bg_panning_ || sidebar_dragging_scrollbar_) {
         handle_sidebar_up(pkt.screen_x, pkt.screen_y);
         if (host_.request_redraw) host_.request_redraw();
         return;
@@ -2196,7 +2203,10 @@ void SwiftNoteApp::on_pointer_cancel(uint32_t pointer_id) {
     sidebar_pressed_idx_ = -1;
     sidebar_dragging_ = false;
     sidebar_bg_panning_ = false;
+    sidebar_dragging_scrollbar_ = false;
     sidebar_drop_target_ = -1;
+    split_dragging_divider_ = false;
+    split_panning_ = false;
     marquee_active_ = false;
     shape_creating_ = false;
     text_creating_ = false;
@@ -2227,6 +2237,14 @@ void SwiftNoteApp::on_mouse_wheel(float screen_x, float screen_y, float delta_y,
     if (open_flyout_ == FlyoutKind::RecentNotes && flyout_rect_.contains(screen_x, screen_y)) {
         const int32_t max_scroll = std::max<int32_t>(0, static_cast<int32_t>(library_items_.size()) - 7);
         library_scroll_idx_ = std::clamp(library_scroll_idx_ - (delta_y > 0.0f ? 1 : -1), 0, max_scroll);
+        if (host_.request_redraw) host_.request_redraw();
+        return;
+    }
+    if (open_flyout_ == FlyoutKind::Pages && flyout_rect_.contains(screen_x, screen_y)) {
+        const size_t n = sn_doc_page_count(engine_);
+        const int32_t max_scroll = std::max<int32_t>(0, static_cast<int32_t>(n) - 7);
+        const int32_t step = (delta_y > 0.0f) ? -3 : 3;
+        pages_flyout_scroll_ = std::clamp<int32_t>(pages_flyout_scroll_ + step, 0, max_scroll);
         if (host_.request_redraw) host_.request_redraw();
         return;
     }
@@ -2308,6 +2326,11 @@ void SwiftNoteApp::on_key_down(uint32_t key, bool ctrl, bool shift, bool alt) {
     }
     if (open_flyout_ == FlyoutKind::RecentNotes) {
         if (handle_library_key(key, ctrl)) {
+            return;
+        }
+    }
+    if (open_flyout_ == FlyoutKind::Pages) {
+        if (handle_pages_flyout_key(key)) {
             return;
         }
     }
@@ -2985,10 +3008,91 @@ void SwiftNoteApp::action_add_page() {
     const int32_t new_idx = sn_doc_add_page(engine_);
     if (new_idx >= 0) {
         scroll_to_page_smooth(static_cast<size_t>(new_idx));
-        clamp_sidebar_scroll();
+        scroll_sidebar_to_page(static_cast<size_t>(new_idx));
         sync_window_title();
         if (host_.request_redraw) host_.request_redraw();
     }
+}
+
+void SwiftNoteApp::action_insert_page_after(size_t after_index) {
+    if (!engine_) return;
+    const int32_t new_idx = sn_doc_insert_page_after(engine_, after_index);
+    if (new_idx >= 0) {
+        if (renderer_) renderer_->invalidate_page_thumbnails();
+        scroll_to_page_smooth(static_cast<size_t>(new_idx));
+        scroll_sidebar_to_page(static_cast<size_t>(new_idx));
+        sync_window_title();
+        char msg[64]{};
+        std::snprintf(msg, sizeof(msg), tr(is_vi(), "Inserted page %d", "Đã chèn trang %d"), new_idx + 1);
+        show_toast(msg, 1500);
+        if (host_.request_redraw) host_.request_redraw();
+    }
+}
+
+void SwiftNoteApp::submit_page_jump_input() {
+    if (!engine_) return;
+    const size_t n = sn_doc_page_count(engine_);
+    if (n == 0) return;
+    if (page_jump_input_.empty()) {
+        open_flyout_ = FlyoutKind::None;
+        if (host_.request_redraw) host_.request_redraw();
+        return;
+    }
+    size_t parsed = 0;
+    for (char c : page_jump_input_) {
+        if (c >= '0' && c <= '9') {
+            parsed = parsed * 10u + static_cast<size_t>(c - '0');
+            if (parsed > n) {
+                parsed = n;
+                break;
+            }
+        }
+    }
+    const size_t target_idx = (parsed <= 1u) ? 0u : std::min<size_t>(n - 1u, parsed - 1u);
+    page_jump_input_.clear();
+    open_flyout_ = FlyoutKind::None;
+    scroll_to_page_smooth(target_idx);
+    scroll_sidebar_to_page(target_idx);
+    if (host_.request_redraw) host_.request_redraw();
+}
+
+bool SwiftNoteApp::handle_pages_flyout_key(uint32_t vk) {
+    if (vk == kKeyEscape) {
+        page_jump_input_.clear();
+        open_flyout_ = FlyoutKind::None;
+        if (host_.request_redraw) host_.request_redraw();
+        return true;
+    }
+    if (vk == 0x0D) { // Enter
+        submit_page_jump_input();
+        return true;
+    }
+    if (vk == kKeyBack) {
+        if (!page_jump_input_.empty()) {
+            page_jump_input_.pop_back();
+            if (host_.request_redraw) host_.request_redraw();
+        }
+        return true;
+    }
+    char digit = 0;
+    if (vk >= '0' && vk <= '9') {
+        digit = static_cast<char>(vk);
+    } else if (vk >= 0x60 && vk <= 0x69) { // Numpad 0..9
+        digit = static_cast<char>('0' + (vk - 0x60));
+    }
+    if (digit != 0) {
+        if (page_jump_input_.size() < 6) {
+            page_jump_input_.push_back(digit);
+            if (host_.request_redraw) host_.request_redraw();
+        }
+        return true;
+    }
+    return false;
+}
+
+void SwiftNoteApp::handle_pages_flyout_char(uint32_t /*codepoint*/) {
+    // Digits, Backspace, Enter & Escape are already handled cleanly in handle_pages_flyout_key()
+    // so Windows (WM_KEYDOWN + WM_CHAR) never double-inserts digits!
 }
 
 void SwiftNoteApp::action_duplicate_page(size_t page_index) {
@@ -3288,9 +3392,15 @@ void SwiftNoteApp::render_frame() {
     renderer_->push_clip(canvas_clip);
 
     const size_t page_count = sn_doc_page_count(engine_);
-    for (size_t i = 0; i < page_count; ++i) {
-        SnPageInfo pi{};
-        if (sn_doc_get_page_info(engine_, i, &pi)) {
+    if (page_count > 0) {
+        const double vis_top_y = camera_.scroll_y - 80.0 / std::max(0.1, camera_.zoom);
+        const double vis_bot_y = camera_.scroll_y + static_cast<double>(std::max(1.0f, viewport_h_ - top) + 80.0f) / std::max(0.1, camera_.zoom);
+        const int32_t first_guess = sn_doc_page_index_at_y(engine_, vis_top_y);
+        const size_t start_i = static_cast<size_t>(std::max<int32_t>(0, first_guess - 1));
+        for (size_t i = start_i; i < page_count; ++i) {
+            SnPageInfo pi{};
+            if (!sn_doc_get_page_info(engine_, i, &pi)) continue;
+            if (pi.offset_y > vis_bot_y) break;
             renderer_->draw_page(engine_, i, pi, camera_, cl, cw, top, bb);
         }
     }
@@ -3389,19 +3499,8 @@ size_t SwiftNoteApp::current_page_for_camera(const Camera& cam) const {
     const size_t n = sn_doc_page_count(engine_);
     if (n == 0) return 0;
     const double view_mid_y = cam.scroll_y + static_cast<double>(viewport_h_) * 0.30 / std::max(0.1, cam.zoom);
-    size_t best = 0;
-    double best_dist = 1e30;
-    for (size_t i = 0; i < n; ++i) {
-        SnPageInfo pi{};
-        if (!sn_doc_get_page_info(engine_, i, &pi)) continue;
-        const double cy = pi.offset_y + pi.height * 0.5;
-        const double d = std::abs(cy - view_mid_y);
-        if (d < best_dist) {
-            best_dist = d;
-            best = i;
-        }
-    }
-    return best;
+    const int32_t idx = sn_doc_page_index_at_y(engine_, view_mid_y);
+    return static_cast<size_t>(std::clamp<int32_t>(idx, 0, static_cast<int32_t>(n) - 1));
 }
 
 void SwiftNoteApp::clamp_split_camera() {
@@ -3471,12 +3570,18 @@ void SwiftNoteApp::render_split_reference_pane(IGpuRenderer& r) {
     const float rw = split_right_width();
     const float pane_h = std::max(1.0f, viewport_h_ - top);
 
-    // 1. Right Reference Pane clipped rendering using independent split_camera_
+    // 1. Right Reference Pane clipped rendering using independent split_camera_ (O(log N) culled!)
     r.push_clip({rl, top, rw, pane_h});
     const size_t page_count = sn_doc_page_count(engine_);
-    for (size_t i = 0; i < page_count; ++i) {
-        SnPageInfo pi{};
-        if (sn_doc_get_page_info(engine_, i, &pi)) {
+    if (page_count > 0) {
+        const double vis_top_y = split_camera_.scroll_y - 80.0 / std::max(0.1, split_camera_.zoom);
+        const double vis_bot_y = split_camera_.scroll_y + static_cast<double>(pane_h + 80.0f) / std::max(0.1, split_camera_.zoom);
+        const int32_t first_guess = sn_doc_page_index_at_y(engine_, vis_top_y);
+        const size_t start_i = static_cast<size_t>(std::max<int32_t>(0, first_guess - 1));
+        for (size_t i = start_i; i < page_count; ++i) {
+            SnPageInfo pi{};
+            if (!sn_doc_get_page_info(engine_, i, &pi)) continue;
+            if (pi.offset_y > vis_bot_y) break;
             r.draw_page(engine_, i, pi, split_camera_, rl, rw, top, bb);
         }
     }

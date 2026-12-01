@@ -449,6 +449,28 @@ impl Document {
         id
     }
 
+    /// Inserts a new blank writable page right after `after_index`, inheriting the page size and
+    /// background of the reference page (using a clean Math Grid template when inserting after a
+    /// PDF page so the user immediately gets a crisp note sheet).
+    pub fn insert_page_after(&mut self, after_index: usize) -> Option<(usize, PageId)> {
+        let ref_page = self.pages.get(after_index)?;
+        let id = PageId(self.next_page_id);
+        self.next_page_id += 1;
+
+        let mut page = Page::new(id, ref_page.size);
+        page.background = ref_page.background;
+        page.template = if ref_page.pdf_bg.is_some() {
+            PaperTemplate::MathGrid { spacing_px: 36.0 }
+        } else {
+            ref_page.template
+        };
+        page.show_border_lines = ref_page.show_border_lines;
+
+        let insert_at = (after_index + 1).min(self.pages.len());
+        self.pages.insert(insert_at, page);
+        Some((insert_at, id))
+    }
+
     /// Duplicates the page at `page_index`, inserting the copy right after it while preserving
     /// the document's shared `pdf_assets` vault and `extensions`.
     pub fn duplicate_page(&mut self, page_index: usize) -> Option<(usize, PageId)> {

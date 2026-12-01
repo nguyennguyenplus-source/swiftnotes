@@ -11,7 +11,7 @@ extern "C" {
 typedef struct SnEngine SnEngine;
 
 /* Monotonic ABI contract version checked against `sn_abi_version()` */
-#define SN_ABI_VERSION 5u
+#define SN_ABI_VERSION 6u
 
 /* Brush kind constants */
 #define SN_BRUSH_PEN                0u
@@ -432,6 +432,7 @@ double  sn_doc_max_width(const SnEngine* engine);
 double  sn_doc_page_gap(const SnEngine* engine);
 bool    sn_doc_get_page_info(const SnEngine* engine, size_t page_index, SnPageInfo* out_info);
 int32_t sn_doc_add_page(SnEngine* engine);
+int32_t sn_doc_insert_page_after(SnEngine* engine, size_t after_index);
 int32_t sn_doc_duplicate_page(SnEngine* engine, size_t page_index);
 bool    sn_doc_move_page(SnEngine* engine, size_t from_index, size_t to_index);
 bool    sn_doc_delete_page(SnEngine* engine, size_t page_index);

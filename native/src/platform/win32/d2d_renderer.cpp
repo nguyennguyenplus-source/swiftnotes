@@ -1592,7 +1592,9 @@ void D2D1Renderer::pump_async_pdf_uploads() {
     if (ready.empty()) return;
 
     const uint64_t now_tick = GetTickCount64();
-    constexpr size_t kMaxPdfGpuPages = 3;
+    // Hold up to 18 GPU PDF bitmaps (~90 MB bounded cap) so Split-View + multi-page scrolling
+    // on 1,300+ page textbooks NEVER evicts a currently visible page (zero ping-pong flicker!).
+    constexpr size_t kMaxPdfGpuPages = 18;
     for (auto& item : ready) {
         auto it = pdf_gpu_cache_.find(item.cache_key);
         if (!item.ok || item.w == 0 || item.h == 0 || item.bgra.empty()) {
@@ -1603,6 +1605,11 @@ void D2D1Renderer::pump_async_pdf_uploads() {
             if (entry.fail_count == 1) {
                 last_pdf_error_ = item.error.empty() ? "Failed to render PDF page" : item.error;
             }
+            continue;
+        }
+        // Never downgrade a cached crisp high-res bitmap when a stale lower-res job completes later.
+        if (it != pdf_gpu_cache_.end() && it->second.bitmap && it->second.rendered_w > item.target_w) {
+            it->second.last_used = ++pdf_lru_clock_;
             continue;
         }
         if (it == pdf_gpu_cache_.end() && pdf_gpu_cache_.size() >= kMaxPdfGpuPages) {
@@ -1657,9 +1664,11 @@ ID2D1Bitmap1* D2D1Renderer::get_or_render_pdf_bitmap(SnEngine* engine, size_t pa
     auto it = pdf_gpu_cache_.find(key);
     if (it != pdf_gpu_cache_.end()) {
         existing_bmp = it->second.bitmap.Get();
-        if (existing_bmp && it->second.rendered_w >= want_w) {
+        if (existing_bmp) {
             it->second.last_used = ++pdf_lru_clock_;
-            return existing_bmp;
+            if (it->second.rendered_w >= want_w) {
+                return existing_bmp;
+            }
         }
         // Cooldown retry instead of permanently poisoning the page on a single transient error.
         if (it->second.fail_count >= 3 || (it->second.fail_count > 0 && now_tick < it->second.retry_after_ms)) {

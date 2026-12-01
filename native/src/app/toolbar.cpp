@@ -66,6 +66,8 @@ enum PopHitKind : int {
     kHitPaperTemplate,
     kHitPaperApplyAllToggle,
     kHitPageJump,
+    kHitPageJumpSubmit,
+    kHitPageInsertHere,
     kHitPageAdd,
     kHitLibFilter,
     kHitLibClearQuery,
@@ -1386,14 +1388,42 @@ void SwiftNoteApp::render_flyout(IGpuRenderer& r) {
         r.draw_toggle_switch({btp.right() - 44.0f, btp.y + 4.5f, 40.0f, 23.0f}, switch_anim_[3], dark_ui);
     } else if (open_flyout_ == FlyoutKind::Pages) {
         const size_t n = sn_doc_page_count(engine_);
-        const float list_h = std::min(224.0f, static_cast<float>(n) * 32.0f);
-        begin_card({pill_right_rect_.right() - 234.0f, pop_top, 234.0f, list_h + 54.0f});
-        float y = flyout_rect_.y + 8.0f;
-        const float ix = flyout_rect_.x + 8.0f;
-        const float iw = flyout_rect_.w - 16.0f;
+        const size_t vis_rows = std::min<size_t>(n, 7);
+        const float list_h = static_cast<float>(vis_rows) * 32.0f;
+        const float card_w = 258.0f;
+        const float card_h = 48.0f + list_h + 76.0f;
+        begin_card({pill_right_rect_.right() - card_w, pop_top, card_w, card_h});
+        float y = flyout_rect_.y + 10.0f;
+        const float ix = flyout_rect_.x + 10.0f;
+        const float iw = flyout_rect_.w - 20.0f;
         const double mid_cy = camera_.scroll_y + (viewport_h_ - canvas_top_y()) * 0.35 / camera_.zoom;
-        const int32_t cur = sn_doc_page_index_at_y(engine_, mid_cy);
-        for (size_t i = 0; i < n && i < 7; ++i) {
+        const int32_t cur = std::clamp<int32_t>(sn_doc_page_index_at_y(engine_, mid_cy), 0, static_cast<int32_t>(std::max<size_t>(1, n) - 1));
+
+        // 1. Direct "Go to page" number input box + Go button (type digits + Enter immediately!)
+        const RectF go_btn{ix + iw - 48.0f, y, 48.0f, 30.0f};
+        const RectF input_rc{ix, y, iw - 54.0f, 30.0f};
+        r.fill_rounded_rect(input_rc, 7.0f, thm.segment_bg);
+        r.stroke_rounded_rect(input_rc, 7.0f, thm.accent, 1.2f);
+        if (page_jump_input_.empty()) {
+            char ph[64]{};
+            std::snprintf(ph, sizeof(ph), tr(vi, "Go to page (1–%zu)...", "Đến trang (1–%zu)..."), std::max<size_t>(1, n));
+            r.draw_text(ph, {input_rc.x + 9.0f, input_rc.y, input_rc.w - 14.0f, input_rc.h}, 11.4f, thm.text_secondary, false, 0);
+        } else {
+            const std::string shown = page_jump_input_ + "|";
+            r.draw_text(shown, {input_rc.x + 9.0f, input_rc.y, input_rc.w - 14.0f, input_rc.h}, 12.2f, thm.text_primary, true, 0);
+        }
+        popover_hits_.push_back({go_btn, kHitPageJumpSubmit, 0});
+        const bool go_hov = go_btn.contains(hover_sx_, hover_sy_);
+        r.fill_rounded_rect(go_btn, 7.0f, go_hov ? thm.accent_hover : thm.accent);
+        r.draw_text(tr(vi, "Go", "Đi"), go_btn, 11.8f, {1, 1, 1, 1}, true, 1);
+        y += 38.0f;
+
+        // 2. Smart windowed quick-jump list (centered on current page, wheel-scrollable!)
+        const int32_t max_start = std::max<int32_t>(0, static_cast<int32_t>(n) - static_cast<int32_t>(vis_rows));
+        pages_flyout_scroll_ = std::clamp<int32_t>(pages_flyout_scroll_, 0, max_start);
+        const size_t start_i = static_cast<size_t>(pages_flyout_scroll_);
+        for (size_t k = 0; k < vis_rows && (start_i + k) < n; ++k) {
+            const size_t i = start_i + k;
             char lbl[64]{};
             SnPageInfo pi{};
             sn_doc_get_page_info(engine_, i, &pi);
@@ -1401,8 +1431,14 @@ void SwiftNoteApp::render_flyout(IGpuRenderer& r) {
             draw_row({ix, y, iw, 30.0f}, lbl, kHitPageJump, static_cast<int>(i), static_cast<int32_t>(i) == cur);
             y += 32.0f;
         }
-        r.draw_line(ix + 6.0f, y + 2.0f, ix + iw - 6.0f, y + 2.0f, thm.divider, 1.0f, false);
-        draw_row({ix, y + 6.0f, iw, 30.0f}, tr(vi, "+ Add New Page", "+ Thêm trang mới"), kHitPageAdd, 0, false);
+        r.draw_line(ix + 4.0f, y + 2.0f, ix + iw - 4.0f, y + 2.0f, thm.divider, 1.0f, false);
+        y += 6.0f;
+
+        char ins_lbl[64]{};
+        std::snprintf(ins_lbl, sizeof(ins_lbl), tr(vi, "+ Insert Page After %d", "+ Chèn trang sau %d"), cur + 1);
+        draw_row({ix, y, iw, 30.0f}, ins_lbl, kHitPageInsertHere, cur, false);
+        y += 31.0f;
+        draw_row({ix, y, iw, 30.0f}, tr(vi, "+ Add Page at End", "+ Thêm trang cuối"), kHitPageAdd, 0, false);
     }
 }
 
@@ -1667,7 +1703,15 @@ bool SwiftNoteApp::handle_flyout_click(float sx, float sy) {
             return true;
         case kHitPageJump:
             scroll_to_page_smooth(static_cast<size_t>(h.arg));
+            scroll_sidebar_to_page(static_cast<size_t>(h.arg));
             open_flyout_ = FlyoutKind::None;
+            return true;
+        case kHitPageJumpSubmit:
+            submit_page_jump_input();
+            return true;
+        case kHitPageInsertHere:
+            open_flyout_ = FlyoutKind::None;
+            action_insert_page_after(static_cast<size_t>(std::max(0, h.arg)));
             return true;
         case kHitPageAdd:
             open_flyout_ = FlyoutKind::None;

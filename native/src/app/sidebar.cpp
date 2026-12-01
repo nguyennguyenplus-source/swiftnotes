@@ -10,10 +10,13 @@ namespace swiftnote {
 namespace {
 
 constexpr float kCardPadX = 22.0f;
+constexpr float kCardH = 192.0f;
 constexpr float kCardGapY = 16.0f;
 constexpr float kHeaderH = 40.0f;
 constexpr float kFooterH = 50.0f;
 constexpr float kCardLabelH = 22.0f;
+constexpr float kCardStride = kCardH + kCardLabelH + kCardGapY;
+constexpr float kOutlineRowH = 30.0f;
 
 inline float clamp_f(float v, float lo, float hi) noexcept {
     return v < lo ? lo : (v > hi ? hi : v);
@@ -23,12 +26,17 @@ inline float clamp_f(float v, float lo, float hi) noexcept {
 
 RectF SwiftNoteApp::sidebar_card_rect(size_t index) const noexcept {
     const float top = top_chrome_clearance();
-    const float w = kSidebarFullWidth - kCardPadX * 2.0f;
-    const float h = 192.0f;
-    const float stride = h + kCardLabelH + kCardGapY;
-    const float x = (sidebar_visual_w_ - kSidebarFullWidth) + kCardPadX;
-    const float y = top + kHeaderH + 10.0f + static_cast<float>(index) * stride - sidebar_scroll_y_;
-    return {x, y, w, h};
+    const float w = kSidebarFullWidth - kCardPadX * 2.0f - 4.0f;
+    const float x = (sidebar_visual_w_ - kSidebarFullWidth) + kCardPadX - 2.0f;
+    const float y = top + kHeaderH + 10.0f + static_cast<float>(index) * kCardStride - sidebar_scroll_y_;
+    return {x, y, w, kCardH};
+}
+
+RectF SwiftNoteApp::sidebar_gap_rect(size_t index) const noexcept {
+    const RectF card = sidebar_card_rect(index);
+    const float x = (sidebar_visual_w_ - kSidebarFullWidth) + 12.0f;
+    const float w = kSidebarFullWidth - 26.0f;
+    return {x, card.bottom() + 2.0f, w, kCardLabelH + kCardGapY - 4.0f};
 }
 
 RectF SwiftNoteApp::sidebar_add_btn_rect() const noexcept {
@@ -39,11 +47,20 @@ RectF SwiftNoteApp::sidebar_add_btn_rect() const noexcept {
 void SwiftNoteApp::clamp_sidebar_scroll() {
     if (!engine_) return;
     const size_t n = sn_doc_page_count(engine_);
-    const float stride = 192.0f + kCardLabelH + kCardGapY;
-    const float content_h = 20.0f + static_cast<float>(n) * stride;
+    const float content_h = 20.0f + static_cast<float>(n) * kCardStride;
     const float view_h = std::max(60.0f, viewport_h_ - top_chrome_clearance() - kHeaderH - kFooterH);
     const float max_scroll = std::max(0.0f, content_h - view_h);
     sidebar_scroll_y_ = clamp_f(sidebar_scroll_y_, 0.0f, max_scroll);
+}
+
+void SwiftNoteApp::scroll_sidebar_to_page(size_t page_index) {
+    if (!engine_) return;
+    const float view_h = std::max(60.0f, viewport_h_ - top_chrome_clearance() - kHeaderH - kFooterH);
+    const float card_top = 10.0f + static_cast<float>(page_index) * kCardStride;
+    const float desired = card_top - (view_h - kCardH) * 0.35f;
+    sidebar_scroll_y_ = desired;
+    sidebar_vel_y_ = 0.0f;
+    clamp_sidebar_scroll();
 }
 
 void SwiftNoteApp::scroll_to_page_smooth(size_t page_index) {
@@ -61,17 +78,28 @@ void SwiftNoteApp::scroll_to_page_smooth(size_t page_index) {
 
 void SwiftNoteApp::prepare_sidebar_thumbnails() {
     if (!renderer_ || !engine_) return;
+    if (sidebar_show_outline_ && !doc_outline_.empty()) return;
+    // Skip synchronous thumbnail baking during active scrolling/scrubbing so 1,300+ page PDFs stay locked at 120-240 FPS!
+    if (smooth_scroll_active_ || wheel_smooth_active_ || panning_ || dragging_scrollbar_ ||
+        sidebar_dragging_scrollbar_ || sidebar_bg_panning_ || std::abs(sidebar_vel_y_) > 5.0f) {
+        return;
+    }
+
     const bool bb = is_blackboard();
     const size_t n = sn_doc_page_count(engine_);
+    if (n == 0) return;
     const float list_top = top_chrome_clearance() + kHeaderH;
     const float list_bot = viewport_h_ - kFooterH;
-    int baked_this_frame = 0;
+    const float view_h = std::max(60.0f, list_bot - list_top);
 
-    for (size_t i = 0; i < n; ++i) {
-        const RectF rc = sidebar_card_rect(i);
-        if (rc.bottom() + kCardLabelH < list_top - 100.0f || rc.y > list_bot + 100.0f) {
-            continue;
-        }
+    // O(1) virtualized visible range instead of O(N) loop over 1,357 pages!
+    const int64_t first_raw = static_cast<int64_t>(std::floor((sidebar_scroll_y_ - 120.0f) / kCardStride));
+    const int64_t last_raw = static_cast<int64_t>(std::ceil((sidebar_scroll_y_ + view_h + 120.0f) / kCardStride));
+    const size_t first_i = static_cast<size_t>(std::max<int64_t>(0, first_raw));
+    const size_t last_i = static_cast<size_t>(std::min<int64_t>(static_cast<int64_t>(n), last_raw + 1));
+
+    int baked_this_frame = 0;
+    for (size_t i = first_i; i < last_i; ++i) {
         SnPageInfo pi{};
         if (sn_doc_get_page_info(engine_, i, &pi)) {
             if (renderer_->prepare_page_thumbnail(engine_, i, pi, bb)) {
@@ -132,17 +160,54 @@ void SwiftNoteApp::render_sidebar(IGpuRenderer& r) {
     const double mid_cy = camera_.scroll_y + static_cast<double>(viewport_h_ - canvas_top_y()) * 0.35 / camera_.zoom;
     const int32_t current_page = sn_doc_page_index_at_y(engine_, mid_cy);
 
+    auto draw_sidebar_scrollbar = [&](float content_h, float scroll_y) {
+        const float max_scroll = std::max(0.0f, content_h - list_clip.h);
+        if (max_scroll <= 1.0f) {
+            sidebar_sb_track_rect_ = {};
+            sidebar_sb_thumb_rect_ = {};
+            return;
+        }
+        const float track_pad = 4.0f;
+        const float track_h = std::max(24.0f, list_clip.h - track_pad * 2.0f);
+        const float thumb_h = clamp_f(track_h * (list_clip.h / content_h), 26.0f, track_h * 0.85f);
+        const float frac = clamp_f(scroll_y / max_scroll, 0.0f, 1.0f);
+        const float thumb_y = list_clip.y + track_pad + frac * (track_h - thumb_h);
+
+        sidebar_sb_track_rect_ = {sidebar_visual_w_ - 13.0f, list_clip.y + track_pad, 11.0f, track_h};
+        const bool sb_active = sidebar_dragging_scrollbar_ || sidebar_sb_track_rect_.contains(hover_sx_, hover_sy_);
+        const float bar_w = sb_active ? 6.5f : 4.5f;
+        const float bar_x = sidebar_visual_w_ - bar_w - 2.5f;
+        sidebar_sb_thumb_rect_ = {bar_x, thumb_y, bar_w, thumb_h};
+
+        if (sb_active) {
+            r.fill_rounded_rect({bar_x, list_clip.y + track_pad, bar_w, track_h}, bar_w * 0.5f,
+                dark_ui ? ColorF{1.0f, 1.0f, 1.0f, 0.07f} : ColorF{0.0f, 0.0f, 0.0f, 0.06f});
+        }
+        const ColorF thumb_col = sidebar_dragging_scrollbar_
+            ? thm.accent
+            : (sb_active
+                ? ColorF{thm.text_secondary.r, thm.text_secondary.g, thm.text_secondary.b, 0.82f}
+                : ColorF{thm.text_secondary.r, thm.text_secondary.g, thm.text_secondary.b, 0.44f});
+        r.fill_rounded_rect(sidebar_sb_thumb_rect_, bar_w * 0.5f, thumb_col);
+    };
+
     if (has_outline && sidebar_show_outline_) {
-        constexpr float kRowH = 30.0f;
-        const float max_scroll = std::max(0.0f, static_cast<float>(doc_outline_.size()) * kRowH + 16.0f - list_clip.h);
+        const float content_h = static_cast<float>(doc_outline_.size()) * kOutlineRowH + 16.0f;
+        const float max_scroll = std::max(0.0f, content_h - list_clip.h);
         sidebar_outline_scroll_y_ = clamp_f(sidebar_outline_scroll_y_, 0.0f, max_scroll);
-        for (size_t i = 0; i < doc_outline_.size(); ++i) {
+
+        const int64_t first_o = std::max<int64_t>(0, static_cast<int64_t>(std::floor((sidebar_outline_scroll_y_ - 16.0f) / kOutlineRowH)));
+        const int64_t last_o = std::min<int64_t>(
+            static_cast<int64_t>(doc_outline_.size()),
+            static_cast<int64_t>(std::ceil((sidebar_outline_scroll_y_ + list_clip.h + 16.0f) / kOutlineRowH)) + 1
+        );
+        for (size_t i = static_cast<size_t>(first_o); i < static_cast<size_t>(last_o); ++i) {
             const auto& row = doc_outline_[i];
-            const float ry = list_clip.y + 8.0f + static_cast<float>(i) * kRowH - sidebar_outline_scroll_y_;
-            if (ry + kRowH < list_clip.y || ry > list_clip.bottom()) continue;
-            const RectF rrc{hdr_x + 8.0f, ry, kSidebarFullWidth - 16.0f, kRowH - 2.0f};
+            const float ry = list_clip.y + 8.0f + static_cast<float>(i) * kOutlineRowH - sidebar_outline_scroll_y_;
+            if (ry + kOutlineRowH < list_clip.y || ry > list_clip.bottom()) continue;
+            const RectF rrc{hdr_x + 8.0f, ry, kSidebarFullWidth - 22.0f, kOutlineRowH - 2.0f};
             const bool is_cur = (static_cast<int32_t>(row.page_index) == current_page);
-            const bool hov = rrc.contains(hover_sx_, hover_sy_);
+            const bool hov = !sidebar_dragging_scrollbar_ && rrc.contains(hover_sx_, hover_sy_);
             if (is_cur) {
                 r.fill_rounded_rect(rrc, 6.0f, thm.active_tint);
             } else if (hov) {
@@ -161,6 +226,7 @@ void SwiftNoteApp::render_sidebar(IGpuRenderer& r) {
             std::snprintf(pbuf, sizeof(pbuf), "%zu", row.page_index + 1);
             r.draw_text(pbuf, {rrc.right() - 32.0f, rrc.y, 26.0f, rrc.h}, 10.4f, is_cur ? thm.accent : thm.text_disabled, false, 2);
         }
+        draw_sidebar_scrollbar(content_h, sidebar_outline_scroll_y_);
         r.pop_clip();
 
         // Footer "+ Add Page"
@@ -175,14 +241,22 @@ void SwiftNoteApp::render_sidebar(IGpuRenderer& r) {
         return;
     }
 
-    for (size_t i = 0; i < n; ++i) {
+    // O(1) virtualized page card loop (instant even on 1,357-page PDFs!)
+    const int64_t first_p = std::max<int64_t>(0, static_cast<int64_t>(std::floor((sidebar_scroll_y_ - kCardStride) / kCardStride)));
+    const int64_t last_p = std::min<int64_t>(
+        static_cast<int64_t>(n),
+        static_cast<int64_t>(std::ceil((sidebar_scroll_y_ + list_clip.h + kCardStride) / kCardStride)) + 1
+    );
+
+    for (size_t i = static_cast<size_t>(first_p); i < static_cast<size_t>(last_p); ++i) {
         const RectF card = sidebar_card_rect(i);
-        if (card.bottom() + kCardLabelH < list_clip.y || card.y > list_clip.bottom()) {
+        const RectF gap = sidebar_gap_rect(i);
+        if (gap.bottom() < list_clip.y || card.y > list_clip.bottom()) {
             continue;
         }
         const bool is_dragged = (sidebar_dragging_ && static_cast<int32_t>(i) == sidebar_pressed_idx_);
         const bool is_current = (static_cast<int32_t>(i) == current_page);
-        const bool is_hovered = (!sidebar_dragging_ && card.contains(hover_sx_, hover_sy_));
+        const bool is_hovered = (!sidebar_dragging_ && !sidebar_dragging_scrollbar_ && card.contains(hover_sx_, hover_sy_));
 
         SnPageInfo pi{};
         if (!sn_doc_get_page_info(engine_, i, &pi)) continue;
@@ -218,24 +292,37 @@ void SwiftNoteApp::render_sidebar(IGpuRenderer& r) {
             }
         }
 
-        char pnum[16]{};
-        std::snprintf(pnum, sizeof(pnum), "%zu", i + 1);
-        r.draw_text(
-            pnum,
-            {card.x, card.bottom() + 2.0f, card.w, kCardLabelH},
-            11.5f,
-            is_current ? thm.accent : thm.text_secondary,
-            is_current,
-            1
-        );
+        // Page number & interactive hover-to-insert "+ Add Page" zone right below each thumbnail!
+        const bool gap_hov = (!sidebar_dragging_ && !sidebar_dragging_scrollbar_ &&
+                              !sidebar_sb_track_rect_.contains(hover_sx_, hover_sy_) &&
+                              gap.contains(hover_sx_, hover_sy_));
+        if (gap_hov) {
+            const float mid_y = gap.y + gap.h * 0.5f;
+            const float pill_w = std::min(118.0f, gap.w - 8.0f);
+            const RectF ins_pill{gap.x + (gap.w - pill_w) * 0.5f, mid_y - 10.5f, pill_w, 21.0f};
+            r.draw_line(gap.x + 2.0f, mid_y, ins_pill.x - 4.0f, mid_y, thm.accent, 1.2f, false);
+            r.draw_line(ins_pill.right() + 4.0f, mid_y, gap.right() - 2.0f, mid_y, thm.accent, 1.2f, false);
+            r.fill_rounded_rect(ins_pill, 10.5f, thm.accent);
+            r.draw_text(tr(vi, "+ Add Page", "+ Thêm trang"), ins_pill, 10.6f, {1.0f, 1.0f, 1.0f, 1.0f}, true, 1);
+        } else {
+            char pnum[16]{};
+            std::snprintf(pnum, sizeof(pnum), "%zu", i + 1);
+            r.draw_text(
+                pnum,
+                {card.x, card.bottom() + 2.0f, card.w, kCardLabelH},
+                11.5f,
+                is_current ? thm.accent : thm.text_secondary,
+                is_current,
+                1
+            );
+        }
     }
 
     if (sidebar_dragging_ && sidebar_pressed_idx_ >= 0 && static_cast<size_t>(sidebar_pressed_idx_) < n) {
         if (sidebar_drop_target_ >= 0) {
-            const float stride = 192.0f + kCardLabelH + kCardGapY;
-            const float bar_y = top + kHeaderH + 4.0f + static_cast<float>(sidebar_drop_target_) * stride - sidebar_scroll_y_;
+            const float bar_y = top + kHeaderH + 4.0f + static_cast<float>(sidebar_drop_target_) * kCardStride - sidebar_scroll_y_;
             const float x0 = hdr_x + 14.0f;
-            const float x1 = sidebar_visual_w_ - 14.0f;
+            const float x1 = sidebar_visual_w_ - 18.0f;
             r.draw_line(x0, bar_y, x1, bar_y, thm.accent, 3.0f, false);
             r.fill_circle(x0, bar_y, 4.0f, thm.accent);
             r.fill_circle(x1, bar_y, 4.0f, thm.accent);
@@ -243,15 +330,16 @@ void SwiftNoteApp::render_sidebar(IGpuRenderer& r) {
 
         SnPageInfo pi{};
         if (sn_doc_get_page_info(engine_, static_cast<size_t>(sidebar_pressed_idx_), &pi)) {
-            const float w = kSidebarFullWidth - kCardPadX * 2.0f;
-            const float h = 192.0f;
-            const RectF floating{hdr_x + kCardPadX, sidebar_drag_cur_y_ - h * 0.5f, w, h};
+            const float w = kSidebarFullWidth - kCardPadX * 2.0f - 4.0f;
+            const RectF floating{hdr_x + kCardPadX - 2.0f, sidebar_drag_cur_y_ - kCardH * 0.5f, w, kCardH};
             r.draw_elevation_shadow(floating, 7.0f, 2, dark_ui);
             r.draw_page_thumbnail(pi.id, floating);
             r.stroke_rounded_rect(floating, 7.0f, thm.accent, 2.2f);
         }
     }
 
+    const float pages_content_h = 20.0f + static_cast<float>(n) * kCardStride;
+    draw_sidebar_scrollbar(pages_content_h, sidebar_scroll_y_);
     r.pop_clip();
 
     // Footer "+ Add Page" Apple pill button
@@ -288,10 +376,21 @@ bool SwiftNoteApp::handle_sidebar_down(float sx, float sy) {
     const float list_bot = viewport_h_ - kFooterH;
     if (sy < list_top || sy > list_bot) return true;
 
+    // 1. Interactive Sidebar Scrollbar hit-test (both Pages & Outline tabs!)
+    if (sidebar_sb_track_rect_.w > 0.0f && sidebar_sb_track_rect_.contains(sx, sy)) {
+        sidebar_dragging_scrollbar_ = true;
+        if (sidebar_sb_thumb_rect_.contains(sx, sy)) {
+            sidebar_sb_grab_offset_y_ = sy - sidebar_sb_thumb_rect_.y;
+        } else {
+            sidebar_sb_grab_offset_y_ = sidebar_sb_thumb_rect_.h * 0.5f;
+            handle_sidebar_move(sx, sy);
+        }
+        return true;
+    }
+
     if (!doc_outline_.empty() && sidebar_show_outline_) {
-        constexpr float kRowH = 30.0f;
         const float rel = sy - (list_top + 8.0f) + sidebar_outline_scroll_y_;
-        const int32_t idx = static_cast<int32_t>(std::floor(rel / kRowH));
+        const int32_t idx = static_cast<int32_t>(std::floor(rel / kOutlineRowH));
         if (idx >= 0 && static_cast<size_t>(idx) < doc_outline_.size()) {
             scroll_to_page_smooth(doc_outline_[static_cast<size_t>(idx)].page_index);
         }
@@ -299,7 +398,22 @@ bool SwiftNoteApp::handle_sidebar_down(float sx, float sy) {
     }
 
     const size_t n = sn_doc_page_count(engine_);
-    for (size_t i = 0; i < n; ++i) {
+    const int64_t first_p = std::max<int64_t>(0, static_cast<int64_t>(std::floor((sidebar_scroll_y_ - kCardStride) / kCardStride)));
+    const int64_t last_p = std::min<int64_t>(
+        static_cast<int64_t>(n),
+        static_cast<int64_t>(std::ceil((sidebar_scroll_y_ + (list_bot - list_top) + kCardStride) / kCardStride)) + 1
+    );
+
+    // 2. Left-click inside page gap/number strip below thumbnail -> Insert Page right after page i!
+    for (size_t i = static_cast<size_t>(first_p); i < static_cast<size_t>(last_p); ++i) {
+        if (sidebar_gap_rect(i).contains(sx, sy)) {
+            action_insert_page_after(i);
+            return true;
+        }
+    }
+
+    // 3. Page thumbnail card hit-test (click to jump, drag to reorder, hover dup/delete buttons)
+    for (size_t i = static_cast<size_t>(first_p); i < static_cast<size_t>(last_p); ++i) {
         const RectF card = sidebar_card_rect(i);
         if (!card.contains(sx, sy)) continue;
 
@@ -325,8 +439,7 @@ bool SwiftNoteApp::handle_sidebar_down(float sx, float sy) {
         return true;
     }
 
-    // Pressed inside Sidebar list on empty background/margin/gaps NOT hitting a page thumbnail:
-    // enable smooth kinetic drag-to-scroll of the page preview list!
+    // Pressed inside Sidebar list on empty side margin: enable kinetic drag-to-scroll!
     sidebar_pressed_idx_ = -1;
     sidebar_dragging_ = false;
     sidebar_bg_panning_ = true;
@@ -337,6 +450,20 @@ bool SwiftNoteApp::handle_sidebar_down(float sx, float sy) {
 
 bool SwiftNoteApp::handle_sidebar_move(float /*sx*/, float sy) {
     if (!engine_) return false;
+    if (sidebar_dragging_scrollbar_) {
+        const float avail = std::max(1.0f, sidebar_sb_track_rect_.h - sidebar_sb_thumb_rect_.h);
+        const float frac = clamp_f((sy - sidebar_sb_grab_offset_y_ - sidebar_sb_track_rect_.y) / avail, 0.0f, 1.0f);
+        const float view_h = std::max(60.0f, viewport_h_ - top_chrome_clearance() - kHeaderH - kFooterH);
+        if (!doc_outline_.empty() && sidebar_show_outline_) {
+            const float max_scroll = std::max(0.0f, static_cast<float>(doc_outline_.size()) * kOutlineRowH + 16.0f - view_h);
+            sidebar_outline_scroll_y_ = frac * max_scroll;
+        } else {
+            const size_t n = sn_doc_page_count(engine_);
+            const float max_scroll = std::max(0.0f, 20.0f + static_cast<float>(n) * kCardStride - view_h);
+            sidebar_scroll_y_ = frac * max_scroll;
+        }
+        return true;
+    }
     if (sidebar_bg_panning_) {
         const float dy = sy - sidebar_pan_last_y_;
         sidebar_scroll_y_ -= dy;
@@ -358,9 +485,8 @@ bool SwiftNoteApp::handle_sidebar_move(float /*sx*/, float sy) {
     }
     if (sidebar_dragging_) {
         const size_t n = sn_doc_page_count(engine_);
-        const float stride = 192.0f + kCardLabelH + kCardGapY;
         const float rel_y = sy - (top + kHeaderH + 10.0f) + sidebar_scroll_y_;
-        int32_t slot = static_cast<int32_t>(std::round(rel_y / stride));
+        int32_t slot = static_cast<int32_t>(std::round(rel_y / kCardStride));
         sidebar_drop_target_ = std::clamp<int32_t>(slot, 0, static_cast<int32_t>(n));
 
         if (sy < top + kHeaderH + 28.0f) {
@@ -376,6 +502,10 @@ bool SwiftNoteApp::handle_sidebar_move(float /*sx*/, float sy) {
 }
 
 bool SwiftNoteApp::handle_sidebar_up(float /*sx*/, float /*sy*/) {
+    if (sidebar_dragging_scrollbar_) {
+        sidebar_dragging_scrollbar_ = false;
+        return true;
+    }
     if (sidebar_bg_panning_) {
         sidebar_bg_panning_ = false;
         const uint64_t now = host_.now_ms ? host_.now_ms() : 0;
@@ -415,7 +545,7 @@ bool SwiftNoteApp::handle_sidebar_up(float /*sx*/, float /*sy*/) {
 bool SwiftNoteApp::handle_sidebar_wheel(float delta_y) {
     if (!doc_outline_.empty() && sidebar_show_outline_) {
         const float view_h = std::max(60.0f, viewport_h_ - top_chrome_clearance() - kHeaderH - kFooterH);
-        const float max_scroll = std::max(0.0f, static_cast<float>(doc_outline_.size()) * 30.0f + 16.0f - view_h);
+        const float max_scroll = std::max(0.0f, static_cast<float>(doc_outline_.size()) * kOutlineRowH + 16.0f - view_h);
         sidebar_outline_scroll_y_ = clamp_f(sidebar_outline_scroll_y_ - delta_y * 42.0f, 0.0f, max_scroll);
         return true;
     }

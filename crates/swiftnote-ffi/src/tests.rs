@@ -787,10 +787,10 @@ fn ffi_v090_ink_prefs_prediction_scribble_erase_and_search() {
     let eng = sn_engine_new();
     assert!(!eng.is_null());
 
-    // 1. ABI v5 layout check
+    // 1. ABI v6 layout check
     let mut layout = SnAbiLayout::default();
     sn_abi_layout(&mut layout);
-    assert_eq!(layout.abi_version, 5);
+    assert_eq!(layout.abi_version, 6);
     assert_eq!(layout.struct_count, 24);
     assert_eq!(layout.sz_ink_prefs, std::mem::size_of::<SnInkPrefs>());
     assert_eq!(layout.sz_search_hit, std::mem::size_of::<SnSearchHit>());
@@ -1161,4 +1161,64 @@ fn ffi_v092_latex_render_audio_sync_and_swnote_roundtrip() {
     let _ = std::fs::remove_file(&tmp_enc);
     sn_engine_free(eng);
     sn_engine_free(eng2);
+}
+
+#[test]
+fn ffi_insert_page_after_and_large_doc_o1_layout_cache() {
+    let eng = sn_engine_new();
+    assert!(!eng.is_null());
+
+    // Simulate a 1,400-page PDF textbook to verify O(1) offset cache + O(log N) binary search
+    let title = std::ffi::CString::new("Calculus 7E").unwrap();
+    sn_doc_begin_pdf_import(eng, title.as_ptr());
+    let fake_pdf = b"%PDF-1.4\n1 0 obj <<>> endobj\n%%EOF\n";
+    let fname = std::ffi::CString::new("calc.pdf").unwrap();
+    let mut sha = [0 as c_char; 96];
+    assert!(sn_doc_embed_pdf_bytes(
+        eng,
+        fname.as_ptr(),
+        fake_pdf.as_ptr(),
+        fake_pdf.len(),
+        sha.as_mut_ptr(),
+        sha.len()
+    ));
+    for i in 0..1400usize {
+        assert!(sn_doc_append_lazy_pdf_page(
+            eng,
+            i,
+            sha.as_ptr(),
+            i as u32,
+            595.28,
+            841.89
+        ));
+    }
+    assert_eq!(sn_doc_page_count(eng), 1400);
+
+    // Insert a writable note sheet right after page 3 (index 2 -> becomes index 3)
+    let inserted = sn_doc_insert_page_after(eng, 2);
+    assert_eq!(inserted, 3);
+    assert_eq!(sn_doc_page_count(eng), 1401);
+
+    let mut p_ins = SnPageInfo::default();
+    assert!(sn_doc_get_page_info(eng, 3, &mut p_ins));
+    assert_eq!(p_ins.template_kind, SN_PAPER_GRID);
+    assert!(!sn_page_get_pdf_bg(
+        eng,
+        3,
+        std::ptr::null_mut(),
+        0,
+        std::ptr::null_mut()
+    ));
+
+    // Verify O(log N) sn_doc_page_index_at_y matches exact offset at beginning, middle, and end
+    for idx in [0usize, 3, 700, 1400] {
+        let mut pi = SnPageInfo::default();
+        assert!(sn_doc_get_page_info(eng, idx, &mut pi));
+        assert_eq!(
+            sn_doc_page_index_at_y(eng, pi.offset_y + pi.height * 0.5),
+            idx as i32
+        );
+    }
+
+    sn_engine_free(eng);
 }
