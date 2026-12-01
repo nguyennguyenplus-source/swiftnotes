@@ -627,18 +627,11 @@ void on_stylus_motion(GtkGestureStylus* stylus, double x, double y, gpointer use
         return;
     }
 
-    // Drain 240Hz+ Wayland/XInput2 stylus backlog into batched FFI samples with
-    // surface->widget coordinate alignment & VMware virtual-tablet jump guard.
+    // Drain 240Hz+ Wayland/XInput2 stylus backlog into batched FFI samples.
+    // Note: gtk_gesture_stylus_get_backlog() ALREADY converts X/Y into widget-local
+    // coordinates inside GTK4 (unlike gdk_event_get_history() which is surface-relative),
+    // so we MUST NOT add (x - ev_sx, y - ev_sy) here or backlog points shift by the titlebar/CSD offset!
     constexpr double kMaxHistoryJumpSq = 350.0 * 350.0;
-    double off_x = 0.0, off_y = 0.0;
-    if (GdkEvent* ev = gtk_event_controller_get_current_event(GTK_EVENT_CONTROLLER(stylus))) {
-        double ev_sx = 0.0, ev_sy = 0.0;
-        if (gdk_event_get_position(ev, &ev_sx, &ev_sy)) {
-            off_x = x - ev_sx;
-            off_y = y - ev_sy;
-        }
-    }
-
     GdkTimeCoord* backlog = nullptr;
     guint n_elems = 0;
     std::vector<PointerPacket> batch;
@@ -651,8 +644,8 @@ void on_stylus_motion(GtkGestureStylus* stylus, double x, double y, gpointer use
     if (gtk_gesture_stylus_get_backlog(stylus, &backlog, &n_elems) && backlog && n_elems > 0) {
         batch.reserve(n_elems + 1);
         for (guint i = 0; i < n_elems; ++i) {
-            const double hx = (backlog[i].flags & GDK_AXIS_FLAG_X) ? (backlog[i].axes[GDK_AXIS_X] + off_x) : x;
-            const double hy = (backlog[i].flags & GDK_AXIS_FLAG_Y) ? (backlog[i].axes[GDK_AXIS_Y] + off_y) : y;
+            const double hx = (backlog[i].flags & GDK_AXIS_FLAG_X) ? backlog[i].axes[GDK_AXIS_X] : x;
+            const double hy = (backlog[i].flags & GDK_AXIS_FLAG_Y) ? backlog[i].axes[GDK_AXIS_Y] : y;
             if (!std::isfinite(hx) || !std::isfinite(hy)) continue;
             const double jx = hx - x;
             const double jy = hy - y;
