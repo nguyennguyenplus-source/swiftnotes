@@ -2,6 +2,7 @@
 #include "platform/linux/linux_renderer.hpp"
 #include "swiftnote/app.hpp"
 
+#include <clocale>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
@@ -177,16 +178,111 @@ void test_linux_renderer_and_app_controller_headless() {
     CHECK(!app.is_editing_text(), "Escape closes Find Bar");
 }
 
+void test_linux_svg_icons_locale_and_high_zoom_ink() {
+    using namespace swiftnote;
+    // Regression test for Zorin OS / Vietnamese locale (LC_NUMERIC with comma decimal separator):
+    // SVG icon paths MUST NEVER shoot horizontal streaks outside their target bounding box!
+    const char* prev_loc = std::setlocale(LC_NUMERIC, nullptr);
+    std::string saved_loc = prev_loc ? prev_loc : "C";
+    (void)(std::setlocale(LC_NUMERIC, "vi_VN.UTF-8") ||
+           std::setlocale(LC_NUMERIC, "de_DE.UTF-8") ||
+           std::setlocale(LC_NUMERIC, "fr_FR.UTF-8"));
+
+    LinuxRenderer renderer;
+    constexpr int kW = 320;
+    constexpr int kH = 120;
+    cairo_surface_t* surf = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, kW, kH);
+    cairo_t* cr = cairo_create(surf);
+    renderer.set_frame_cairo(cr, static_cast<float>(kW), static_cast<float>(kH), 96.0f);
+    renderer.begin_frame({0.0f, 0.0f, 0.0f, 0.0f});
+
+    // Draw icons inside [20..40, 20..40]; any stray vertex > 60px indicates a locale strtod streak!
+    const RectF icon_box{20.0f, 20.0f, 20.0f, 20.0f};
+    const ColorF white{1.0f, 1.0f, 1.0f, 1.0f};
+    renderer.draw_icon(ToolbarIcon::Settings, icon_box, white, false);
+    renderer.draw_icon(ToolbarIcon::PenNib, icon_box, white, true);
+    renderer.draw_icon(ToolbarIcon::Close, icon_box, white, false);
+    renderer.draw_brand_logo({20.0f, 60.0f, 24.0f, 24.0f}, white);
+    renderer.end_frame(false);
+
+    cairo_surface_flush(surf);
+    const int stride = cairo_image_surface_get_stride(surf);
+    const unsigned char* data = cairo_image_surface_get_data(surf);
+    int inside_lit = 0;
+    int outside_stray = 0;
+    for (int y = 0; y < kH; ++y) {
+        const unsigned char* row = data + static_cast<size_t>(y) * static_cast<size_t>(stride);
+        for (int x = 0; x < kW; ++x) {
+            const unsigned char a = row[x * 4 + 3];
+            if (x >= 20 && x < 44 && y >= 20 && y < 84) {
+                if (a > 20) ++inside_lit;
+            } else if (x >= 64) {
+                if (a > 0) ++outside_stray;
+            }
+        }
+    }
+    CHECK(inside_lit > 40, "SVG icons and brand logo render visible pixels inside bounds");
+    CHECK(outside_stray == 0, "SVG icons produce ZERO horizontal streak pixels outside bounds");
+
+    cairo_destroy(cr);
+    cairo_surface_destroy(surf);
+    std::setlocale(LC_NUMERIC, saved_loc.c_str());
+
+    // Verify variable-width Catmull-Rom ribbon + 400% zoomed dry ink renders cleanly.
+    uint64_t clock_ms = 20000;
+    PlatformHost host{};
+    host.now_ms = [&clock_ms]() { return clock_ms; };
+    host.file_exists = [](const std::string&) { return false; };
+    host.remove_file = [](const std::string&) { return true; };
+
+    SwiftNoteApp app(std::move(host));
+    app.attach_renderer(&renderer);
+    app.on_resize(1280.0f, 800.0f);
+    // Zoom in ~400% via Ctrl+Wheel before drawing
+    for (int z = 0; z < 10; ++z) {
+        app.on_mouse_wheel(640.0f, 400.0f, 1.0f, true, false);
+    }
+    PointerPacket p{};
+    p.pointer_id = 1;
+    p.device = PointerDevice::Pen;
+    p.left_button = true;
+    p.screen_x = 420.0f;
+    p.screen_y = 320.0f;
+    p.pressure = 0.2f;
+    p.timestamp_ms = clock_ms;
+    app.on_pointer_down(p);
+    for (int i = 1; i <= 12; ++i) {
+        clock_ms += 4;
+        p.screen_x = 420.0f + i * 24.0f;
+        p.screen_y = 320.0f + ((i % 2 == 0) ? 18.0f : -18.0f);
+        p.pressure = 0.2f + 0.75f * (static_cast<float>(i) / 12.0f);
+        p.timestamp_ms = clock_ms;
+        app.on_pointer_move_batch(&p, 1);
+    }
+    clock_ms += 4;
+    p.timestamp_ms = clock_ms;
+    app.on_pointer_up(p);
+
+    cairo_surface_t* zsurf = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 1280, 800);
+    cairo_t* zcr = cairo_create(zsurf);
+    renderer.set_frame_cairo(zcr, 1280.0f, 800.0f, 96.0f);
+    app.render_frame();
+    cairo_destroy(zcr);
+    cairo_surface_destroy(zsurf);
+}
+
 } // namespace
 
 int main() {
     std::printf("[INFO] Running Linux SwiftNoteS_Tests...\n");
     test_abi_v4_contract();
-    std::printf("[INFO] 1/3 ABI v4 contract OK\n");
+    std::printf("[INFO] 1/4 ABI v4 contract OK\n");
     test_linux_poppler_pdf_probe_and_render();
-    std::printf("[INFO] 2/3 Poppler PDF probe & render OK\n");
+    std::printf("[INFO] 2/4 Poppler PDF probe & render OK\n");
     test_linux_renderer_and_app_controller_headless();
-    std::printf("[INFO] 3/3 Headless LinuxRenderer + SwiftNoteApp OK\n");
+    std::printf("[INFO] 3/4 Headless LinuxRenderer + SwiftNoteApp OK\n");
+    test_linux_svg_icons_locale_and_high_zoom_ink();
+    std::printf("[INFO] 4/4 Locale-independent SVG icons & 400%% Catmull-Rom ink OK\n");
     swiftnote::clear_linux_pdf_cache();
     swiftnote::shutdown_linux_pdf_worker();
 

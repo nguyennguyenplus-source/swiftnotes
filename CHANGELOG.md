@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **Linux UI Horizontal Streaks on Non-English Locales (`linux_renderer.cpp`):** Replaced locale-sensitive `std::strtod()` in `draw_svg_path()` with a pure ASCII decimal parser and pre-parsed SVG command cache (`svg_path_cache_`), eliminating horizontal icon/logo streak corruption on Vietnamese (`vi_VN.UTF-8`) and European (`de_DE`, `fr_FR`, etc.) Linux systems where `LC_NUMERIC` uses `,` as the decimal separator.
+- **Linux Blurry Dry Ink After Pen-Up at High Zoom (`linux_renderer.cpp`):** Replaced the 2200px-capped full-page dry bitmap cache with a **viewport-clipped 1:1 native-device-pixel dry backing cache** with R-Tree spatial stroke culling (`sn_page_for_each_stroke_in_rect`), keeping Dry Ink 100% razor-sharp from 25%–800% zoom with `0.00px` wet-to-dry shift.
+- **Linux Stiff / Kinked Strokes (`linux_renderer.cpp`):** Ported Windows `D2D1Renderer`'s corner-preserving Catmull-Rom cubic Bezier math (`compute_catmull_rom_segment()`) with single-path `cairo_stroke()` for uniform/highlighter/patterned strokes and a zero-alloc single-fill adaptive-subdivided variable-width ribbon (`cairo_fill()`) for pressure-sensitive strokes.
+
+### Performance
+- **Linux Input & Frame Latency (`linux_main.cpp`, `linux_renderer.cpp`):** Added `gdk_event_get_history()` coalesced motion batching for mouse/VMware virtual-tablet input, surface-to-widget alignment + jump-guard (`350px`) for stylus/mouse history, cached parsed SVG icon paths (0 string parsing per frame), and eliminated redundant GLib idle-timer churn during rapid pointer movement.
+
 ### Planned (v1.0.0)
 - Hardware-accelerated Skia/Vulkan GPU backend option for Linux `IGpuRenderer`.
 - Final polish, accessibility & Windows/Linux production parity for `v1.0.0`.

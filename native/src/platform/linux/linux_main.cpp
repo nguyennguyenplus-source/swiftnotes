@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
@@ -237,8 +238,9 @@ struct LinuxWindowState {
     std::unique_ptr<LinuxAudioEngine> audio_engine;
     std::unique_ptr<SwiftNoteApp>     app;
 
-    guint   idle_timer_id = 0;
-    bool    fullscreen = false;
+    guint    idle_timer_id = 0;
+    uint32_t active_timer_delay_ms = 0xFFFFFFFFu;
+    bool     fullscreen = false;
     bool    was_minimized = false;
     bool    mouse_down = false;
     guint   mouse_button = 0;
@@ -254,6 +256,7 @@ struct LinuxWindowState {
 gboolean on_idle_timer(gpointer user_data) {
     auto* st = static_cast<LinuxWindowState*>(user_data);
     st->idle_timer_id = 0;
+    st->active_timer_delay_ms = 0xFFFFFFFFu;
     if (st->app) {
         st->app->tick_background_tasks();
     }
@@ -265,17 +268,26 @@ gboolean on_idle_timer(gpointer user_data) {
 }
 
 void LinuxWindowState::schedule_next_tick() {
+    if (!app) return;
+    const uint32_t wait_ms = app->next_idle_wait_ms();
+    if (wait_ms == 0xFFFFFFFFu) {
+        if (idle_timer_id != 0) {
+            g_source_remove(idle_timer_id);
+            idle_timer_id = 0;
+            active_timer_delay_ms = 0xFFFFFFFFu;
+        }
+        return; // True 0% idle CPU: zero timers armed!
+    }
+    const uint32_t delay = (wait_ms == 0u) ? 8u : wait_ms;
+    if (idle_timer_id != 0 && active_timer_delay_ms == delay) {
+        return; // Already armed for the same cadence; avoid churn on 240Hz motion!
+    }
     if (idle_timer_id != 0) {
         g_source_remove(idle_timer_id);
         idle_timer_id = 0;
     }
-    if (!app) return;
-    const uint32_t wait_ms = app->next_idle_wait_ms();
-    if (wait_ms == 0xFFFFFFFFu) {
-        return; // True 0% idle CPU: zero timers armed!
-    }
-    const guint delay = (wait_ms == 0u) ? 8u : static_cast<guint>(wait_ms);
-    idle_timer_id = g_timeout_add(delay, on_idle_timer, this);
+    active_timer_delay_ms = delay;
+    idle_timer_id = g_timeout_add(static_cast<guint>(delay), on_idle_timer, this);
 }
 
 void LinuxWindowState::request_redraw() {
@@ -615,7 +627,18 @@ void on_stylus_motion(GtkGestureStylus* stylus, double x, double y, gpointer use
         return;
     }
 
-    // Drain 240Hz+ Wayland/XInput2 stylus backlog into batched FFI samples!
+    // Drain 240Hz+ Wayland/XInput2 stylus backlog into batched FFI samples with
+    // surface->widget coordinate alignment & VMware virtual-tablet jump guard.
+    constexpr double kMaxHistoryJumpSq = 350.0 * 350.0;
+    double off_x = 0.0, off_y = 0.0;
+    if (GdkEvent* ev = gtk_event_controller_get_current_event(GTK_EVENT_CONTROLLER(stylus))) {
+        double ev_sx = 0.0, ev_sy = 0.0;
+        if (gdk_event_get_position(ev, &ev_sx, &ev_sy)) {
+            off_x = x - ev_sx;
+            off_y = y - ev_sy;
+        }
+    }
+
     GdkTimeCoord* backlog = nullptr;
     guint n_elems = 0;
     std::vector<PointerPacket> batch;
@@ -628,17 +651,30 @@ void on_stylus_motion(GtkGestureStylus* stylus, double x, double y, gpointer use
     if (gtk_gesture_stylus_get_backlog(stylus, &backlog, &n_elems) && backlog && n_elems > 0) {
         batch.reserve(n_elems + 1);
         for (guint i = 0; i < n_elems; ++i) {
+            const double hx = (backlog[i].flags & GDK_AXIS_FLAG_X) ? (backlog[i].axes[GDK_AXIS_X] + off_x) : x;
+            const double hy = (backlog[i].flags & GDK_AXIS_FLAG_Y) ? (backlog[i].axes[GDK_AXIS_Y] + off_y) : y;
+            if (!std::isfinite(hx) || !std::isfinite(hy)) continue;
+            const double jx = hx - x;
+            const double jy = hy - y;
+            if (jx * jx + jy * jy > kMaxHistoryJumpSq) continue;
+
             PointerPacket pkt{};
             pkt.device = PointerDevice::Pen;
             pkt.pointer_id = 1;
             pkt.eraser_tip = eraser_tip;
             pkt.left_button = true;
             pkt.timestamp_ms = static_cast<uint64_t>(backlog[i].time);
-            pkt.screen_x = (backlog[i].flags & GDK_AXIS_FLAG_X) ? static_cast<float>(backlog[i].axes[GDK_AXIS_X]) : static_cast<float>(x);
-            pkt.screen_y = (backlog[i].flags & GDK_AXIS_FLAG_Y) ? static_cast<float>(backlog[i].axes[GDK_AXIS_Y]) : static_cast<float>(y);
-            pkt.pressure = (backlog[i].flags & GDK_AXIS_FLAG_PRESSURE) ? static_cast<float>(backlog[i].axes[GDK_AXIS_PRESSURE]) : 0.5f;
-            pkt.tilt_x = (backlog[i].flags & GDK_AXIS_FLAG_XTILT) ? static_cast<float>(backlog[i].axes[GDK_AXIS_XTILT]) : 0.0f;
-            pkt.tilt_y = (backlog[i].flags & GDK_AXIS_FLAG_YTILT) ? static_cast<float>(backlog[i].axes[GDK_AXIS_YTILT]) : 0.0f;
+            pkt.screen_x = static_cast<float>(hx);
+            pkt.screen_y = static_cast<float>(hy);
+            pkt.pressure = (backlog[i].flags & GDK_AXIS_FLAG_PRESSURE)
+                ? static_cast<float>(std::clamp(backlog[i].axes[GDK_AXIS_PRESSURE], 0.0, 1.0))
+                : 0.5f;
+            pkt.tilt_x = (backlog[i].flags & GDK_AXIS_FLAG_XTILT)
+                ? static_cast<float>(std::clamp(backlog[i].axes[GDK_AXIS_XTILT], -1.0, 1.0))
+                : 0.0f;
+            pkt.tilt_y = (backlog[i].flags & GDK_AXIS_FLAG_YTILT)
+                ? static_cast<float>(std::clamp(backlog[i].axes[GDK_AXIS_YTILT], -1.0, 1.0))
+                : 0.0f;
             batch.push_back(pkt);
         }
         g_free(backlog);
@@ -698,23 +734,71 @@ void on_mouse_released(GtkGestureClick* click, int /*n_press*/, double x, double
     st->app->on_pointer_up(pkt);
 }
 
-void on_motion(GtkEventControllerMotion* /*ctrl*/, double x, double y, gpointer user_data) {
+void on_motion(GtkEventControllerMotion* ctrl, double x, double y, gpointer user_data) {
     auto* st = static_cast<LinuxWindowState*>(user_data);
     if (!st || !st->app || st->stylus_down) return;
     st->last_x = static_cast<float>(x);
     st->last_y = static_cast<float>(y);
     if (st->mouse_down) {
+        const uint64_t now_ms = monotonic_ms();
+        const bool lb = (st->mouse_button == GDK_BUTTON_PRIMARY);
+        const bool mb = (st->mouse_button == GDK_BUTTON_MIDDLE);
+        const bool rb = (st->mouse_button == GDK_BUTTON_SECONDARY);
+
+        // Drain coalesced mouse/virtual-tablet history (crucial on VMware & high-Hz mice!)
+        std::vector<PointerPacket> batch;
+        if (GdkEvent* ev = gtk_event_controller_get_current_event(GTK_EVENT_CONTROLLER(ctrl))) {
+            double ev_sx = 0.0, ev_sy = 0.0;
+            const bool has_pos = gdk_event_get_position(ev, &ev_sx, &ev_sy);
+            const double off_x = has_pos ? (x - ev_sx) : 0.0;
+            const double off_y = has_pos ? (y - ev_sy) : 0.0;
+            guint n_hist = 0;
+            if (GdkTimeCoord* hist = gdk_event_get_history(ev, &n_hist); hist && n_hist > 0) {
+                constexpr double kMaxHistoryJumpSq = 350.0 * 350.0;
+                batch.reserve(n_hist + 1);
+                for (guint i = 0; i < n_hist; ++i) {
+                    if ((hist[i].flags & (GDK_AXIS_FLAG_X | GDK_AXIS_FLAG_Y)) != (GDK_AXIS_FLAG_X | GDK_AXIS_FLAG_Y)) {
+                        continue;
+                    }
+                    const double hx = hist[i].axes[GDK_AXIS_X] + off_x;
+                    const double hy = hist[i].axes[GDK_AXIS_Y] + off_y;
+                    if (!std::isfinite(hx) || !std::isfinite(hy)) continue;
+                    const double jx = hx - x;
+                    const double jy = hy - y;
+                    if (jx * jx + jy * jy > kMaxHistoryJumpSq) continue;
+
+                    PointerPacket hp{};
+                    hp.screen_x = static_cast<float>(hx);
+                    hp.screen_y = static_cast<float>(hy);
+                    hp.pressure = 0.55f;
+                    hp.timestamp_ms = static_cast<uint64_t>(hist[i].time);
+                    hp.pointer_id = 2;
+                    hp.device = PointerDevice::Mouse;
+                    hp.left_button = lb;
+                    hp.middle_button = mb;
+                    hp.right_button = rb;
+                    batch.push_back(hp);
+                }
+                g_free(hist);
+            }
+        }
+
         PointerPacket pkt{};
         pkt.screen_x = static_cast<float>(x);
         pkt.screen_y = static_cast<float>(y);
         pkt.pressure = 0.55f;
-        pkt.timestamp_ms = monotonic_ms();
+        pkt.timestamp_ms = now_ms;
         pkt.pointer_id = 2;
         pkt.device = PointerDevice::Mouse;
-        pkt.left_button = (st->mouse_button == GDK_BUTTON_PRIMARY);
-        pkt.middle_button = (st->mouse_button == GDK_BUTTON_MIDDLE);
-        pkt.right_button = (st->mouse_button == GDK_BUTTON_SECONDARY);
-        st->app->on_pointer_move_batch(&pkt, 1);
+        pkt.left_button = lb;
+        pkt.middle_button = mb;
+        pkt.right_button = rb;
+        if (batch.empty()) {
+            st->app->on_pointer_move_batch(&pkt, 1);
+        } else {
+            batch.push_back(pkt);
+            st->app->on_pointer_move_batch(batch.data(), batch.size());
+        }
     } else {
         st->app->on_hover_move(static_cast<float>(x), static_cast<float>(y));
     }

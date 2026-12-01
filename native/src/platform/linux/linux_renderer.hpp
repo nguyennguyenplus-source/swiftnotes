@@ -187,7 +187,15 @@ private:
     };
 
     void register_bundled_fonts();
-    void draw_page_content_to(cairo_t* cr, SnEngine* engine, size_t page_index, const SnPageInfo& pi, bool blackboard, bool thumb_mode);
+    void draw_page_content_to(
+        cairo_t* cr,
+        SnEngine* engine,
+        size_t page_index,
+        const SnPageInfo& pi,
+        SnRect clip_page_rect,
+        bool blackboard,
+        bool thumb_mode
+    );
     void draw_paper_template(cairo_t* cr, const SnPageInfo& pi, bool blackboard);
     void draw_stroke_on(cairo_t* cr, const SnStrokeView& view, bool blackboard);
     void draw_shape_on(cairo_t* cr, SnEngine* engine, size_t page_index, const SnShapeView& sh, bool blackboard);
@@ -206,18 +214,42 @@ private:
     std::function<void()> on_async_ready_;
     std::string           last_pdf_error_;
 
+    struct SvgCmd {
+        enum class Op : uint8_t { MoveTo, LineTo, CurveTo, Close };
+        Op     op = Op::MoveTo;
+        double a = 0.0, b = 0.0, c = 0.0, d = 0.0, e = 0.0, f = 0.0;
+    };
+
     struct DryPageEntry {
         SurfaceHolder holder;
-        uint32_t      zoom_bucket = 0;
+        uint64_t      page_id = 0;
+        double        page_x = 0.0;
+        double        page_y = 0.0;
+        double        page_w = 0.0;
+        double        page_h = 0.0;
+        double        zoom = 0.0;
+        double        dpi_scale = 1.0;
         uint64_t      last_used = 0;
     };
 
-    std::unordered_map<uint64_t, SurfaceHolder>    thumb_cache_;
-    std::unordered_map<uint64_t, SurfaceHolder>    image_cache_;
-    std::unordered_map<std::string, SurfaceHolder> pdf_surface_cache_;
-    std::unordered_map<std::string, SurfaceHolder> pdf_dark_cache_;
-    std::unordered_map<uint64_t, DryPageEntry>     dry_page_cache_;
-    uint64_t                                       dry_lru_clock_ = 0;
+    struct RibbonSample {
+        double x = 0.0;
+        double y = 0.0;
+        double r = 0.0;
+    };
+
+    std::unordered_map<const char*, std::vector<SvgCmd>> svg_path_cache_;
+    std::unordered_map<uint64_t, SurfaceHolder>          thumb_cache_;
+    std::unordered_map<uint64_t, SurfaceHolder>          image_cache_;
+    std::unordered_map<std::string, SurfaceHolder>       pdf_surface_cache_;
+    std::unordered_map<std::string, SurfaceHolder>       pdf_dark_cache_;
+    std::unordered_map<uint64_t, DryPageEntry>           dry_page_cache_;
+    uint64_t                                             dry_lru_clock_ = 0;
+
+    // Reusable scratch buffers for zero-alloc variable-width Catmull-Rom ribbon tessellation.
+    std::vector<RibbonSample> ribbon_samples_;
+    std::vector<Vec2>         ribbon_left_;
+    std::vector<Vec2>         ribbon_right_;
 };
 
 } // namespace swiftnote
