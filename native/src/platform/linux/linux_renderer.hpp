@@ -32,7 +32,7 @@ public:
     void        invalidate_all_caches() override;
     void        invalidate_page_strokes(uint64_t page_id) override;
     void        invalidate_page_thumbnails() override;
-    void        reset_wet_ink() override {}
+    void        reset_wet_ink() override;
     std::string take_last_pdf_error() override;
 
     void pump_async_pdf_uploads() override;
@@ -221,14 +221,45 @@ private:
     };
 
     struct DryPageEntry {
+        SurfaceHolder         holder;
+        uint64_t              page_id = 0;
+        double                page_x = 0.0;
+        double                page_y = 0.0;
+        double                page_w = 0.0;
+        double                page_h = 0.0;
+        double                zoom = 0.0;
+        double                dpi_scale = 1.0;
+        uint64_t              last_used = 0;
+        bool                  dirty = false;
+        uint32_t              template_kind = 0;
+        double                template_spacing = 0.0;
+        uint32_t              bg_rgba = 0;
+        size_t                shape_count = 0;
+        size_t                text_count = 0;
+        size_t                image_count = 0;
+        bool                  has_selected = false;
+        std::vector<uint64_t> rendered_stroke_ids;
+    };
+
+    struct WetInkCache {
         SurfaceHolder holder;
         uint64_t      page_id = 0;
-        double        page_x = 0.0;
-        double        page_y = 0.0;
-        double        page_w = 0.0;
-        double        page_h = 0.0;
+        uint64_t      stroke_id = 0;
+        size_t        points_drawn = 0;
+        double        tl_x = 0.0;
+        double        tl_y = 0.0;
         double        zoom = 0.0;
         double        dpi_scale = 1.0;
+        bool          blackboard = false;
+        bool          has_dirty_rect = false;
+        double        dirty_min_x = 0.0;
+        double        dirty_min_y = 0.0;
+        double        dirty_max_x = 0.0;
+        double        dirty_max_y = 0.0;
+    };
+
+    struct TextCacheEntry {
+        SurfaceHolder holder;
         uint64_t      last_used = 0;
     };
 
@@ -238,13 +269,24 @@ private:
         double r = 0.0;
     };
 
+    void draw_stroke_segment_range(
+        cairo_t* cr,
+        const SnStrokeView& view,
+        size_t seg_start,
+        size_t seg_end,
+        bool blackboard
+    );
+
     std::unordered_map<const char*, std::vector<SvgCmd>> svg_path_cache_;
     std::unordered_map<uint64_t, SurfaceHolder>          thumb_cache_;
     std::unordered_map<uint64_t, SurfaceHolder>          image_cache_;
     std::unordered_map<std::string, SurfaceHolder>       pdf_surface_cache_;
     std::unordered_map<std::string, SurfaceHolder>       pdf_dark_cache_;
     std::unordered_map<uint64_t, DryPageEntry>           dry_page_cache_;
+    std::unordered_map<std::string, TextCacheEntry>      ui_text_cache_;
+    WetInkCache                                          wet_cache_;
     uint64_t                                             dry_lru_clock_ = 0;
+    uint64_t                                             text_lru_clock_ = 0;
 
     // Reusable scratch buffers for zero-alloc variable-width Catmull-Rom ribbon tessellation.
     std::vector<RibbonSample> ribbon_samples_;
