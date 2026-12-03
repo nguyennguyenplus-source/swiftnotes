@@ -1,5 +1,6 @@
 param(
     [switch]$SkipBuild,
+    [switch]$Installer,
     [string]$OutDir = ""
 )
 
@@ -67,3 +68,47 @@ $shaPath = "$zipPath.sha256"
 $zipSizeMb = [math]::Round((Get-Item $zipPath).Length / 1MB, 2)
 Write-Host "[OK] Packaged: $zipPath ($zipSizeMb MB)" -ForegroundColor Green
 Write-Host "[OK] SHA-256 : $hash" -ForegroundColor Green
+
+# 5. Optional One-Click Windows Setup .exe (NSIS makensis) alongside portable ZIP
+if ($Installer) {
+    $makensisPath = ""
+    $makensisCmd = Get-Command makensis -ErrorAction SilentlyContinue
+    if ($makensisCmd -and $makensisCmd.Source) {
+        $makensisPath = $makensisCmd.Source
+    } else {
+        $candidates = @(
+            "${env:ProgramFiles(x86)}\NSIS\makensis.exe",
+            "${env:ProgramFiles}\NSIS\makensis.exe"
+        )
+        foreach ($c in $candidates) {
+            if (Test-Path $c) {
+                $makensisPath = $c
+                break
+            }
+        }
+    }
+    if ([string]::IsNullOrWhiteSpace($makensisPath)) {
+        throw "NSIS makensis.exe not found in PATH or Program Files (required for -Installer)."
+    }
+
+    $nsiScript = Join-Path $PSScriptRoot "installer-win.nsi"
+    $iconFile = Join-Path $RepoRoot "native\assets\swiftnote_s.ico"
+    $setupName = "$bundleName-setup.exe"
+    $setupPath = Join-Path $OutDir $setupName
+    if (Test-Path $setupPath) { Remove-Item -Path $setupPath -Force }
+
+    Write-Host "[Installer] Building $setupName via NSIS..." -ForegroundColor Cyan
+    & $makensisPath `
+        "/DAPP_VERSION=$cargoVer" `
+        "/DSTAGE_DIR=$stageDir" `
+        "/DOUT_FILE=$setupPath" `
+        "/DICON_FILE=$iconFile" `
+        $nsiScript
+    if ($LASTEXITCODE -ne 0) { throw "NSIS makensis failed with exit code $LASTEXITCODE" }
+
+    $setupHash = (Get-FileHash -Path $setupPath -Algorithm SHA256).Hash.ToLowerInvariant()
+    "$setupHash  $setupName" | Set-Content -Path "$setupPath.sha256" -Encoding ascii
+    $setupSizeMb = [math]::Round((Get-Item $setupPath).Length / 1MB, 2)
+    Write-Host "[OK] Installer: $setupPath ($setupSizeMb MB)" -ForegroundColor Green
+    Write-Host "[OK] SHA-256  : $setupHash" -ForegroundColor Green
+}

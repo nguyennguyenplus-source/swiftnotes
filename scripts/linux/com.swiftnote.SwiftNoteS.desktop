@@ -1,0 +1,17 @@
+[Desktop Entry]
+Type=Application
+Name=Swift note S
+GenericName=Handwriting & PDF Note-Taking
+Comment=Ultra-low-latency native handwriting, STEM shapes, and PDF annotation studio
+Exec=SwiftNoteS %F
+Icon=com.swiftnote.SwiftNoteS
+Terminal=false
+Categories=Office;Education;Graphics;
+MimeType=application/vnd.swiftnote.document;application/pdf;application/x-xopp;
+StartupWMClass=com.swiftnote.SwiftNoteS
+Keywords=notes;handwriting;stylus;ink;pdf;whiteboard;blackboard;
+Actions=NewWindow;
+
+[Desktop Action NewWindow]
+Name=New Window
+Exec=SwiftNoteS --new-window

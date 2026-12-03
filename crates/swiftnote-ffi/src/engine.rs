@@ -123,6 +123,13 @@ pub(crate) struct TextTransformSnapshot {
     pub(crate) before: TextEntity,
 }
 
+pub(crate) struct SelectionColorSnapshot {
+    pub(crate) page_id: PageId,
+    pub(crate) strokes: Vec<Stroke>,
+    pub(crate) shapes: Vec<ShapeEntity>,
+    pub(crate) texts: Vec<TextEntity>,
+}
+
 pub struct SnEngine {
     pub(crate) doc: Document,
     pub(crate) undo: UndoStack,
@@ -156,6 +163,10 @@ pub struct SnEngine {
     pub(crate) shortcuts: ShortcutSettings,
     pub(crate) recent_files: Vec<String>,
     pub(crate) custom_colors: Vec<Color>,
+    pub(crate) high_contrast: bool,
+    pub(crate) reduced_motion: bool,
+    pub(crate) ui_scale: f32,
+    pub(crate) linux_renderer_pref: u32,
     pub(crate) vault_dir: String,
     pub(crate) cloud_conflict_safe: bool,
     pub(crate) e2ee_auto_lock_minimize: bool,
@@ -176,6 +187,7 @@ pub struct SnEngine {
     pub(crate) selected_image: Option<SelectedImage>,
     pub(crate) shape_transform: Option<ShapeTransformSnapshot>,
     pub(crate) text_transform: Option<TextTransformSnapshot>,
+    pub(crate) selection_color_snapshot: Option<SelectionColorSnapshot>,
     pub(crate) page_generations: HashMap<PageId, u64>,
     pub(crate) page_offsets_y: Vec<f64>,
     pub(crate) total_canvas_h: f64,
@@ -240,6 +252,10 @@ impl SnEngine {
             shortcuts: defaults.shortcuts,
             recent_files: defaults.recent_files,
             custom_colors: defaults.custom_colors,
+            high_contrast: defaults.high_contrast,
+            reduced_motion: defaults.reduced_motion,
+            ui_scale: defaults.ui_scale,
+            linux_renderer_pref: defaults.linux_renderer_pref,
             vault_dir: defaults.vault_dir,
             cloud_conflict_safe: defaults.cloud_conflict_safe,
             e2ee_auto_lock_minimize: defaults.e2ee_auto_lock_minimize,
@@ -260,6 +276,7 @@ impl SnEngine {
             selected_image: None,
             shape_transform: None,
             text_transform: None,
+            selection_color_snapshot: None,
             page_generations: gens,
             page_offsets_y: Vec::new(),
             total_canvas_h: 0.0,
@@ -310,6 +327,10 @@ impl SnEngine {
                 FfiInkMode::InkToShape => 2,
             },
             custom_colors: self.custom_colors.clone(),
+            high_contrast: self.high_contrast,
+            reduced_motion: self.reduced_motion,
+            ui_scale: self.ui_scale,
+            linux_renderer_pref: self.linux_renderer_pref,
             pressure_gamma: self.pressure_gamma,
             shortcuts: self.shortcuts.clone(),
             recent_files: self.recent_files.clone(),
@@ -333,6 +354,10 @@ impl SnEngine {
             _ => FfiInkMode::Freehand,
         };
         self.custom_colors = s.custom_colors;
+        self.high_contrast = s.high_contrast;
+        self.reduced_motion = s.reduced_motion;
+        self.ui_scale = s.ui_scale;
+        self.linux_renderer_pref = s.linux_renderer_pref;
         self.ui_theme = s.ui_theme;
         self.toolbar_layout = s.toolbar_layout;
         self.language = s.language;
@@ -407,6 +432,7 @@ impl SnEngine {
         self.selected_image = None;
         self.shape_transform = None;
         self.text_transform = None;
+        self.selection_color_snapshot = None;
         self.page_generations.clear();
         for p in self.doc.pages() {
             self.page_generations.insert(p.id, 1);

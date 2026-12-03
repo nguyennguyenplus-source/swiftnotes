@@ -60,6 +60,10 @@ enum SetHitKind : int {
     kUnsavedSave,
     kUnsavedDiscard,
     kUnsavedCancel,
+    kSetHighContrast,
+    kSetReducedMotion,
+    kSetUiScale,
+    kSetLinuxRenderer,
 };
 
 struct ShortcutRowDef {
@@ -159,7 +163,7 @@ void SwiftNoteApp::render_settings_modal(IGpuRenderer& r) {
     popover_hits_.clear();
     const bool dark_ui = effective_dark_ui();
     const bool vi = is_vi();
-    const UiTheme thm = make_ui_theme(dark_ui);
+    const UiTheme thm = current_ui_theme();
     SnToolState ts{};
     sn_tool_get_state(engine_, &ts);
 
@@ -188,24 +192,31 @@ void SwiftNoteApp::render_settings_modal(IGpuRenderer& r) {
     const RectF brand_sq{card.x + 18.0f, card.y + 18.0f, 28.0f, 28.0f};
     r.fill_rounded_rect(brand_sq, 8.0f, thm.logo_bg);
     r.draw_brand_logo({brand_sq.x + 4.5f, brand_sq.y + 4.5f, 19.0f, 19.0f}, thm.logo_fg);
+#ifndef SN_VERSION_STR
+#define SN_VERSION_STR "0.9.7"
+#endif
     r.draw_text("Swift note S", {brand_sq.right() + 10.0f, card.y + 17.0f, kNavW - 62.0f, 16.0f}, 13.0f, thm.text_primary, true, 0);
-    r.draw_text(tr(vi, "Version 0.9.2", "Phiên bản 0.9.2"), {brand_sq.right() + 10.0f, card.y + 33.0f, kNavW - 62.0f, 14.0f}, 10.6f, thm.text_secondary, false, 0);
+    r.draw_text(
+        vi ? ("Phiên bản " SN_VERSION_STR) : ("Version " SN_VERSION_STR),
+        {brand_sq.right() + 10.0f, card.y + 33.0f, kNavW - 62.0f, 14.0f}, 10.4f, thm.text_secondary, false, 0
+    );
 
-    // Sliding Apple-blue active selection pill behind the 5 nav tabs!
+    // Sliding Apple-blue active selection pill behind the 6 nav tabs!
     const float nav_top = card.y + 68.0f;
     const float nav_stride = 38.0f;
     const RectF active_pill{card.x + 12.0f, nav_top + settings_tab_anim_ * nav_stride, kNavW - 24.0f, 34.0f};
     r.fill_rounded_rect(active_pill, 8.0f, thm.accent);
 
     struct NavDef { const char* en; const char* vn; ToolbarIcon icon; };
-    const NavDef navs[5] = {
+    const NavDef navs[6] = {
         {"Appearance",      "Giao diện",         ToolbarIcon::Color},
         {"Pens & Ink",      "Bút & Mực",         ToolbarIcon::PenNib},
         {"Shortcuts",       "Phím tắt",          ToolbarIcon::Keyboard},
         {"Canvas",          "Trang & Xuất",      ToolbarIcon::Canvas},
         {"Vault & Security","Kho lưu & Bảo mật", ToolbarIcon::Save},
+        {"Accessibility",   "Trợ năng & GPU",    ToolbarIcon::Settings},
     };
-    for (int t = 0; t < 5; ++t) {
+    for (int t = 0; t < 6; ++t) {
         const RectF tr_rc{card.x + 12.0f, nav_top + t * nav_stride, kNavW - 24.0f, 34.0f};
         popover_hits_.push_back({tr_rc, kSetTab, t});
         const bool sel = (static_cast<int>(settings_tab_) == t);
@@ -221,7 +232,7 @@ void SwiftNoteApp::render_settings_modal(IGpuRenderer& r) {
 #ifdef _WIN32
     r.draw_text("Direct2D 1.3 · .swnote", {card.x + 18.0f, card.bottom() - 34.0f, kNavW - 36.0f, 14.0f}, 10.5f, thm.text_secondary, false, 0);
 #else
-    r.draw_text("GTK4 + Cairo · .swnote", {card.x + 18.0f, card.bottom() - 34.0f, kNavW - 36.0f, 14.0f}, 10.5f, thm.text_secondary, false, 0);
+    r.draw_text("GTK4 GPU/Cairo · .swnote", {card.x + 18.0f, card.bottom() - 34.0f, kNavW - 36.0f, 14.0f}, 10.5f, thm.text_secondary, false, 0);
 #endif
     r.draw_text("PolyForm NC 1.0.0", {card.x + 18.0f, card.bottom() - 20.0f, kNavW - 36.0f, 14.0f}, 10.5f, thm.text_secondary, false, 0);
 
@@ -705,6 +716,75 @@ void SwiftNoteApp::render_settings_modal(IGpuRenderer& r) {
             r.stroke_rounded_rect(b3, 8.0f, thm.danger, 1.0f);
             r.draw_text(tr(vi, "Disable E2EE", "Gỡ mã hóa"), b3, 11.6f, thm.danger, true, 1);
         }
+    } else if (settings_tab_ == SettingsTab::Accessibility) {
+        // Group 1: Visual & Motion Accessibility (WCAG AAA High Contrast, Reduced Motion, UI Scale)
+        r.draw_text(tr(vi, "VISUAL & MOTION ACCESSIBILITY", "TRỢ NĂNG HIỂN THỊ & CHUYỂN ĐỘNG"), {rx + 4.0f, y, rw, 16.0f}, 10.6f, thm.text_secondary, true, 0);
+        y += 20.0f;
+        draw_group_box(y, 158.0f);
+
+        draw_toggle_in_group(
+            y + 2.0f,
+            tr(vi, "High Contrast Mode (WCAG AAA)", "Chế độ Tương phản cao (WCAG AAA)"),
+            tr(vi, "Sharper borders, pure black/white text & vivid focus outlines", "Viền sắc nét hơn, chữ tương phản tối đa & khung chọn nổi bật"),
+            switch_anim_[15], kSetHighContrast
+        );
+        r.draw_line(rx + 14.0f, y + 51.0f, rx + rw - 14.0f, y + 51.0f, thm.divider, 0.8f);
+        draw_toggle_in_group(
+            y + 53.0f,
+            tr(vi, "Reduced Motion", "Giảm chuyển động (Reduced Motion)"),
+            tr(vi, "Disable spring bounce, smooth scroll glide & micro-animations", "Tắt hiệu ứng lò xo, trượt mượt và các hoạt ảnh chuyển cảnh"),
+            switch_anim_[16], kSetReducedMotion
+        );
+        r.draw_line(rx + 14.0f, y + 104.0f, rx + rw - 14.0f, y + 104.0f, thm.divider, 0.8f);
+
+        r.draw_text(tr(vi, "UI Text Scale", "Cỡ chữ giao diện"), {rx + 14.0f, y + 115.0f, 160.0f, 28.0f}, 12.4f, thm.text_primary, true, 0);
+        const char* sc_labels[3] = {"100%", "115%", "125%"};
+        const int sc_sel = (ui_prefs_.ui_scale >= 1.20f) ? 2 : (ui_prefs_.ui_scale >= 1.08f ? 1 : 0);
+        draw_animated_segmented(
+            {rx + rw - 234.0f, y + 114.0f, 220.0f, 30.0f},
+            seg_anim_[6], 3, sc_sel, sc_labels, kSetUiScale
+        );
+        y += 174.0f;
+
+        // Group 2: Linux Hardware GPU Backend Selection (applies on Linux restart; Windows always D2D1.3)
+        r.draw_text(tr(vi, "LINUX GPU RENDERER BACKEND", "CÔNG CỤ ĐỒ HỌA GPU TRÊN LINUX"), {rx + 4.0f, y, rw, 16.0f}, 10.6f, thm.text_secondary, true, 0);
+        y += 20.0f;
+        draw_group_box(y, 92.0f);
+        r.draw_text(tr(vi, "Renderer Engine", "Bộ kết xuất Linux"), {rx + 14.0f, y + 12.0f, 150.0f, 28.0f}, 12.4f, thm.text_primary, true, 0);
+        const char* ren_en[3] = {"Auto", "Cairo", "GPU Vulkan"};
+        const char* ren_vi[3] = {"Tự động", "Cairo", "GPU Vulkan"};
+        draw_animated_segmented(
+            {rx + rw - 252.0f, y + 11.0f, 238.0f, 30.0f},
+            seg_anim_[7], 3, static_cast<int>(std::min<uint32_t>(2u, ui_prefs_.linux_renderer_pref)),
+            vi ? ren_vi : ren_en, kSetLinuxRenderer, 11.0f
+        );
+        r.draw_text(
+            tr(vi,
+               "Auto uses GTK4 GPU/Vulkan textures when available (or optional Skia) with instant Cairo VM fallback.",
+               "Tự động dùng tăng tốc GPU/Vulkan của GTK4 (hoặc Skia tùy chọn), tự hạ về Cairo trên máy ảo."),
+            {rx + 14.0f, y + 50.0f, rw - 28.0f, 32.0f}, 10.6f, thm.text_secondary, false, 0
+        );
+        y += 108.0f;
+
+        // Group 3: Keyboard Navigation & Document Workspace Quick Reference
+        r.draw_text(tr(vi, "KEYBOARD NAVIGATION & WORKSPACE", "ĐIỀU HƯỚNG BÀN PHÍM & ĐA TAB"), {rx + 4.0f, y, rw, 16.0f}, 10.6f, thm.text_secondary, true, 0);
+        y += 20.0f;
+        draw_group_box(y, 108.0f);
+        r.draw_text(
+            tr(vi, "F6 · Focus Toolbar   |   Arrows / Tab · Navigate   |   Enter · Activate   |   Esc · Canvas",
+                   "F6 · Chọn thanh công cụ  |  Mũi tên / Tab · Di chuyển  |  Enter · Chọn  |  Esc · Quay lại"),
+            {rx + 14.0f, y + 12.0f, rw - 28.0f, 22.0f}, 11.0f, thm.text_primary, true, 0
+        );
+        r.draw_text(
+            tr(vi, "Ctrl+T · New Tab   |   Ctrl+W · Close Tab   |   Ctrl+Tab / Ctrl+1–9 · Switch Tab",
+                   "Ctrl+T · Tab mới   |   Ctrl+W · Đóng tab   |   Ctrl+Tab / Ctrl+1–9 · Đổi tab"),
+            {rx + 14.0f, y + 42.0f, rw - 28.0f, 22.0f}, 11.0f, thm.text_secondary, false, 0
+        );
+        r.draw_text(
+            tr(vi, "Ctrl+Shift+N · New Window   |   Ctrl+P · Direct OS Print (Clean White PDF)",
+                   "Ctrl+Shift+N · Cửa sổ mới   |   Ctrl+P · In tài liệu trực tiếp (nền trắng sạch)"),
+            {rx + 14.0f, y + 70.0f, rw - 28.0f, 22.0f}, 11.0f, thm.text_secondary, false, 0
+        );
     }
 }
 
@@ -729,7 +809,7 @@ bool SwiftNoteApp::handle_settings_modal_click(float sx, float sy) {
             rebinding_shortcut_idx_ = -1;
             return true;
         case kSetTab:
-            settings_tab_ = static_cast<SettingsTab>(std::clamp(h.arg, 0, 4));
+            settings_tab_ = static_cast<SettingsTab>(std::clamp(h.arg, 0, 5));
             rebinding_shortcut_idx_ = -1;
             if (settings_tab_ == SettingsTab::VaultSecurity) {
                 cloud_folders_.clear();
@@ -767,9 +847,51 @@ bool SwiftNoteApp::handle_settings_modal_click(float sx, float sy) {
             return true;
         case kSetLanguage:
             sn_settings_set_language(engine_, static_cast<uint32_t>(std::clamp(h.arg, 0, 1)));
+            sync_shared_settings_to_tabs();
             save_settings();
             show_toast(h.arg == 1 ? "Đã chuyển sang Tiếng Việt" : "Switched to English", 1500);
             return true;
+        case kSetHighContrast: {
+            SnUiPrefs up = ui_prefs_;
+            up.high_contrast = !up.high_contrast;
+            set_ui_prefs(up);
+            show_toast(
+                up.high_contrast
+                    ? tr(is_vi(), "High Contrast enabled", "Đã bật Chế độ Tương phản cao")
+                    : tr(is_vi(), "High Contrast disabled", "Đã tắt Chế độ Tương phản cao"),
+                1500
+            );
+            return true;
+        }
+        case kSetReducedMotion: {
+            SnUiPrefs up = ui_prefs_;
+            up.reduced_motion = !up.reduced_motion;
+            set_ui_prefs(up);
+            show_toast(
+                up.reduced_motion
+                    ? tr(is_vi(), "Reduced Motion enabled", "Đã bật Giảm chuyển động")
+                    : tr(is_vi(), "Reduced Motion disabled", "Đã tắt Giảm chuyển động"),
+                1500
+            );
+            return true;
+        }
+        case kSetUiScale: {
+            SnUiPrefs up = ui_prefs_;
+            const float scales[3] = {1.0f, 1.15f, 1.25f};
+            up.ui_scale = scales[std::clamp(h.arg, 0, 2)];
+            set_ui_prefs(up);
+            return true;
+        }
+        case kSetLinuxRenderer: {
+            SnUiPrefs up = ui_prefs_;
+            up.linux_renderer_pref = static_cast<uint32_t>(std::clamp(h.arg, 0, 2));
+            set_ui_prefs(up);
+            show_toast(
+                tr(is_vi(), "Saved Linux renderer preference (applies on next launch)", "Đã lưu bộ kết xuất Linux (áp dụng khi khởi động lại)"),
+                2200
+            );
+            return true;
+        }
         case kSetHoldToShape:
             sn_settings_set_hold_to_shape(engine_, !ts.hold_to_shape_enabled, ts.hold_to_shape_ms);
             save_settings();
@@ -1037,7 +1159,7 @@ void SwiftNoteApp::render_security_modal(IGpuRenderer& r) {
     popover_hits_.clear();
     const bool dark_ui = effective_dark_ui();
     const bool vi = is_vi();
-    const UiTheme thm = make_ui_theme(dark_ui);
+    const UiTheme thm = current_ui_theme();
 
     const float scrim_a = (dark_ui ? 0.62f : 0.34f) * flyout_anim_;
     r.fill_rect({0.0f, 0.0f, viewport_w_, viewport_h_}, {0.04f, 0.05f, 0.08f, scrim_a});
@@ -1428,7 +1550,7 @@ void SwiftNoteApp::render_unsaved_modal(IGpuRenderer& r) {
     popover_hits_.clear();
     const bool dark_ui = effective_dark_ui();
     const bool vi = is_vi();
-    const UiTheme thm = make_ui_theme(dark_ui);
+    const UiTheme thm = current_ui_theme();
 
     const float scrim_a = (dark_ui ? 0.62f : 0.36f) * flyout_anim_;
     r.fill_rect({0.0f, 0.0f, viewport_w_, viewport_h_}, {0.04f, 0.05f, 0.08f, scrim_a});

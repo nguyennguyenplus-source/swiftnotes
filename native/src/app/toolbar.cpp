@@ -80,6 +80,12 @@ enum PopHitKind : int {
     kHitFileSplitView,
     kHitFileAudioRecord,
     kHitFileCopyPdfText,
+    kHitFileNewTab,
+    kHitFileNewWindow,
+    kHitFilePrint,
+    kHitTabSelect,
+    kHitTabClose,
+    kHitTabAdd,
 };
 
 constexpr SnColor kQuickPalette[12] = {
@@ -309,7 +315,7 @@ void SwiftNoteApp::layout_toolbar() {
 void SwiftNoteApp::render_toolbar(IGpuRenderer& r) {
     const bool bb = is_blackboard();
     const bool dark_ui = effective_dark_ui();
-    const UiTheme thm = make_ui_theme(dark_ui);
+    const UiTheme thm = current_ui_theme();
     const bool floating = is_floating_pill();
 
     SnToolState ts{};
@@ -592,33 +598,39 @@ void SwiftNoteApp::render_toolbar(IGpuRenderer& r) {
 }
 
 bool SwiftNoteApp::handle_toolbar_click(float sx, float sy, bool right_click) {
+    for (const auto& item : toolbar_items_) {
+        if (!item.rect.contains(sx, sy)) continue;
+        activate_toolbar_action(item.action_id, right_click);
+        return true;
+    }
+    return false;
+}
+
+void SwiftNoteApp::activate_toolbar_action(int action_id, bool right_click) {
     SnToolState ts{};
     sn_tool_get_state(engine_, &ts);
 
-    for (const auto& item : toolbar_items_) {
-        if (!item.rect.contains(sx, sy)) continue;
-
-        if (item.action_id >= kActPenSlotBase && item.action_id < kActPenSlotBase + static_cast<int>(SN_MAX_PEN_SLOTS)) {
-            const uint32_t slot = static_cast<uint32_t>(item.action_id - kActPenSlotBase);
-            const bool was_active = (ts.active_tool == SN_TOOL_PEN && ts.active_pen_slot == slot);
-            sn_tool_select_pen_slot(engine_, slot);
-            sync_hsv_from_active_slot();
-            save_settings();
-            if (was_active || right_click) {
-                open_flyout(FlyoutKind::PenConfig);
-            } else {
-                open_flyout_ = FlyoutKind::None;
-            }
-            return true;
+    if (action_id >= kActPenSlotBase && action_id < kActPenSlotBase + static_cast<int>(SN_MAX_PEN_SLOTS)) {
+        const uint32_t slot = static_cast<uint32_t>(action_id - kActPenSlotBase);
+        const bool was_active = (ts.active_tool == SN_TOOL_PEN && ts.active_pen_slot == slot);
+        sn_tool_select_pen_slot(engine_, slot);
+        sync_hsv_from_active_slot();
+        save_settings();
+        if (was_active || right_click) {
+            open_flyout(FlyoutKind::PenConfig);
+        } else {
+            open_flyout_ = FlyoutKind::None;
         }
+        return;
+    }
 
-        switch (item.action_id) {
+    switch (action_id) {
         case kActLogo:
             open_flyout(FlyoutKind::RecentNotes);
-            return true;
+            return;
         case kActFileMenu:
             open_flyout(FlyoutKind::MainMenu);
-            return true;
+            return;
         case kActPenConfig:
             if (ts.active_tool != SN_TOOL_PEN && !right_click) {
                 sn_tool_set_active(engine_, SN_TOOL_PEN);
@@ -626,7 +638,7 @@ bool SwiftNoteApp::handle_toolbar_click(float sx, float sy, bool right_click) {
             } else {
                 open_flyout(FlyoutKind::PenConfig);
             }
-            return true;
+            return;
         case kActAddPenSlot: {
             SnBrushStyle fresh{};
             fresh.kind = SN_BRUSH_PEN;
@@ -645,7 +657,7 @@ bool SwiftNoteApp::handle_toolbar_click(float sx, float sy, bool right_click) {
                 open_flyout(FlyoutKind::PenConfig);
                 show_toast(tr(is_vi(), "Added pen slot", "Đã thêm khe bút mới"), 1300);
             }
-            return true;
+            return;
         }
         case kActSelect: {
             const bool is_sel_tool = (ts.active_tool == SN_TOOL_SELECT || ts.active_tool == SN_TOOL_LASSO);
@@ -655,15 +667,15 @@ bool SwiftNoteApp::handle_toolbar_click(float sx, float sy, bool right_click) {
                 sn_tool_set_active(engine_, select_mode_is_lasso_ ? SN_TOOL_LASSO : SN_TOOL_SELECT);
                 open_flyout_ = FlyoutKind::None;
             }
-            return true;
+            return;
         }
         case kActShapes:
             open_flyout(FlyoutKind::ShapePicker);
-            return true;
+            return;
         case kActText:
             open_flyout_ = FlyoutKind::None;
             sn_tool_set_active(engine_, SN_TOOL_TEXT);
-            return true;
+            return;
         case kActEraser:
             if (ts.active_tool == SN_TOOL_ERASER || right_click) {
                 open_flyout(FlyoutKind::EraserConfig);
@@ -671,19 +683,19 @@ bool SwiftNoteApp::handle_toolbar_click(float sx, float sy, bool right_click) {
                 sn_tool_set_active(engine_, SN_TOOL_ERASER);
                 open_flyout_ = FlyoutKind::None;
             }
-            return true;
+            return;
         case kActLasso:
             open_flyout_ = FlyoutKind::None;
             sn_tool_set_active(engine_, SN_TOOL_LASSO);
-            return true;
+            return;
         case kActInkMode:
             sn_tool_set_active(engine_, SN_TOOL_PEN);
             open_flyout(FlyoutKind::InkMode);
-            return true;
+            return;
         case kActSpacer:
             open_flyout_ = FlyoutKind::None;
             sn_tool_set_active(engine_, SN_TOOL_SPACER);
-            return true;
+            return;
         case kActRuler:
             open_flyout_ = FlyoutKind::None;
             ruler_.visible = !ruler_.visible;
@@ -691,7 +703,7 @@ bool SwiftNoteApp::handle_toolbar_click(float sx, float sy, bool right_click) {
                 ruler_.center_x = camera_.scroll_x;
                 ruler_.center_y = camera_.scroll_y + (viewport_h_ - canvas_top_y()) * 0.45 / camera_.zoom;
             }
-            return true;
+            return;
         case kActLaser: {
             open_flyout_ = FlyoutKind::None;
             if (ts.active_tool == SN_TOOL_LASER) {
@@ -709,43 +721,224 @@ bool SwiftNoteApp::handle_toolbar_click(float sx, float sy, bool right_click) {
             } else {
                 sn_tool_set_active(engine_, SN_TOOL_LASER);
             }
-            return true;
+            return;
         }
         case kActUndo:
             open_flyout_ = FlyoutKind::None;
             action_undo();
-            return true;
+            return;
         case kActRedo:
             open_flyout_ = FlyoutKind::None;
             action_redo();
-            return true;
+            return;
         case kActPaper:
             open_flyout(FlyoutKind::PaperConfig);
-            return true;
+            return;
         case kActBlackboard:
             open_flyout_ = FlyoutKind::None;
             action_toggle_blackboard();
-            return true;
+            return;
         case kActPageCounter:
             open_flyout(FlyoutKind::Pages);
-            return true;
+            return;
         case kActAddPage:
             open_flyout_ = FlyoutKind::None;
             action_add_page();
-            return true;
+            return;
         case kActSidebar:
             open_flyout_ = FlyoutKind::None;
             action_toggle_sidebar();
-            return true;
+            return;
         case kActSettings:
             open_flyout(FlyoutKind::Settings);
-            return true;
+            return;
         default:
             break;
-        }
     }
     open_flyout_ = FlyoutKind::None;
-    return true;
+}
+
+void SwiftNoteApp::render_tab_strip(IGpuRenderer& r) {
+    tab_strip_hits_.clear();
+    if (!has_tab_strip()) {
+        tab_strip_rect_ = {};
+        return;
+    }
+
+    const UiTheme thm = current_ui_theme();
+    const bool vi = is_vi();
+    const float y = is_floating_pill() ? (kFloatingPillTop + kFloatingPillHeight + 6.0f) : kPureTopBarHeight;
+    tab_strip_rect_ = {0.0f, y, viewport_w_, kTabStripHeight};
+
+    r.fill_rect(tab_strip_rect_, thm.grouped_bg);
+    r.draw_line(0.0f, tab_strip_rect_.bottom() - 0.5f, viewport_w_, tab_strip_rect_.bottom() - 0.5f, thm.divider, 1.0f, false);
+
+    const float pad_x = 10.0f;
+    const float add_w = 26.0f;
+    const float avail_w = std::max(120.0f, viewport_w_ - pad_x * 2.0f - add_w - 8.0f);
+    const size_t n = tabs_.size();
+    const float tab_w = std::clamp(avail_w / static_cast<float>(std::max<size_t>(1, n)) - 4.0f, 96.0f, 200.0f);
+    float x = pad_x;
+
+    for (size_t i = 0; i < n; ++i) {
+        const RectF rc{x, y + 3.0f, tab_w, kTabStripHeight - 6.0f};
+        const bool active = (i == active_tab_idx_);
+        const bool hov = rc.contains(hover_sx_, hover_sy_);
+
+        if (active) {
+            r.fill_rounded_rect(rc, 7.0f, thm.card_bg);
+            r.stroke_rounded_rect(rc, 7.0f, ui_prefs_.high_contrast ? thm.accent : thm.divider, ui_prefs_.high_contrast ? 1.5f : 0.9f);
+        } else if (hov) {
+            r.fill_rounded_rect(rc, 7.0f, thm.hover_bg);
+        }
+
+        // Resolve tab display title + dirty indicator
+        std::string title;
+        bool dirty = false;
+        SnEngine* te = (i == active_tab_idx_) ? engine_ : tabs_[i].engine;
+        const std::string& fpath = (i == active_tab_idx_) ? current_file_path_ : tabs_[i].file_path;
+        if (!fpath.empty()) {
+            const size_t slash = fpath.find_last_of("\\/");
+            title = (slash == std::string::npos) ? fpath : fpath.substr(slash + 1);
+            const size_t dot = title.find_last_of('.');
+            if (dot != std::string::npos && dot > 0) title = title.substr(0, dot);
+        } else if (te) {
+            char tbuf[96]{};
+            sn_doc_get_title(te, tbuf, sizeof(tbuf));
+            title = tbuf[0] ? std::string(tbuf) : std::string(tr(vi, "Untitled", "Chưa đặt tên"));
+        }
+        if (te) {
+            SnToolState ts_i{};
+            sn_tool_get_state(te, &ts_i);
+            dirty = ts_i.dirty;
+        }
+        if (dirty) {
+            title = "• " + title;
+        }
+        if (title.size() > 22) {
+            title.resize(21);
+            title += "…";
+        }
+
+        const RectF close_rc{rc.right() - 21.0f, rc.y + 3.0f, 18.0f, rc.h - 6.0f};
+        const RectF select_rc{rc.x, rc.y, std::max(24.0f, rc.w - 22.0f), rc.h};
+        tab_strip_hits_.push_back({close_rc, kHitTabClose, static_cast<int>(i)});
+        tab_strip_hits_.push_back({select_rc, kHitTabSelect, static_cast<int>(i)});
+
+        r.draw_text(
+            title,
+            {rc.x + 9.0f, rc.y, std::max(20.0f, rc.w - 30.0f), rc.h},
+            11.2f * ui_font_scale(),
+            active ? thm.text_primary : thm.text_secondary,
+            active,
+            0
+        );
+
+        if (close_rc.contains(hover_sx_, hover_sy_)) {
+            r.fill_circle(close_rc.x + close_rc.w * 0.5f, close_rc.y + close_rc.h * 0.5f, 8.0f, thm.hover_bg);
+        }
+        r.draw_icon(ToolbarIcon::Close, {close_rc.x + 4.0f, close_rc.y + 4.0f, 10.0f, 10.0f}, thm.text_secondary, false);
+        x += tab_w + 4.0f;
+    }
+
+    if (n < kMaxDocumentTabs && x + add_w <= viewport_w_ - 6.0f) {
+        const RectF add_rc{x + 2.0f, y + 3.0f, add_w, kTabStripHeight - 6.0f};
+        tab_strip_hits_.push_back({add_rc, kHitTabAdd, 0});
+        if (add_rc.contains(hover_sx_, hover_sy_)) {
+            r.fill_rounded_rect(add_rc, 7.0f, thm.hover_bg);
+        }
+        r.draw_icon(ToolbarIcon::Plus, {add_rc.x + 6.0f, add_rc.y + 5.0f, 14.0f, 14.0f}, thm.text_primary, false);
+    }
+}
+
+bool SwiftNoteApp::handle_tab_strip_click(float sx, float sy) {
+    for (const auto& h : tab_strip_hits_) {
+        if (!h.rect.contains(sx, sy)) continue;
+        if (h.kind == kHitTabClose) {
+            action_close_tab(static_cast<size_t>(h.arg));
+            return true;
+        }
+        if (h.kind == kHitTabSelect) {
+            action_switch_tab(static_cast<size_t>(h.arg));
+            return true;
+        }
+        if (h.kind == kHitTabAdd) {
+            action_new_tab();
+            return true;
+        }
+    }
+    return false;
+}
+
+void SwiftNoteApp::render_focus_ring(IGpuRenderer& r) {
+    if (!keyboard_focus_active_) return;
+    const UiTheme thm = current_ui_theme();
+    RectF target{};
+    if (open_flyout_ != FlyoutKind::None && focused_flyout_idx_ >= 0 &&
+        static_cast<size_t>(focused_flyout_idx_) < popover_hits_.size()) {
+        target = popover_hits_[static_cast<size_t>(focused_flyout_idx_)].rect;
+    } else if (focused_toolbar_idx_ >= 0 &&
+               static_cast<size_t>(focused_toolbar_idx_) < toolbar_items_.size()) {
+        target = toolbar_items_[static_cast<size_t>(focused_toolbar_idx_)].rect;
+    } else {
+        return;
+    }
+    const RectF ring{target.x - 2.0f, target.y - 2.0f, target.w + 4.0f, target.h + 4.0f};
+    r.stroke_rounded_rect(ring, 9.0f, thm.accent, ui_prefs_.high_contrast ? 3.0f : 2.2f);
+}
+
+bool SwiftNoteApp::handle_keyboard_focus_key(uint32_t key, bool shift) {
+    constexpr uint32_t kLeft = 0x25;
+    constexpr uint32_t kUp = 0x26;
+    constexpr uint32_t kRight = 0x27;
+    constexpr uint32_t kDown = 0x28;
+    constexpr uint32_t kEnter = 0x0D;
+    constexpr uint32_t kSpace = 0x20;
+    constexpr uint32_t kTab = 0x09;
+
+    const bool in_flyout = (open_flyout_ != FlyoutKind::None && !popover_hits_.empty());
+    if (key == kLeft || key == kUp || (key == kTab && shift)) {
+        if (in_flyout) {
+            const int n = static_cast<int>(popover_hits_.size());
+            focused_flyout_idx_ = (focused_flyout_idx_ <= 0) ? (n - 1) : (focused_flyout_idx_ - 1);
+        } else if (!toolbar_items_.empty()) {
+            const int n = static_cast<int>(toolbar_items_.size());
+            focused_toolbar_idx_ = (focused_toolbar_idx_ <= 0) ? (n - 1) : (focused_toolbar_idx_ - 1);
+        }
+        return true;
+    }
+    if (key == kRight || key == kDown || (key == kTab && !shift)) {
+        if (in_flyout) {
+            const int n = static_cast<int>(popover_hits_.size());
+            focused_flyout_idx_ = (focused_flyout_idx_ + 1) % n;
+        } else if (!toolbar_items_.empty()) {
+            const int n = static_cast<int>(toolbar_items_.size());
+            focused_toolbar_idx_ = (focused_toolbar_idx_ + 1) % n;
+        }
+        return true;
+    }
+    if (key == kEnter || key == kSpace) {
+        if (in_flyout && focused_flyout_idx_ >= 0 &&
+            static_cast<size_t>(focused_flyout_idx_) < popover_hits_.size()) {
+            const RectF rc = popover_hits_[static_cast<size_t>(focused_flyout_idx_)].rect;
+            const float cx = rc.x + rc.w * 0.5f;
+            const float cy = rc.y + rc.h * 0.5f;
+            if (open_flyout_ == FlyoutKind::Settings) {
+                (void)handle_settings_modal_click(cx, cy);
+            } else {
+                (void)handle_flyout_click(cx, cy, false);
+            }
+            if (open_flyout_ == FlyoutKind::None) focused_flyout_idx_ = -1;
+            return true;
+        }
+        if (focused_toolbar_idx_ >= 0 &&
+            static_cast<size_t>(focused_toolbar_idx_) < toolbar_items_.size()) {
+            activate_toolbar_action(toolbar_items_[static_cast<size_t>(focused_toolbar_idx_)].action_id, false);
+            focused_flyout_idx_ = (open_flyout_ != FlyoutKind::None) ? 0 : -1;
+            return true;
+        }
+    }
+    return false;
 }
 
 void SwiftNoteApp::render_flyout(IGpuRenderer& r) {
@@ -753,7 +946,7 @@ void SwiftNoteApp::render_flyout(IGpuRenderer& r) {
     const bool bb = is_blackboard();
     const bool dark_ui = effective_dark_ui();
     const bool vi = is_vi();
-    const UiTheme thm = make_ui_theme(dark_ui);
+    const UiTheme thm = current_ui_theme();
     SnToolState ts{};
     sn_tool_get_state(engine_, &ts);
 
@@ -946,17 +1139,20 @@ void SwiftNoteApp::render_flyout(IGpuRenderer& r) {
             }
         }
     } else if (open_flyout_ == FlyoutKind::MainMenu) {
-        const float card_h = bb ? 506.0f : 444.0f;
+        const float card_h = bb ? 598.0f : 536.0f;
         begin_card({pill_left_rect_.x + 34.0f, pop_top, 316.0f, card_h});
         float y = flyout_rect_.y + 8.0f;
         const float ix = flyout_rect_.x + 8.0f;
         const float iw = flyout_rect_.w - 16.0f;
         draw_row({ix, y, iw, 30.0f}, tr(vi, "New Note", "Ghi chú mới"), kHitFileNew, 0, false, false, "Ctrl+N"); y += 31.0f;
+        draw_row({ix, y, iw, 30.0f}, tr(vi, "New Document Tab", "Mở tab ghi chú mới"), kHitFileNewTab, 0, false, false, "Ctrl+T"); y += 31.0f;
+        draw_row({ix, y, iw, 30.0f}, tr(vi, "New Window", "Mở cửa sổ mới"), kHitFileNewWindow, 0, false, false, "Ctrl+Shift+N"); y += 31.0f;
         draw_row({ix, y, iw, 30.0f}, tr(vi, "Open .swnote / PDF / XOPP...", "Mở .swnote / PDF / XOPP..."), kHitFileOpen, 0, false, false, "Ctrl+O"); y += 31.0f;
         y += 4.0f;
         r.draw_line(ix + 6.0f, y - 2.0f, ix + iw - 6.0f, y - 2.0f, thm.divider, 1.0f, false);
         y += 4.0f;
         draw_row({ix, y, iw, 30.0f}, tr(vi, "Save Swift note (.swnote)", "Lưu Swift note (.swnote)"), kHitFileSaveSwnote, 0, false, false, "Ctrl+S"); y += 31.0f;
+        draw_row({ix, y, iw, 30.0f}, tr(vi, "Print Document...", "In tài liệu..."), kHitFilePrint, 0, false, false, "Ctrl+P"); y += 31.0f;
         const bool is_enc_doc = sn_doc_is_encrypted(engine_);
         draw_row(
             {ix, y, iw, 30.0f},
@@ -1351,7 +1547,7 @@ void SwiftNoteApp::render_flyout(IGpuRenderer& r) {
         r.draw_text(tr(vi, "Additive Multi-Select (+ Add)", "Chọn gộp nhiều đối tượng"), {mrc.x + 10.0f, mrc.y, mrc.w - 58.0f, mrc.h}, 12.0f, thm.text_primary, false, 0);
         r.draw_toggle_switch({mrc.right() - 44.0f, mrc.y + 4.5f, 40.0f, 23.0f}, multi_select_additive_mode_ ? 1.0f : 0.0f, dark_ui);
     } else if (open_flyout_ == FlyoutKind::ShapePicker) {
-        begin_card({pill_center_rect_.right() - 220.0f, pop_top, 316.0f, 362.0f});
+        begin_card({pill_center_rect_.right() - 220.0f, pop_top, 316.0f, 306.0f});
         float y = flyout_rect_.y + 12.0f;
         const float ix = flyout_rect_.x + 12.0f;
         const float iw = flyout_rect_.w - 24.0f;
@@ -1373,38 +1569,36 @@ void SwiftNoteApp::render_flyout(IGpuRenderer& r) {
         r.draw_text(tr(vi, "STEM & 3D Shapes (G)", "Hình học STEM & 3D (G)"), {ix + 2.0f, y, iw, 18.0f}, 12.0f, thm.text_secondary, true, 0);
         y += 24.0f;
 
-        struct ShapeItem { uint32_t kind; const char* en; const char* vn; };
-        const ShapeItem items[14] = {
-            {SN_SHAPE_LINE,           "Line",      "Đoạn thẳng"},
-            {SN_SHAPE_ARROW,          "Arrow",     "Mũi tên"},
-            {SN_SHAPE_DOUBLE_ARROW,   "2-Arrow",   "2 đầu"},
-            {SN_SHAPE_RECTANGLE,      "Rect",      "Chữ nhật"},
-            {SN_SHAPE_ELLIPSE,        "Ellipse",   "Hình tròn"},
-            {SN_SHAPE_TRIANGLE_ISO,   "Triangle",  "Tam giác"},
-            {SN_SHAPE_TRIANGLE_RIGHT, "Right Tri", "Vuông"},
-            {SN_SHAPE_DIAMOND,        "Diamond",   "Hình thoi"},
-            {SN_SHAPE_PARALLELOGRAM,  "Parallel",  "Bình hành"},
-            {SN_SHAPE_PENTAGON,       "Pentagon",  "Ngũ giác"},
-            {SN_SHAPE_HEXAGON,        "Hexagon",   "Lục giác"},
-            {SN_SHAPE_AXES_2D,        "Axes 2D",   "Trục Oxy"},
-            {SN_SHAPE_CUBE_3D,        "3D Prism",  "Lập phương"},
-            {SN_SHAPE_PYRAMID_3D,     "Pyramid",   "Hình chóp"},
+        constexpr uint32_t kShapeKinds[14] = {
+            SN_SHAPE_LINE,
+            SN_SHAPE_ARROW,
+            SN_SHAPE_DOUBLE_ARROW,
+            SN_SHAPE_RECTANGLE,
+            SN_SHAPE_ELLIPSE,
+            SN_SHAPE_TRIANGLE_ISO,
+            SN_SHAPE_TRIANGLE_RIGHT,
+            SN_SHAPE_DIAMOND,
+            SN_SHAPE_PARALLELOGRAM,
+            SN_SHAPE_PENTAGON,
+            SN_SHAPE_HEXAGON,
+            SN_SHAPE_AXES_2D,
+            SN_SHAPE_CUBE_3D,
+            SN_SHAPE_PYRAMID_3D,
         };
 
         const float gap = 6.0f;
         const float cw = (iw - gap * 3.0f) / 4.0f;
-        const float ch = 58.0f;
+        const float ch = 44.0f;
         for (int i = 0; i < 14; ++i) {
             const int row = i / 4;
             const int col = i % 4;
             const RectF cr{ix + col * (cw + gap), y + row * (ch + gap), cw, ch};
-            popover_hits_.push_back({cr, kHitShapeKind, static_cast<int>(items[i].kind)});
-            const bool sel = (active_shape_kind_ == items[i].kind);
+            popover_hits_.push_back({cr, kHitShapeKind, static_cast<int>(kShapeKinds[i])});
+            const bool sel = (active_shape_kind_ == kShapeKinds[i]);
             const bool hov = cr.contains(hover_sx_, hover_sy_);
             r.fill_rounded_rect(cr, 8.0f, sel ? thm.active_tint : (hov ? thm.hover_bg : thm.grouped_bg));
             r.stroke_rounded_rect(cr, 8.0f, sel ? thm.accent : thm.divider, sel ? 1.6f : 0.8f);
-            r.draw_shape_glyph(items[i].kind, {cr.x + 12.0f, cr.y + 4.0f, cr.w - 24.0f, 34.0f}, sel ? thm.accent : thm.text_primary);
-            r.draw_text(vi ? items[i].vn : items[i].en, {cr.x + 2.0f, cr.bottom() - 18.0f, cr.w - 4.0f, 16.0f}, 9.8f, sel ? thm.accent : thm.text_secondary, sel, 1);
+            r.draw_shape_glyph(kShapeKinds[i], {cr.x + 12.0f, cr.y + 6.0f, cr.w - 24.0f, cr.h - 12.0f}, sel ? thm.accent : thm.text_primary);
         }
     } else if (open_flyout_ == FlyoutKind::EraserConfig) {
         begin_card({pill_center_rect_.right() - 220.0f, pop_top, 268.0f, 232.0f});
@@ -1524,6 +1718,18 @@ bool SwiftNoteApp::handle_flyout_click(float sx, float sy, bool right_click) {
         case kHitFileNew:
             open_flyout_ = FlyoutKind::None;
             action_new_note();
+            return true;
+        case kHitFileNewTab:
+            open_flyout_ = FlyoutKind::None;
+            action_new_tab();
+            return true;
+        case kHitFileNewWindow:
+            open_flyout_ = FlyoutKind::None;
+            action_new_window();
+            return true;
+        case kHitFilePrint:
+            open_flyout_ = FlyoutKind::None;
+            action_print_document();
             return true;
         case kHitFileOpen:
             open_flyout_ = FlyoutKind::None;

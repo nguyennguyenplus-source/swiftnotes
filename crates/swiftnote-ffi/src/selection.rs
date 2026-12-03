@@ -5,11 +5,11 @@
 use std::collections::HashSet;
 
 use swiftnote_core::{
-    Color, Command, Document, ImageEntity, ImageId, PageId, PagePoint, Rect, ShapeEntity, ShapeId,
-    Stroke, StrokeId, TextEntity, TextId,
+    BrushKind, Color, Command, DirtyRegion, Document, ImageEntity, ImageId, PageId, PagePoint,
+    Rect, ShapeEntity, ShapeId, Stroke, StrokeId, TextEntity, TextId,
 };
 
-use crate::engine::{ActiveSelection, SelectedImage, SnEngine};
+use crate::engine::{ActiveSelection, SelectedImage, SelectionColorSnapshot, SnEngine};
 use crate::guard::ffi_guard;
 use crate::types::{
     point_in_polygon, sanitized_canvas, SnColor, SnDirtyResult, SnPoint2D, SnRect, SnSelectionInfo,
@@ -571,6 +571,7 @@ pub extern "C" fn sn_selection_clear(engine: *mut SnEngine) {
         };
         eng.selection = None;
         eng.selected_image = None;
+        eng.selection_color_snapshot = None;
         eng.lasso_polygon.clear();
         eng.lasso_page_id = None;
     })
@@ -1114,29 +1115,152 @@ pub extern "C" fn sn_selection_transform_end(engine: *mut SnEngine) -> SnDirtyRe
     })
 }
 
+fn resolved_stroke_recolor(orig_style: &swiftnote_core::BrushStyle, col: Color) -> Color {
+    let is_hl = matches!(
+        orig_style.kind,
+        BrushKind::HighlighterRound | BrushKind::HighlighterSquare
+    );
+    let alpha = if is_hl && col.a == 255 {
+        orig_style.color.a
+    } else {
+        col.a
+    };
+    Color::rgba(col.r, col.g, col.b, alpha)
+}
+
 #[no_mangle]
-pub extern "C" fn sn_selection_set_color(engine: *mut SnEngine, color: SnColor) -> SnDirtyResult {
+pub extern "C" fn sn_selection_set_color_ex(
+    engine: *mut SnEngine,
+    color: SnColor,
+    commit_undo: bool,
+) -> SnDirtyResult {
     ffi_guard(|| {
         // SAFETY: C-ABI caller passes a valid aligned pointer (or null, checked immediately).
         let Some(eng) = (unsafe { engine.as_mut() }) else {
             return SnDirtyResult::default();
         };
         let Some(sel) = eng.selection.as_ref() else {
+            eng.selection_color_snapshot = None;
             return SnDirtyResult::default();
         };
         let page_id = sel.page_id;
+        let stroke_ids: Vec<StrokeId> = sel.stroke_ids.iter().copied().collect();
+        let shape_ids: Vec<ShapeId> = sel.shape_ids.iter().copied().collect();
+        let text_ids: Vec<TextId> = sel.text_ids.iter().copied().collect();
         let col: Color = color.into();
+
+        if !commit_undo {
+            // Capture original pre-drag snapshot once so pointer-up commits 1 atomic Undo step!
+            if eng
+                .selection_color_snapshot
+                .as_ref()
+                .is_none_or(|s| s.page_id != page_id)
+            {
+                if let Some(page) = eng.doc.page(page_id) {
+                    let strokes = stroke_ids
+                        .iter()
+                        .filter_map(|&id| page.get_stroke(id).cloned())
+                        .collect();
+                    let shapes = shape_ids
+                        .iter()
+                        .filter_map(|&id| page.get_shape(id).cloned())
+                        .collect();
+                    let texts = text_ids
+                        .iter()
+                        .filter_map(|&id| page.get_text(id).cloned())
+                        .collect();
+                    eng.selection_color_snapshot = Some(SelectionColorSnapshot {
+                        page_id,
+                        strokes,
+                        shapes,
+                        texts,
+                    });
+                }
+            }
+            let Ok(page) = eng.doc.page_mut(page_id) else {
+                return SnDirtyResult::default();
+            };
+            let mut changed = false;
+            let mut dirty_bounds: Option<Rect> = None;
+            let mut updated_strokes = Vec::with_capacity(stroke_ids.len());
+            for &sid in &stroke_ids {
+                if let Some(mut st) = page.remove_stroke(sid) {
+                    st.style.color = resolved_stroke_recolor(&st.style, col);
+                    dirty_bounds = Some(match dirty_bounds {
+                        Some(b) => b.union(st.bounds),
+                        None => st.bounds,
+                    });
+                    updated_strokes.push(st);
+                    changed = true;
+                }
+            }
+            for st in updated_strokes {
+                page.insert_stroke(st);
+            }
+            for &sh_id in &shape_ids {
+                if let Some(mut sh) = page.get_shape(sh_id).cloned() {
+                    sh.stroke_color = col;
+                    if sh.fill_color.a > 10 {
+                        sh.fill_color = Color::rgba(col.r, col.g, col.b, sh.fill_color.a);
+                    }
+                    let b = sh.bounds();
+                    let _ = page.insert_shape(sh);
+                    dirty_bounds = Some(match dirty_bounds {
+                        Some(acc) => acc.union(b),
+                        None => b,
+                    });
+                    changed = true;
+                }
+            }
+            for &tx_id in &text_ids {
+                if let Some(mut tx) = page.get_text(tx_id).cloned() {
+                    tx.color = col;
+                    let b = tx.bounds();
+                    let _ = page.insert_text(tx);
+                    dirty_bounds = Some(match dirty_bounds {
+                        Some(acc) => acc.union(b),
+                        None => b,
+                    });
+                    changed = true;
+                }
+            }
+            if !changed {
+                return SnDirtyResult::default();
+            }
+            let rect = dirty_bounds
+                .unwrap_or_else(|| Rect::from_xywh(0.0, 0.0, page.size.width, page.size.height));
+            return eng.dirty_from_region(Some(DirtyRegion { page_id, rect }));
+        }
+
+        // Commit path: restore pre-drag snapshot if live-dragging so UndoStack records exact before -> after!
+        let snap = eng.selection_color_snapshot.take();
+        if let Some(ref s) = snap {
+            if s.page_id == page_id {
+                if let Ok(page) = eng.doc.page_mut(page_id) {
+                    for st in &s.strokes {
+                        let _ = page.remove_stroke(st.id);
+                        page.insert_stroke(st.clone());
+                    }
+                    for sh in &s.shapes {
+                        let _ = page.insert_shape(sh.clone());
+                    }
+                    for tx in &s.texts {
+                        let _ = page.insert_text(tx.clone());
+                    }
+                }
+            }
+        }
+
         let Some(page) = eng.doc.page(page_id) else {
             return SnDirtyResult::default();
         };
         let mut cmds: Vec<Command> = Vec::new();
         let mut orig_strokes = Vec::new();
         let mut new_strokes = Vec::new();
-        for &sid in &sel.stroke_ids {
+        for &sid in &stroke_ids {
             if let Some(orig) = page.get_stroke(sid).cloned() {
                 let mut st = orig.clone();
-                let alpha = st.style.color.a;
-                st.style.color = Color::rgba(col.r, col.g, col.b, alpha);
+                st.style.color = resolved_stroke_recolor(&orig.style, col);
                 orig_strokes.push(orig);
                 new_strokes.push(st);
             }
@@ -1148,10 +1272,13 @@ pub extern "C" fn sn_selection_set_color(engine: *mut SnEngine, color: SnColor) 
                 added: new_strokes,
             });
         }
-        for &sh_id in &sel.shape_ids {
+        for &sh_id in &shape_ids {
             if let Some(before) = page.get_shape(sh_id).cloned() {
                 let mut after = before.clone();
-                after.stroke_color = Color::rgba(col.r, col.g, col.b, 255);
+                after.stroke_color = col;
+                if after.fill_color.a > 10 {
+                    after.fill_color = Color::rgba(col.r, col.g, col.b, after.fill_color.a);
+                }
                 cmds.push(Command::UpsertShape {
                     page_id,
                     before: Some(before),
@@ -1159,10 +1286,10 @@ pub extern "C" fn sn_selection_set_color(engine: *mut SnEngine, color: SnColor) 
                 });
             }
         }
-        for &tx_id in &sel.text_ids {
+        for &tx_id in &text_ids {
             if let Some(before) = page.get_text(tx_id).cloned() {
                 let mut after = before.clone();
-                after.color = Color::rgba(col.r, col.g, col.b, 255);
+                after.color = col;
                 cmds.push(Command::UpsertText {
                     page_id,
                     before: Some(before),
@@ -1183,6 +1310,11 @@ pub extern "C" fn sn_selection_set_color(engine: *mut SnEngine, color: SnColor) 
             Err(_) => SnDirtyResult::default(),
         }
     })
+}
+
+#[no_mangle]
+pub extern "C" fn sn_selection_set_color(engine: *mut SnEngine, color: SnColor) -> SnDirtyResult {
+    sn_selection_set_color_ex(engine, color, true)
 }
 
 #[no_mangle]

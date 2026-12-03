@@ -118,7 +118,7 @@ void SwiftNoteApp::render_sidebar(IGpuRenderer& r) {
     if (!engine_ || sidebar_visual_w_ <= 1.0f) return;
 
     const bool dark_ui = effective_dark_ui();
-    const UiTheme thm = make_ui_theme(dark_ui);
+    const UiTheme thm = current_ui_theme();
     const float top = top_chrome_clearance();
 
     const RectF panel{0.0f, top, sidebar_visual_w_, std::max(1.0f, viewport_h_ - top)};

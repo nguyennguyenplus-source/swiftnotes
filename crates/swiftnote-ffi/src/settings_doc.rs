@@ -15,7 +15,7 @@ use crate::guard::{cstr_to_str, ffi_guard};
 use crate::types::{
     decode_eraser_mode, decode_paper_template, decode_stabilizer, encode_eraser_mode,
     encode_paper_template, encode_stabilizer, sanitized_canvas, SnBrushStyle, SnColor,
-    SnDirtyResult, SnPageInfo, SnShortcuts, SnToolState, SN_INK_MODE_FREEHAND,
+    SnDirtyResult, SnPageInfo, SnShortcuts, SnToolState, SnUiPrefs, SN_INK_MODE_FREEHAND,
     SN_INK_MODE_INK_TO_SHAPE, SN_INK_MODE_STRAIGHT_LINE, SN_LANG_EN, SN_LANG_VI,
     SN_LAYOUT_FLOATING_PILL, SN_LAYOUT_PURE_TOP_BAR, SN_THEME_DARK, SN_THEME_LIGHT,
     SN_THEME_SYSTEM, SN_TOOL_ERASER, SN_TOOL_LASER, SN_TOOL_LASSO, SN_TOOL_PEN, SN_TOOL_SELECT,
@@ -163,6 +163,65 @@ pub extern "C" fn sn_settings_set_auto_save(engine: *mut SnEngine, enabled: bool
             return;
         };
         eng.auto_save_enabled = enabled;
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn sn_ui_prefs_get(engine: *const SnEngine, out_prefs: *mut SnUiPrefs) {
+    ffi_guard(|| {
+        // SAFETY: C-ABI caller passes valid aligned pointers (or null, checked immediately).
+        let (Some(eng), Some(out)) = (unsafe { engine.as_ref() }, unsafe { out_prefs.as_mut() })
+        else {
+            return;
+        };
+        *out = SnUiPrefs {
+            high_contrast: eng.high_contrast,
+            reduced_motion: eng.reduced_motion,
+            ui_scale: eng.ui_scale,
+            linux_renderer_pref: eng.linux_renderer_pref,
+        };
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn sn_ui_prefs_set(engine: *mut SnEngine, prefs: SnUiPrefs) {
+    ffi_guard(|| {
+        // SAFETY: C-ABI caller passes a valid aligned pointer (or null, checked immediately).
+        let Some(eng) = (unsafe { engine.as_mut() }) else {
+            return;
+        };
+        eng.high_contrast = prefs.high_contrast;
+        eng.reduced_motion = prefs.reduced_motion;
+        eng.ui_scale = if prefs.ui_scale.is_finite() {
+            prefs.ui_scale.clamp(1.0, 1.25)
+        } else {
+            1.0
+        };
+        eng.linux_renderer_pref = if prefs.linux_renderer_pref <= 2 {
+            prefs.linux_renderer_pref
+        } else {
+            0
+        };
+    })
+}
+
+/// Copies all user-level settings/preferences (tools, theme, shortcuts, accessibility, vault)
+/// from `src` to `dst` without touching `dst`'s open document, undo history, or dirty state.
+#[no_mangle]
+pub extern "C" fn sn_settings_copy_from(dst: *mut SnEngine, src: *const SnEngine) -> bool {
+    ffi_guard(|| {
+        // SAFETY: C-ABI caller passes distinct valid aligned pointers (or null / same, checked).
+        if dst.is_null() || src.is_null() || std::ptr::eq(dst as *const SnEngine, src) {
+            return false;
+        }
+        let (Some(dst_eng), Some(src_eng)) = (unsafe { dst.as_mut() }, unsafe { src.as_ref() })
+        else {
+            return false;
+        };
+        let exported = src_eng.export_settings();
+        dst_eng.apply_settings(exported);
+        dst_eng.active_tool = src_eng.active_tool;
+        true
     })
 }
 

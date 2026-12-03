@@ -1,9 +1,13 @@
+#include "platform/linux/linux_gpu_backend.hpp"
 #include "platform/linux/linux_pdf.hpp"
+#include "platform/linux/linux_print.hpp"
 #include "platform/linux/linux_renderer.hpp"
 #include "swiftnote/app.hpp"
 
+#include <fcntl.h>
 #include <gdk/gdkkeysyms.h>
 #include <gtk/gtk.h>
+#include <sys/file.h>
 
 #include <algorithm>
 #include <atomic>
@@ -67,6 +71,7 @@ uint32_t gdk_keyval_to_app_vk(guint keyval) noexcept {
     case GDK_KEY_Right:        return 0x27;
     case GDK_KEY_Down:         return 0x28;
     case GDK_KEY_Delete:       return 0x2E;
+    case GDK_KEY_F6:           return 0x75;
     case GDK_KEY_F11:          return 0x7A;
     case GDK_KEY_plus:
     case GDK_KEY_equal:        return 0xBB;
@@ -976,6 +981,21 @@ void on_activate_common(GtkApplication* gapp, LinuxWindowState* st) {
         const std::string dir = xdg_dir("XDG_STATE_HOME", ".local/state") + "/swiftnote";
         std::error_code ec;
         std::filesystem::create_directories(dir, ec);
+        // Non-blocking flock isolates secondary multi-window drafts from the primary recovery draft.
+        static int s_lock_fd = -1;
+        static bool s_is_secondary = false;
+        if (s_lock_fd < 0) {
+            const std::string lock_path = dir + "/recovery_draft.lock";
+            s_lock_fd = open(lock_path.c_str(), O_CREAT | O_RDWR, 0600);
+            if (s_lock_fd >= 0 && flock(s_lock_fd, LOCK_EX | LOCK_NB) != 0) {
+                s_is_secondary = true;
+                close(s_lock_fd);
+                s_lock_fd = -1;
+            }
+        }
+        if (s_is_secondary) {
+            return dir + "/recovery_draft_" + std::to_string(static_cast<long>(getpid())) + ".swnote";
+        }
         return dir + "/recovery_draft.swnote";
     };
     host.is_system_dark_mode = []() {
@@ -991,6 +1011,61 @@ void on_activate_common(GtkApplication* gapp, LinuxWindowState* st) {
             if (tn.find("dark") != std::string::npos || tn.find("Dark") != std::string::npos) dark = true;
         }
         return dark;
+    };
+    host.is_system_reduced_motion = []() {
+        gboolean anim = TRUE;
+        if (GtkSettings* s = gtk_settings_get_default()) {
+            g_object_get(s, "gtk-enable-animations", &anim, nullptr);
+        }
+        return anim == FALSE;
+    };
+    host.is_system_high_contrast = []() {
+        gchar* theme_name = nullptr;
+        if (GtkSettings* s = gtk_settings_get_default()) {
+            g_object_get(s, "gtk-theme-name", &theme_name, nullptr);
+        }
+        bool hc = false;
+        if (theme_name) {
+            std::string tn(theme_name);
+            g_free(theme_name);
+            if (tn.find("HighContrast") != std::string::npos || tn.find("highcontrast") != std::string::npos) {
+                hc = true;
+            }
+        }
+        return hc;
+    };
+    host.open_new_window = [](const std::string& path) {
+        char exe_buf[1024]{};
+        const ssize_t n = readlink("/proc/self/exe", exe_buf, sizeof(exe_buf) - 1);
+        if (n <= 0) return false;
+        exe_buf[n] = '\0';
+        std::vector<char*> argv;
+        std::string exe_str(exe_buf);
+        std::string flag("--new-window");
+        std::string arg_path = path;
+        argv.push_back(exe_str.data());
+        argv.push_back(flag.data());
+        if (!arg_path.empty()) argv.push_back(arg_path.data());
+        argv.push_back(nullptr);
+        GError* err = nullptr;
+        const gboolean ok = g_spawn_async(nullptr, argv.data(), nullptr, G_SPAWN_DEFAULT, nullptr, nullptr, nullptr, &err);
+        if (err) g_error_free(err);
+        return ok == TRUE;
+    };
+    host.print_pdf_file = [st](const std::string& pdf_path, const std::string& job_title) {
+        return print_linux_pdf_file(GTK_WINDOW(st->window), pdf_path, job_title);
+    };
+    host.announce_a11y = [st](const std::string& msg) {
+        if (!st->area || msg.empty()) return;
+        gtk_accessible_update_property(
+            GTK_ACCESSIBLE(st->area),
+            GTK_ACCESSIBLE_PROPERTY_LABEL,
+            msg.c_str(),
+            -1
+        );
+#if GTK_CHECK_VERSION(4, 14, 0)
+        gtk_accessible_announce(GTK_ACCESSIBLE(st->area), msg.c_str(), GTK_ACCESSIBLE_ANNOUNCEMENT_PRIORITY_POLITE);
+#endif
     };
     host.set_titlebar_dark = [](bool dark) {
         if (GtkSettings* s = gtk_settings_get_default()) {
@@ -1040,21 +1115,30 @@ void on_activate_common(GtkApplication* gapp, LinuxWindowState* st) {
 void on_open_files(GtkApplication* gapp, GFile** files, gint n_files, const gchar* /*hint*/, gpointer user_data) {
     auto* st = static_cast<LinuxWindowState*>(user_data);
     const bool already_open = (st->window != nullptr);
-    std::string requested_path;
-    if (n_files > 0 && files && files[0]) {
-        if (char* p = g_file_get_path(files[0])) {
-            requested_path = p;
-            g_free(p);
+    std::vector<std::string> requested_paths;
+    for (gint i = 0; i < n_files; ++i) {
+        if (files && files[i]) {
+            if (char* p = g_file_get_path(files[i])) {
+                requested_paths.emplace_back(p);
+                g_free(p);
+            }
         }
     }
     if (!already_open) {
-        st->startup_path = requested_path;
+        if (!requested_paths.empty()) st->startup_path = requested_paths[0];
         on_activate_common(gapp, st);
+        if (st->app) {
+            for (size_t i = 1; i < requested_paths.size(); ++i) {
+                st->app->action_open_in_new_tab(requested_paths[i]);
+            }
+        }
         return;
     }
     on_activate_common(gapp, st);
-    if (st->app && !requested_path.empty()) {
-        st->app->open_startup_file(requested_path);
+    if (st->app) {
+        for (const auto& p : requested_paths) {
+            st->app->action_open_in_new_tab(p);
+        }
     }
 }
 
@@ -1067,12 +1151,58 @@ void on_activate(GtkApplication* gapp, gpointer user_data) {
 } // namespace swiftnote
 
 int main(int argc, char** argv) {
+    bool new_window_mode = false;
+    const char* cli_renderer = nullptr;
+    std::vector<char*> gtk_argv;
+    gtk_argv.reserve(static_cast<size_t>(argc) + 1);
+    if (argc > 0) gtk_argv.push_back(argv[0]);
+    for (int i = 1; i < argc; ++i) {
+        if (std::strcmp(argv[i], "--new-window") == 0) {
+            new_window_mode = true;
+            continue;
+        }
+        if (std::strncmp(argv[i], "--renderer=", 11) == 0) {
+            cli_renderer = argv[i] + 11;
+            continue;
+        }
+        gtk_argv.push_back(argv[i]);
+    }
+    int gtk_argc = static_cast<int>(gtk_argv.size());
+    gtk_argv.push_back(nullptr);
+
+    // Tier-1 Linux GPU/Vulkan selection: read saved pref via temporary engine probe & configure GSK_RENDERER
+    uint32_t saved_renderer_pref = SN_LINUX_RENDERER_AUTO;
+    {
+        const std::string cfg_path = swiftnote::xdg_dir("XDG_CONFIG_HOME", ".config") + "/swiftnote/settings.json";
+        if (SnEngine* probe_eng = sn_engine_new()) {
+            if (sn_settings_load(probe_eng, cfg_path.c_str())) {
+                SnUiPrefs up{};
+                sn_ui_prefs_get(probe_eng, &up);
+                saved_renderer_pref = up.linux_renderer_pref;
+            }
+            sn_engine_free(probe_eng);
+        }
+    }
+    const swiftnote::LinuxGpuProbe gpu_probe = swiftnote::probe_linux_vulkan_support();
+    const swiftnote::LinuxRendererMode resolved_mode =
+        swiftnote::resolve_linux_renderer_mode(saved_renderer_pref, cli_renderer, gpu_probe);
+    if (!std::getenv("GSK_RENDERER")) {
+        if (resolved_mode == swiftnote::LinuxRendererMode::GpuVulkan) {
+            setenv("GSK_RENDERER", "vulkan", 0);
+        } else if (cli_renderer && std::strcmp(cli_renderer, "cairo") == 0) {
+            setenv("GSK_RENDERER", "cairo", 0);
+        }
+    }
+
     swiftnote::LinuxWindowState state{};
-    GtkApplication* gapp = gtk_application_new("com.swiftnote.SwiftNoteS", G_APPLICATION_HANDLES_OPEN);
+    const GApplicationFlags app_flags = static_cast<GApplicationFlags>(
+        G_APPLICATION_HANDLES_OPEN | (new_window_mode ? G_APPLICATION_NON_UNIQUE : 0)
+    );
+    GtkApplication* gapp = gtk_application_new("com.swiftnote.SwiftNoteS", app_flags);
     g_signal_connect(gapp, "activate", G_CALLBACK(swiftnote::on_activate), &state);
     g_signal_connect(gapp, "open", G_CALLBACK(swiftnote::on_open_files), &state);
 
-    const int status = g_application_run(G_APPLICATION(gapp), argc, argv);
+    const int status = g_application_run(G_APPLICATION(gapp), gtk_argc, gtk_argv.data());
 
     if (state.idle_timer_id != 0) {
         g_source_remove(state.idle_timer_id);

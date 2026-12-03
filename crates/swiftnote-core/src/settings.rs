@@ -126,6 +126,14 @@ pub struct AppSettings {
     pub ink_mode: u32,
     /// User-saved custom RGBA swatches shared across Pen Config and Text Color Picker (max 6).
     pub custom_colors: Vec<Color>,
+    /// Accessibility: high-contrast UI chrome & crisp focus outlines (WCAG AAA, default `false`).
+    pub high_contrast: bool,
+    /// Accessibility: reduce/disable spring glide & micro-animations (default `false`).
+    pub reduced_motion: bool,
+    /// Accessibility: UI chrome scale multiplier (`1.00`, `1.15`, `1.25`, default `1.0`).
+    pub ui_scale: f32,
+    /// Linux renderer backend preference (`0` = Auto, `1` = Cairo, `2` = GPU/Vulkan, default `0`).
+    pub linux_renderer_pref: u32,
 }
 
 impl AppSettings {
@@ -205,6 +213,14 @@ impl AppSettings {
             }
         }
         self.custom_colors = dedup_colors;
+        self.ui_scale = if self.ui_scale.is_finite() {
+            self.ui_scale.clamp(1.0, 1.25)
+        } else {
+            1.0
+        };
+        if self.linux_renderer_pref > 2 {
+            self.linux_renderer_pref = 0;
+        }
     }
 
     #[must_use]
@@ -261,6 +277,10 @@ impl Default for AppSettings {
             eraser_mode: EraserMode::Segment(EraserSize::Medium),
             ink_mode: 0,
             custom_colors: Vec::new(),
+            high_contrast: false,
+            reduced_motion: false,
+            ui_scale: 1.0,
+            linux_renderer_pref: 0,
         }
     }
 }
@@ -285,6 +305,10 @@ mod tests {
         s.pen_slots[0].width = 1.4;
         s.push_custom_color(Color::rgba(0xC3, 0x00, 0x02, 0xFF));
         s.push_custom_color(Color::rgba(0x10, 0xB9, 0x81, 0xC0));
+        s.high_contrast = true;
+        s.reduced_motion = true;
+        s.ui_scale = 1.25;
+        s.linux_renderer_pref = 2;
         s.push_recent_file("C:/notes/math.png".into());
         s.save_atomic(&tmp).unwrap();
 
@@ -293,6 +317,10 @@ mod tests {
         assert_eq!(loaded.ui_theme, UiThemeMode::Dark);
         assert_eq!(loaded.toolbar_layout, ToolbarLayout::PureTopBar);
         assert!(loaded.blackboard_mode);
+        assert!(loaded.high_contrast);
+        assert!(loaded.reduced_motion);
+        assert!((loaded.ui_scale - 1.25).abs() < 1e-4);
+        assert_eq!(loaded.linux_renderer_pref, 2);
         assert_eq!(loaded.hold_to_shape_ms, 420);
         assert_eq!(loaded.eraser_mode, EraserMode::Stroke);
         assert_eq!(loaded.ink_mode, 2);

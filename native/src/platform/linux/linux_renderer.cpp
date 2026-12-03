@@ -323,16 +323,19 @@ void LinuxRenderer::register_bundled_fonts() {
     const ssize_t n = readlink("/proc/self/exe", exe_buf, sizeof(exe_buf) - 1);
     if (n > 0) {
         exe_buf[n] = '\0';
-        dirs.push_back(std::filesystem::path(exe_buf).parent_path() / "fonts");
+        const auto exe_dir = std::filesystem::path(exe_buf).parent_path();
+        dirs.push_back(exe_dir / "fonts");
+        dirs.push_back(exe_dir / ".." / "share" / "swiftnote" / "fonts");
     }
+    dirs.push_back(std::filesystem::path("/usr/share/swiftnote/fonts"));
     dirs.push_back(std::filesystem::path("fonts"));
     dirs.push_back(std::filesystem::path("native/assets/fonts"));
 
     static constexpr const char* kFontFiles[] = {
         "PlusJakartaSans-Regular.ttf",
+        "PlusJakartaSans-Medium.ttf",
+        "PlusJakartaSans-SemiBold.ttf",
         "PlusJakartaSans-Bold.ttf",
-        "PlusJakartaSans-Italic.ttf",
-        "PlusJakartaSans-BoldItalic.ttf",
         "PatrickHand-Regular.ttf",
     };
 

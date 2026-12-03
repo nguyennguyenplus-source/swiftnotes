@@ -43,6 +43,7 @@ static_assert(std::is_standard_layout_v<SnOutlineItem>, "SnOutlineItem must be s
 static_assert(std::is_standard_layout_v<SnInkPrefs>, "SnInkPrefs must be standard-layout for C-ABI");
 static_assert(std::is_standard_layout_v<SnSearchHit>, "SnSearchHit must be standard-layout for C-ABI");
 static_assert(std::is_standard_layout_v<SnAudioClipInfo>, "SnAudioClipInfo must be standard-layout for C-ABI");
+static_assert(std::is_standard_layout_v<SnUiPrefs>, "SnUiPrefs must be standard-layout for C-ABI");
 static_assert(std::is_standard_layout_v<SnAbiLayout>, "SnAbiLayout must be standard-layout for C-ABI");
 
 namespace {
@@ -297,7 +298,7 @@ void test_ffi_abi_layout_contract() {
     SnAbiLayout rust{};
     sn_abi_layout(&rust);
     CHECK(rust.abi_version == SN_ABI_VERSION, "SnAbiLayout.abi_version matches header");
-    CHECK(rust.struct_count == 24u, "SnAbiLayout covers all 24 repr(C) FFI structs");
+    CHECK(rust.struct_count == 25u, "SnAbiLayout covers all 25 repr(C) FFI structs");
     CHECK(rust.sz_rect == sizeof(SnRect), "sizeof(SnRect) matches Rust");
     CHECK(rust.sz_color == sizeof(SnColor), "sizeof(SnColor) matches Rust");
     CHECK(rust.sz_brush_style == sizeof(SnBrushStyle), "sizeof(SnBrushStyle) matches Rust");
@@ -322,6 +323,7 @@ void test_ffi_abi_layout_contract() {
     CHECK(rust.sz_ink_prefs == sizeof(SnInkPrefs), "sizeof(SnInkPrefs) matches Rust");
     CHECK(rust.sz_search_hit == sizeof(SnSearchHit), "sizeof(SnSearchHit) matches Rust");
     CHECK(rust.sz_audio_clip_info == sizeof(SnAudioClipInfo), "sizeof(SnAudioClipInfo) matches Rust");
+    CHECK(rust.sz_ui_prefs == sizeof(SnUiPrefs), "sizeof(SnUiPrefs) matches Rust");
 }
 
 void test_app_controller_inking_undo_and_text_idle_cadence() {
@@ -602,6 +604,139 @@ void test_close_guard_and_drag_drop() {
     DeleteFileA(saved_close.c_str());
 }
 
+void test_multitab_print_and_accessibility() {
+    using namespace swiftnote;
+    char tmp_dir[MAX_PATH]{};
+    GetTempPathA(MAX_PATH, tmp_dir);
+    const std::string draft_probe = std::string(tmp_dir) + "swiftnote_v096_draft.swnote";
+
+    bool new_window_called = false;
+    bool print_called = false;
+    bool print_pdf_existed_during_call = false;
+    std::string printed_pdf_path;
+    std::vector<std::string> a11y_msgs;
+
+    PlatformHost host{};
+    host.now_ms = []() -> uint64_t { return 55000; };
+    host.get_draft_path = [&]() { return draft_probe; };
+    host.file_exists = [](const std::string&) { return false; };
+    host.remove_file = [](const std::string& p) { return DeleteFileA(p.c_str()) != 0; };
+    host.open_new_window = [&](const std::string&) {
+        new_window_called = true;
+        return true;
+    };
+    host.print_pdf_file = [&](const std::string& pdf_path, const std::string&) {
+        print_called = true;
+        printed_pdf_path = pdf_path;
+        print_pdf_existed_during_call = (GetFileAttributesA(pdf_path.c_str()) != INVALID_FILE_ATTRIBUTES);
+        return true;
+    };
+    host.announce_a11y = [&](const std::string& msg) { a11y_msgs.push_back(msg); };
+
+    SwiftNoteApp app(std::move(host));
+    app.on_resize(1280.0f, 800.0f);
+
+    // 1. Multi-tab lifecycle: Ctrl+T creates tab 2, Ctrl+Tab switches, Ctrl+W closes clean tab
+    CHECK(app.tab_count() == 1u && app.active_tab_index() == 0u, "Starts with 1 active tab");
+    app.on_key_down('T', true, false, false);
+    CHECK(app.tab_count() == 2u && app.active_tab_index() == 1u, "Ctrl+T opens second tab");
+    sn_doc_set_title(app.engine(), "TabTwoDirty");
+    CHECK(app.has_unsaved_changes(), "Tab 2 becomes dirty after edit");
+
+    app.on_key_down(VK_TAB, true, false, false);
+    CHECK(app.active_tab_index() == 0u, "Ctrl+Tab cycles back to tab 0");
+    CHECK(!app.has_unsaved_changes(), "Tab 0 remains independent and clean");
+
+    // 2. Closing dirty tab 1 triggers UnsavedModal
+    app.action_close_tab(1);
+    CHECK(app.active_tab_index() == 1u && app.is_unsaved_modal_open(), "Closing dirty tab shows UnsavedModal");
+    app.on_key_down(VK_ESCAPE, false, false, false);
+    CHECK(!app.is_unsaved_modal_open() && app.tab_count() == 2u, "Escape cancels closing dirty tab");
+
+    // 3. Direct OS Printing (Ctrl+P) exports clean temporary PDF, invokes host print, and removes temp file
+    app.on_key_down('P', true, false, false);
+    CHECK(print_called, "Ctrl+P triggers PlatformHost::print_pdf_file");
+    CHECK(print_pdf_existed_during_call, "Temporary print PDF exists on disk during print callback");
+    CHECK(GetFileAttributesA(printed_pdf_path.c_str()) == INVALID_FILE_ATTRIBUTES, "Temporary print PDF cleaned up after print");
+
+    // 4. Multi-Window launch (Ctrl+Shift+N)
+    app.on_key_down('N', true, true, false);
+    CHECK(new_window_called, "Ctrl+Shift+N invokes PlatformHost::open_new_window");
+
+    // 5. Accessibility: High Contrast, Reduced Motion, UI Scale, F6 keyboard focus & multi-tab prefs sync
+    SnUiPrefs up{};
+    up.high_contrast = true;
+    up.reduced_motion = true;
+    up.ui_scale = 1.25f;
+    up.linux_renderer_pref = SN_LINUX_RENDERER_GPU_VULKAN;
+    app.set_ui_prefs(up);
+    CHECK(app.ui_prefs().high_contrast && app.ui_prefs().reduced_motion, "UI prefs updated on active tab");
+    app.action_switch_tab(0);
+    CHECK(app.ui_prefs().high_contrast && app.ui_prefs().reduced_motion, "UI prefs propagated cleanly to tab 0");
+
+    const UiTheme hc_light = make_ui_theme(false, true);
+    const UiTheme std_light = make_ui_theme(false, false);
+    CHECK(hc_light.text_primary.r == 0.0f && hc_light.bar_border.r < std_light.bar_border.r, "High Contrast strengthens light theme contrast");
+
+    CHECK(!app.is_keyboard_focus_active(), "Keyboard focus initially inactive");
+    app.on_key_down(VK_F6, false, false, false);
+    CHECK(app.is_keyboard_focus_active(), "F6 activates keyboard toolbar focus ring");
+    app.on_key_down(VK_ESCAPE, false, false, false);
+    CHECK(!app.is_keyboard_focus_active(), "Escape returns keyboard focus to canvas");
+    CHECK(!a11y_msgs.empty(), "Screen-reader announcements emitted via PlatformHost::announce_a11y");
+
+    // 6. Shape Tool: after dragging a shape (selected), clicking outside its hitbox deselects (Esc)
+    //    WITHOUT creating a second shape on that click!
+    sn_tool_set_active(app.engine(), SN_TOOL_SHAPE);
+    CHECK(sn_page_shape_count(app.engine(), 0) == 0u, "Page 0 initially has 0 shapes");
+    PointerPacket sp{};
+    sp.pointer_id = 42;
+    sp.device = PointerDevice::Mouse;
+    sp.left_button = true;
+    sp.screen_x = 460.0f;
+    sp.screen_y = 260.0f;
+    sp.timestamp_ms = 56000;
+    app.on_pointer_down(sp);
+    sp.screen_x = 580.0f;
+    sp.screen_y = 360.0f;
+    sp.timestamp_ms = 56020;
+    app.on_pointer_move_batch(&sp, 1);
+    app.on_pointer_up(sp);
+    CHECK(sn_page_shape_count(app.engine(), 0) == 1u, "Dragging in Shape tool creates 1 shape");
+    SnSelectionInfo s_after{};
+    CHECK(sn_selection_get_info(app.engine(), &s_after) && s_after.single_kind == SN_SEL_SHAPE,
+          "Newly created shape is selected");
+
+    // Click far outside the selected shape's hitbox -> must deselect ONLY (like Esc), NOT draw a 2nd shape!
+    sp.screen_x = 760.0f;
+    sp.screen_y = 540.0f;
+    sp.timestamp_ms = 56100;
+    app.on_pointer_down(sp);
+    sp.screen_x = 840.0f;
+    sp.screen_y = 620.0f;
+    sp.timestamp_ms = 56120;
+    app.on_pointer_move_batch(&sp, 1);
+    app.on_pointer_up(sp);
+    SnSelectionInfo s_cleared{};
+    CHECK(!sn_selection_get_info(app.engine(), &s_cleared),
+          "Clicking outside selected shape hitbox exits selection (Esc behavior)");
+    CHECK(sn_page_shape_count(app.engine(), 0) == 1u,
+          "Clicking outside selected shape does NOT create a new shape on that click");
+
+    // Now that nothing is selected, dragging creates a 2nd shape normally!
+    sp.screen_x = 760.0f;
+    sp.screen_y = 540.0f;
+    sp.timestamp_ms = 56200;
+    app.on_pointer_down(sp);
+    sp.screen_x = 860.0f;
+    sp.screen_y = 630.0f;
+    sp.timestamp_ms = 56220;
+    app.on_pointer_move_batch(&sp, 1);
+    app.on_pointer_up(sp);
+    CHECK(sn_page_shape_count(app.engine(), 0) == 2u,
+          "Subsequent drag when deselected creates a 2nd shape");
+}
+
 } // namespace
 
 int main() {
@@ -610,23 +745,25 @@ int main() {
     std::printf("[INFO] Running SwiftNoteS_Tests...\n");
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     test_ffi_abi_layout_contract();
-    std::printf("[INFO] 1/9 ABI layout OK\n");
+    std::printf("[INFO] 1/10 ABI layout OK\n");
     test_bmp_unpacker_guards();
-    std::printf("[INFO] 2/9 BMP unpacker OK\n");
+    std::printf("[INFO] 2/10 BMP unpacker OK\n");
     test_win32_pdf_vietnamese_path_and_errors();
-    std::printf("[INFO] 3/9 Win32 PDF Vietnamese OK\n");
+    std::printf("[INFO] 3/10 Win32 PDF Vietnamese OK\n");
     test_app_open_corrupt_pdf_preserves_current_document();
-    std::printf("[INFO] 4/9 Corrupt PDF preserve OK\n");
+    std::printf("[INFO] 4/10 Corrupt PDF preserve OK\n");
     test_async_pdf_worker_non_blocking();
-    std::printf("[INFO] 5/9 Async PDF worker OK\n");
+    std::printf("[INFO] 5/10 Async PDF worker OK\n");
     test_app_controller_inking_undo_and_text_idle_cadence();
-    std::printf("[INFO] 6/9 App controller OK\n");
+    std::printf("[INFO] 6/10 App controller OK\n");
     test_win32_diagnostics_rotation_and_logging();
-    std::printf("[INFO] 7/9 Diagnostics rotation OK\n");
+    std::printf("[INFO] 7/10 Diagnostics rotation OK\n");
     test_unsaved_changes_guard_modal();
-    std::printf("[INFO] 8/9 Unsaved Changes Modal guard OK\n");
+    std::printf("[INFO] 8/10 Unsaved Changes Modal guard OK\n");
     test_close_guard_and_drag_drop();
-    std::printf("[INFO] 9/9 Close Guard & Drag-and-Drop OK\n");
+    std::printf("[INFO] 9/10 Close Guard & Drag-and-Drop OK\n");
+    test_multitab_print_and_accessibility();
+    std::printf("[INFO] 10/10 Multi-Tab, Print & Accessibility OK\n");
     swiftnote::clear_win32_pdf_cache();
     swiftnote::shutdown_win32_pdf_worker();
     CoUninitialize();

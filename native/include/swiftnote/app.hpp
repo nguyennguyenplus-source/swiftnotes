@@ -33,6 +33,7 @@ enum class PendingDocAction : uint8_t {
     NewNote,
     OpenPath,
     CloseApp,
+    CloseTab,
 };
 
 enum class SettingsTab : uint8_t {
@@ -41,6 +42,7 @@ enum class SettingsTab : uint8_t {
     Shortcuts = 2,
     Canvas = 3,
     VaultSecurity = 4,
+    Accessibility = 5,
 };
 
 enum class SecurityModalMode : uint8_t {
@@ -110,15 +112,17 @@ struct UiTheme {
     ColorF logo_fg;
 };
 
-[[nodiscard]] UiTheme make_ui_theme(bool dark) noexcept;
+[[nodiscard]] UiTheme make_ui_theme(bool dark, bool high_contrast = false) noexcept;
 
 class SwiftNoteApp {
 public:
-    static constexpr float kPureTopBarHeight = 42.0f;
-    static constexpr float kFloatingPillTop = 10.0f;
-    static constexpr float kFloatingPillHeight = 38.0f;
-    static constexpr float kFloatingPillRadius = 19.0f;
-    static constexpr float kSidebarFullWidth = 208.0f;
+    static constexpr float  kPureTopBarHeight = 42.0f;
+    static constexpr float  kFloatingPillTop = 10.0f;
+    static constexpr float  kFloatingPillHeight = 38.0f;
+    static constexpr float  kFloatingPillRadius = 19.0f;
+    static constexpr float  kTabStripHeight = 30.0f;
+    static constexpr float  kSidebarFullWidth = 208.0f;
+    static constexpr size_t kMaxDocumentTabs = 12;
 
     explicit SwiftNoteApp(PlatformHost host);
     ~SwiftNoteApp();
@@ -161,7 +165,18 @@ public:
     [[nodiscard]] bool is_unsaved_modal_open() const noexcept {
         return open_flyout_ == FlyoutKind::UnsavedModal;
     }
-    [[nodiscard]] bool has_unsaved_changes() const noexcept;
+    [[nodiscard]] bool      has_unsaved_changes() const noexcept;
+    [[nodiscard]] size_t    tab_count() const noexcept { return tabs_.size(); }
+    [[nodiscard]] size_t    active_tab_index() const noexcept { return active_tab_idx_; }
+    [[nodiscard]] SnUiPrefs ui_prefs() const noexcept { return ui_prefs_; }
+    [[nodiscard]] bool      is_keyboard_focus_active() const noexcept { return keyboard_focus_active_; }
+    void                    set_ui_prefs(SnUiPrefs prefs);
+    void                    action_new_tab();
+    void                    action_open_in_new_tab(const std::string& path);
+    void                    action_switch_tab(size_t index);
+    void                    action_close_tab(size_t index);
+    void                    action_new_window(const std::string& path = {});
+    void                    action_print_document();
 
     // Frame tick & render (strict 2-phase GPU pipeline).
     void render_frame();
@@ -173,10 +188,15 @@ public:
     [[nodiscard]] bool     is_active_inking() const noexcept;
 
 private:
-    [[nodiscard]] bool  is_floating_pill() const noexcept;
-    [[nodiscard]] float top_chrome_clearance() const noexcept;
-    [[nodiscard]] float canvas_top_y() const noexcept;
-    [[nodiscard]] float canvas_left() const noexcept { return focus_mode_ ? 0.0f : sidebar_visual_w_; }
+    [[nodiscard]] bool    is_floating_pill() const noexcept;
+    [[nodiscard]] bool    has_tab_strip() const noexcept { return !focus_mode_ && tabs_.size() > 1; }
+    [[nodiscard]] float   tab_strip_h() const noexcept { return has_tab_strip() ? kTabStripHeight : 0.0f; }
+    [[nodiscard]] float   top_chrome_clearance() const noexcept;
+    [[nodiscard]] float   canvas_top_y() const noexcept;
+    [[nodiscard]] UiTheme current_ui_theme() const noexcept;
+    [[nodiscard]] bool    is_reduced_motion() const noexcept { return ui_prefs_.reduced_motion; }
+    [[nodiscard]] float   ui_font_scale() const noexcept { return std::clamp(ui_prefs_.ui_scale, 1.0f, 1.25f); }
+    [[nodiscard]] float   canvas_left() const noexcept { return focus_mode_ ? 0.0f : sidebar_visual_w_; }
     [[nodiscard]] float canvas_width() const noexcept {
         const float full_w = std::max(120.0f, viewport_w_ - canvas_left());
         return split_view_active_ ? std::max(200.0f, full_w * split_ratio_ - 3.0f) : full_w;
@@ -200,14 +220,19 @@ private:
     bool maybe_auto_append_page(double desired_scroll_y, double velocity_y, uint64_t now_ms);
     bool point_in_toolbar_chrome(float sx, float sy) const noexcept;
 
-    // 3-Cluster Apple Toolbar & Popovers (toolbar.cpp)
+    // 3-Cluster Apple Toolbar, Multi-Tab Strip, Focus Ring & Popovers (toolbar.cpp)
     void layout_toolbar();
     void render_toolbar(IGpuRenderer& r);
+    void render_tab_strip(IGpuRenderer& r);
+    void render_focus_ring(IGpuRenderer& r);
     void render_flyout(IGpuRenderer& r);
     void render_canvas_overlays(IGpuRenderer& r);
     void render_scrollbar(IGpuRenderer& r);
 
     bool handle_toolbar_click(float sx, float sy, bool right_click);
+    bool handle_tab_strip_click(float sx, float sy);
+    bool handle_keyboard_focus_key(uint32_t key, bool shift);
+    void activate_toolbar_action(int action_id, bool right_click);
     bool handle_flyout_click(float sx, float sy, bool right_click = false);
     bool handle_flyout_drag(float sx, float sy);
     bool handle_scrollbar_down(float sx, float sy);
@@ -295,7 +320,13 @@ private:
     void action_save_png(bool save_as);
     void action_save_png_themed(bool save_as, bool blackboard_export);
     void action_save_xopp(bool save_as);
+    bool export_pdf_to_path(const std::string& path, bool blackboard_export);
     void action_export_pdf(bool blackboard_export);
+    void action_close_tab_now(size_t index);
+    void sync_active_tab_from_fields();
+    void load_active_tab_into_fields();
+    void sync_shared_settings_to_tabs();
+    void announce_a11y(std::string_view message) const;
     void action_open_file();
     void action_open_file_path(const std::string& path);
     void action_open_file_path_now(const std::string& path);
@@ -359,10 +390,10 @@ private:
     int   pressed_action_ = 0;         // currently depressed toolbar action
     float press_scale_ = 1.0f;         // 1.0 -> 0.92 tactile press depression
     float settings_tab_anim_ = 0.0f;   // smooth sliding sidebar selection pill
-    // Animated iOS switch positions [0]=blackboard, [1]=focus, [2]=hold_shape, [3]=back_to_pen, [4]=palm_rej, [5]=paper_all, [6]=auto_save, [7]=eraser_pencil_only, [8]=cloud_conflict_safe, [9]=e2ee_auto_lock, [10]=nib_prediction, [11]=scribble_erase, [12]=laser_spotlight, [13]=latex_auto_render, [14]=audio_ink_sync
-    std::array<float, 15> switch_anim_{0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 1.0f, 1.0f, 0.0f, 1.0f, 0.0f, 1.0f, 0.0f, 0.0f, 1.0f, 1.0f};
-    // Smooth sliding segmented-control pills [0]=theme, [1]=sidebar, [2]=lang, [3]=stabilizer, [4]=brush_kind, [5]=pattern
-    std::array<float, 6> seg_anim_{0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
+    // Animated iOS switch positions [0..14] + [15]=high_contrast, [16]=reduced_motion
+    std::array<float, 17> switch_anim_{0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 1.0f, 1.0f, 0.0f, 1.0f, 0.0f, 1.0f, 0.0f, 0.0f, 1.0f, 1.0f, 0.0f, 0.0f};
+    // Smooth sliding segmented-control pills [0..5] + [6]=ui_scale_idx, [7]=linux_renderer_pref
+    std::array<float, 8> seg_anim_{0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
 
     // Custom RGBA Color Picker state (inside PenConfig popover)
     bool  color_picker_expanded_ = false;
@@ -655,6 +686,36 @@ private:
     uint64_t                 audio_last_sync_tick_ms_ = 0;
     RectF                    audio_pill_rect_{};
     std::vector<UiHitTarget> audio_pill_hits_;
+
+    // Multi-Tab Document Workspace (hidden when 1 tab, sleek 30px tab strip when 2+ tabs)
+    struct DocumentTab {
+        uint32_t                tab_id = 0;
+        SnEngine*               engine = nullptr;
+        Camera                  camera{};
+        Camera                  split_camera{};
+        bool                    split_view_active = false;
+        std::string             file_path;
+        bool                    recovered_unsaved_draft = false;
+        uint64_t                autosave_seen_rev = 0;
+        uint64_t                autosave_change_ms = 0;
+        uint64_t                autosave_queued_rev = 0;
+        uint64_t                autosave_completed_rev = 0;
+        uint64_t                autosave_failed_rev = 0;
+        uint64_t                autosave_retry_after_ms = 0;
+        std::vector<OutlineRow> doc_outline;
+    };
+    std::vector<DocumentTab> tabs_;
+    size_t                   active_tab_idx_ = 0;
+    uint32_t                 next_tab_id_ = 1;
+    size_t                   pending_close_tab_idx_ = 0;
+    RectF                    tab_strip_rect_{};
+    std::vector<UiHitTarget> tab_strip_hits_;
+
+    // Accessibility & Keyboard Focus Navigation state (High Contrast, Reduced Motion, UI Scale, F6 focus ring)
+    SnUiPrefs                ui_prefs_{false, false, 1.0f, SN_LINUX_RENDERER_AUTO};
+    bool                     keyboard_focus_active_ = false;
+    int32_t                  focused_toolbar_idx_ = -1;
+    int32_t                  focused_flyout_idx_ = -1;
 
     // Pre-allocated scratch buffer for zero-alloc batched FFI input
     std::vector<SnInputSample> input_scratch_;

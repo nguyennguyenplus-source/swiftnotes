@@ -1,3 +1,4 @@
+#include "platform/linux/linux_gpu_backend.hpp"
 #include "platform/linux/linux_pdf.hpp"
 #include "platform/linux/linux_renderer.hpp"
 #include "swiftnote/app.hpp"
@@ -35,6 +36,7 @@ static_assert(std::is_standard_layout_v<SnOutlineItem>, "SnOutlineItem must be s
 static_assert(std::is_standard_layout_v<SnInkPrefs>, "SnInkPrefs must be standard-layout");
 static_assert(std::is_standard_layout_v<SnSearchHit>, "SnSearchHit must be standard-layout");
 static_assert(std::is_standard_layout_v<SnAudioClipInfo>, "SnAudioClipInfo must be standard-layout");
+static_assert(std::is_standard_layout_v<SnUiPrefs>, "SnUiPrefs must be standard-layout");
 static_assert(std::is_standard_layout_v<SnAbiLayout>, "SnAbiLayout must be standard-layout");
 
 namespace {
@@ -81,11 +83,12 @@ void test_abi_v4_contract() {
     CHECK(sn_abi_version() == SN_ABI_VERSION, "sn_abi_version matches SN_ABI_VERSION");
     SnAbiLayout rust{};
     sn_abi_layout(&rust);
-    CHECK(rust.abi_version == 7u, "ABI version is 7");
-    CHECK(rust.struct_count == 24u, "All 24 repr(C) structs verified");
+    CHECK(rust.abi_version == 9u, "ABI version is 9");
+    CHECK(rust.struct_count == 25u, "All 25 repr(C) structs verified");
     CHECK(rust.sz_ink_prefs == sizeof(SnInkPrefs), "sizeof(SnInkPrefs) matches Rust");
     CHECK(rust.sz_search_hit == sizeof(SnSearchHit), "sizeof(SnSearchHit) matches Rust");
     CHECK(rust.sz_audio_clip_info == sizeof(SnAudioClipInfo), "sizeof(SnAudioClipInfo) matches Rust");
+    CHECK(rust.sz_ui_prefs == sizeof(SnUiPrefs), "sizeof(SnUiPrefs) matches Rust");
     CHECK(rust.sz_outline_item == sizeof(SnOutlineItem), "sizeof(SnOutlineItem) matches Rust");
     CHECK(rust.sz_tool_state == sizeof(SnToolState), "sizeof(SnToolState) matches Rust");
 }
@@ -271,18 +274,67 @@ void test_linux_svg_icons_locale_and_high_zoom_ink() {
     cairo_surface_destroy(zsurf);
 }
 
+void test_linux_vulkan_probe_and_multitab_a11y() {
+    using namespace swiftnote;
+
+    // 1. Vulkan dynamic loader probe must never crash on headless/VM CI runners
+    const LinuxGpuProbe probe = probe_linux_vulkan_support();
+    const LinuxRendererMode auto_mode = resolve_linux_renderer_mode(SN_LINUX_RENDERER_AUTO, nullptr, probe);
+    const std::string status = format_linux_gpu_status(auto_mode, probe);
+    CHECK(!status.empty(), "GPU status description is non-empty");
+
+    // 2. Explicit Cairo override always selects Cairo; software rasterizer falls back cleanly
+    CHECK(resolve_linux_renderer_mode(SN_LINUX_RENDERER_GPU_VULKAN, "cairo", probe) == LinuxRendererMode::Cairo,
+          "CLI --renderer=cairo overrides saved GPU preference");
+    LinuxGpuProbe sw_probe{};
+    sw_probe.vulkan_loader_found = true;
+    sw_probe.vulkan_device_found = false;
+    sw_probe.is_software_rasterizer = true;
+    sw_probe.device_name = "llvmpipe";
+    CHECK(resolve_linux_renderer_mode(SN_LINUX_RENDERER_AUTO, nullptr, sw_probe) == LinuxRendererMode::Cairo,
+          "Software Vulkan rasterizer falls back to Cairo automatically");
+
+    // 3. Multi-Tab, Print & F6 Accessibility work headlessly on Linux
+    bool print_invoked = false;
+    PlatformHost host{};
+    host.now_ms = []() -> uint64_t { return 30000; };
+    host.file_exists = [](const std::string&) { return false; };
+    host.remove_file = [](const std::string& p) {
+        std::error_code ec;
+        return std::filesystem::remove(p, ec);
+    };
+    host.get_draft_path = []() {
+        return (std::filesystem::temp_directory_path() / "swiftnote_linux_v096_draft.swnote").string();
+    };
+    host.print_pdf_file = [&](const std::string& pdf_path, const std::string&) {
+        print_invoked = std::filesystem::is_regular_file(pdf_path);
+        return print_invoked;
+    };
+
+    SwiftNoteApp app(std::move(host));
+    app.on_resize(1280.0f, 800.0f);
+    app.action_new_tab();
+    CHECK(app.tab_count() == 2u && app.active_tab_index() == 1u, "Linux Multi-Tab opens second tab");
+    app.action_print_document();
+    CHECK(print_invoked, "Linux action_print_document exports temp PDF and calls print_pdf_file");
+    app.on_key_down(0x75, false, false, false); // F6
+    CHECK(app.is_keyboard_focus_active(), "F6 activates keyboard focus ring on Linux");
+}
+
 } // namespace
 
 int main() {
     std::printf("[INFO] Running Linux SwiftNoteS_Tests...\n");
     test_abi_v4_contract();
-    std::printf("[INFO] 1/4 ABI v4 contract OK\n");
+    std::printf("[INFO] 1/5 ABI v8 contract OK\n");
     test_linux_poppler_pdf_probe_and_render();
-    std::printf("[INFO] 2/4 Poppler PDF probe & render OK\n");
+    std::printf("[INFO] 2/5 Poppler PDF probe & render OK\n");
     test_linux_renderer_and_app_controller_headless();
-    std::printf("[INFO] 3/4 Headless LinuxRenderer + SwiftNoteApp OK\n");
+    std::printf("[INFO] 3/5 Headless LinuxRenderer + SwiftNoteApp OK\n");
     test_linux_svg_icons_locale_and_high_zoom_ink();
-    std::printf("[INFO] 4/4 Locale-independent SVG icons & 400%% Catmull-Rom ink OK\n");
+    std::printf("[INFO] 4/5 Locale-independent SVG icons & 400%% Catmull-Rom ink OK\n");
+    test_linux_vulkan_probe_and_multitab_a11y();
+    std::printf("[INFO] 5/5 Vulkan probe, Multi-Tab, Print & Accessibility OK\n");
     swiftnote::clear_linux_pdf_cache();
     swiftnote::shutdown_linux_pdf_worker();
 

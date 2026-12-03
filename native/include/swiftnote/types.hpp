@@ -255,6 +255,13 @@ struct PlatformHost {
     std::function<std::vector<int16_t>(uint32_t& sample_rate, uint16_t& channels)> audio_stop_record;
     std::function<bool(const uint8_t* wav_bytes, size_t wav_len)>                  audio_play_wav;
     std::function<void()>                                                          audio_stop_playback;
+
+    // Optional native Multi-Window, Direct OS Printing (Ctrl+P) & OS Accessibility hooks
+    std::function<bool(const std::string& file_path_utf8)>                         open_new_window;
+    std::function<bool(const std::string& pdf_path, const std::string& job_title)> print_pdf_file;
+    std::function<void(const std::string& message_utf8)>                           announce_a11y;
+    std::function<bool()>                                                          is_system_reduced_motion;
+    std::function<bool()>                                                          is_system_high_contrast;
 };
 
 } // namespace swiftnote

@@ -39,15 +39,17 @@ jobs:
         shell: pwsh
         run: |
           ./scripts/build-win.ps1 -Test
-          ./scripts/package-win.ps1 -SkipBuild
+          ./scripts/package-win.ps1 -SkipBuild -Installer
 
-      - name: Upload Windows portable ZIP & SHA-256 artifact
+      - name: Upload Windows portable ZIP, Setup EXE & SHA-256 artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: SwiftNoteS-win64-portable
+          name: SwiftNoteS-win64-bundles
           path: |
             dist/SwiftNoteS-v*-win64.zip
             dist/SwiftNoteS-v*-win64.zip.sha256
+            dist/SwiftNoteS-v*-win64-setup.exe
+            dist/SwiftNoteS-v*-win64-setup.exe.sha256
           if-no-files-found: error
 
   check-and-test:
@@ -116,10 +118,12 @@ jobs:
       - name: Run full workspace unit, property & stress tests
         run: xvfb-run -a cargo test --workspace
 
-      - name: Build & Test Linux Native C++20 SwiftNoteS (GTK4 + Cairo + Poppler)
+      - name: Build & Test Linux Native C++20 SwiftNoteS (GTK4 GPU/Cairo + Poppler) & Package .deb
         run: |
-          chmod +x ./scripts/build-linux.sh
+          chmod +x ./scripts/build-linux.sh ./scripts/package-linux-deb.sh ./scripts/package-linux-appimage.sh
           xvfb-run -a ./scripts/build-linux.sh --test
+          ./scripts/package-linux-deb.sh
+          ./scripts/package-linux-appimage.sh
 
       - name: Build legacy Rust GTK4 binary (swiftnote)
         run: cargo build --release -p swiftnote-gtk --bin swiftnote

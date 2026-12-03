@@ -29,6 +29,7 @@
 #include "win32_audio.hpp"
 #include "win32_diag.hpp"
 #include "win32_pdf.hpp"
+#include "win32_print.hpp"
 #include "swiftnote/app.hpp"
 
 namespace {
@@ -281,9 +282,64 @@ std::string get_win32_settings_path() {
     return p.empty() ? "settings.json" : p;
 }
 
-std::string get_win32_draft_path() {
+std::string get_win32_draft_path(bool isolated_window) {
+    if (isolated_window) {
+        wchar_t suffix[96]{};
+        std::swprintf(
+            suffix,
+            std::size(suffix),
+            L"\\SwiftNoteS\\drafts\\autosave_%lu.swnote",
+            static_cast<unsigned long>(GetCurrentProcessId())
+        );
+        std::string p = get_win32_known_folder_subpath(FOLDERID_LocalAppData, L"LOCALAPPDATA", suffix);
+        return p.empty() ? "autosave_win.swnote" : p;
+    }
     std::string p = get_win32_known_folder_subpath(FOLDERID_LocalAppData, L"LOCALAPPDATA", L"\\SwiftNoteS\\drafts\\autosave.swnote");
     return p.empty() ? "autosave.swnote" : p;
+}
+
+bool spawn_win32_new_window(const std::string& file_path_utf8) {
+    wchar_t exe_path[MAX_PATH * 4]{};
+    const DWORD n = GetModuleFileNameW(nullptr, exe_path, static_cast<DWORD>(std::size(exe_path)));
+    if (n == 0 || n >= std::size(exe_path)) return false;
+
+    std::wstring cmd = L"\"";
+    cmd += exe_path;
+    cmd += L"\" --new-window";
+    if (!file_path_utf8.empty()) {
+        cmd += L" \"";
+        cmd += utf8_to_wide(file_path_utf8);
+        cmd += L"\"";
+    }
+    std::vector<wchar_t> cmd_buf(cmd.begin(), cmd.end());
+    cmd_buf.push_back(L'\0');
+
+    STARTUPINFOW si{};
+    si.cb = sizeof(si);
+    PROCESS_INFORMATION pi{};
+    if (!CreateProcessW(exe_path, cmd_buf.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi)) {
+        return false;
+    }
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    return true;
+}
+
+bool query_windows_reduced_motion() {
+    BOOL client_anim = TRUE;
+    if (SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &client_anim, 0)) {
+        return client_anim == FALSE;
+    }
+    return false;
+}
+
+bool query_windows_high_contrast() {
+    HIGHCONTRASTW hc{};
+    hc.cbSize = sizeof(hc);
+    if (SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof(hc), &hc, 0)) {
+        return (hc.dwFlags & HCF_HIGHCONTRASTON) != 0;
+    }
+    return false;
 }
 
 void apply_titlebar_dark_mode(HWND hwnd, bool dark) {
@@ -1138,9 +1194,15 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE, PWSTR, int cmd_show) {
         st->ime_dip_h = h;
         set_win32_ime_caret(hwnd, st->dpi, x, y, h);
     };
+    // Isolate crash-recovery drafts when multiple Swift note windows are open concurrently
+    HANDLE primary_draft_mutex = CreateMutexW(nullptr, FALSE, L"Local\\SwiftNoteS_PrimaryDraft");
+    const bool is_secondary_window = (primary_draft_mutex != nullptr && GetLastError() == ERROR_ALREADY_EXISTS);
+
     host.get_settings_path = []() { return get_win32_settings_path(); };
-    host.get_draft_path = []() { return get_win32_draft_path(); };
+    host.get_draft_path = [is_secondary_window]() { return get_win32_draft_path(is_secondary_window); };
     host.is_system_dark_mode = []() { return query_windows_system_dark_mode(); };
+    host.is_system_reduced_motion = []() { return query_windows_reduced_motion(); };
+    host.is_system_high_contrast = []() { return query_windows_high_contrast(); };
     host.set_titlebar_dark = [hwnd](bool dark) { apply_titlebar_dark_mode(hwnd, dark); };
     host.toggle_fullscreen = [st = state.get()]() { st->toggle_fullscreen(); };
     host.set_window_title = [hwnd](const std::string& title) {
@@ -1154,6 +1216,14 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE, PWSTR, int cmd_show) {
         const DiagLevel lv = (level >= 2) ? DiagLevel::Error : (level == 1 ? DiagLevel::Warn : DiagLevel::Info);
         log_win32_diag(lv, subsystem, msg);
     };
+    host.open_new_window = [](const std::string& path) { return spawn_win32_new_window(path); };
+    host.print_pdf_file = [hwnd](const std::string& pdf_path, const std::string& job_title) {
+        return print_win32_pdf_file(hwnd, pdf_path, job_title);
+    };
+    host.announce_a11y = [hwnd](const std::string& msg) {
+        log_win32_diag(DiagLevel::Info, "A11Y", msg);
+        NotifyWinEvent(EVENT_OBJECT_NAMECHANGE, hwnd, OBJID_CLIENT, CHILDID_SELF);
+    };
 
     state->audio_engine = std::make_unique<Win32AudioEngine>();
     host.audio_start_record = [ae = state->audio_engine.get()]() { return ae->start_record(); };
@@ -1164,11 +1234,21 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE, PWSTR, int cmd_show) {
     state->app = std::make_unique<SwiftNoteApp>(std::move(host));
     state->app->attach_renderer(state->renderer.get());
 
-    // Open file passed on command line (e.g. double-clicking a .swnote or .pdf)
+    // Open file(s) passed on command line (skipping switches like --new-window)
     int argc = 0;
     if (LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc)) {
-        if (argc >= 2 && argv[1] && argv[1][0] != L'\0') {
-            state->app->open_startup_file(wide_to_utf8(argv[1]));
+        bool opened_first = false;
+        for (int i = 1; i < argc; ++i) {
+            if (!argv[i] || argv[i][0] == L'\0') continue;
+            if (std::wcscmp(argv[i], L"--new-window") == 0) continue;
+            if (argv[i][0] == L'-') continue;
+            const std::string path = wide_to_utf8(argv[i]);
+            if (!opened_first) {
+                state->app->open_startup_file(path);
+                opened_first = true;
+            } else {
+                state->app->action_open_in_new_tab(path);
+            }
         }
         LocalFree(argv);
     }
@@ -1210,6 +1290,10 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE, PWSTR, int cmd_show) {
     clear_win32_pdf_cache();
     state.reset();
     shutdown_win32_pdf_worker();
+    if (primary_draft_mutex) {
+        CloseHandle(primary_draft_mutex);
+        primary_draft_mutex = nullptr;
+    }
     log_win32_diag(DiagLevel::Info, "BOOT", "Swift note S shutting down cleanly");
     shutdown_win32_diagnostics();
     CoUninitialize();

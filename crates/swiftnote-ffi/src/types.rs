@@ -10,7 +10,7 @@ use swiftnote_core::{
 
 /// Monotonically incremented whenever any `#[repr(C)]` struct layout or `extern "C"` signature
 /// changes across the Rust ↔ C++20 boundary.
-pub const SN_ABI_VERSION: u32 = 7;
+pub const SN_ABI_VERSION: u32 = 9;
 
 /// Exact byte-size table of all `#[repr(C)]` FFI structs exposed across `swiftnote_ffi.h`.
 /// Verified at runtime by C++ tests (`SwiftNoteS_Tests`) to catch silent struct/padding drift.
@@ -43,6 +43,7 @@ pub struct SnAbiLayout {
     pub sz_ink_prefs: usize,
     pub sz_search_hit: usize,
     pub sz_audio_clip_info: usize,
+    pub sz_ui_prefs: usize,
 }
 
 impl SnAbiLayout {
@@ -50,7 +51,7 @@ impl SnAbiLayout {
         use std::mem::size_of;
         Self {
             abi_version: SN_ABI_VERSION,
-            struct_count: 24,
+            struct_count: 25,
             sz_rect: size_of::<SnRect>(),
             sz_color: size_of::<SnColor>(),
             sz_brush_style: size_of::<SnBrushStyle>(),
@@ -75,8 +76,22 @@ impl SnAbiLayout {
             sz_ink_prefs: size_of::<SnInkPrefs>(),
             sz_search_hit: size_of::<SnSearchHit>(),
             sz_audio_clip_info: size_of::<SnAudioClipInfo>(),
+            sz_ui_prefs: size_of::<SnUiPrefs>(),
         }
     }
+}
+
+pub const SN_LINUX_RENDERER_AUTO: u32 = 0;
+pub const SN_LINUX_RENDERER_CAIRO: u32 = 1;
+pub const SN_LINUX_RENDERER_GPU_VULKAN: u32 = 2;
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct SnUiPrefs {
+    pub high_contrast: bool,
+    pub reduced_motion: bool,
+    pub ui_scale: f32,
+    pub linux_renderer_pref: u32,
 }
 
 #[repr(C)]

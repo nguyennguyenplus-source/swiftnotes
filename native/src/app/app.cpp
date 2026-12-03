@@ -8,52 +8,52 @@
 
 namespace swiftnote {
 
-UiTheme make_ui_theme(bool dark) noexcept {
+UiTheme make_ui_theme(bool dark, bool high_contrast) noexcept {
     UiTheme t{};
     t.dark = dark;
     if (dark) {
         // Apple-Grade Solid Minimalism — Graphite Dark (100% Opaque Solid Surfaces, 1px hairline)
-        t.bar_bg = ColorF::from_rgba8(0x1C, 0x1E, 0x24, 255);
-        t.bar_border = ColorF::from_rgba8(0x2F, 0x33, 0x3F, 255);
-        t.card_bg = ColorF::from_rgba8(0x22, 0x25, 0x2D, 255);
-        t.card_border = ColorF::from_rgba8(0x36, 0x3B, 0x47, 255);
-        t.grouped_bg = ColorF::from_rgba8(0x18, 0x1A, 0x20, 255);
-        t.sidebar_bg = ColorF::from_rgba8(0x16, 0x18, 0x1E, 255);
-        t.hover_bg = ColorF::from_rgba8(0x2C, 0x30, 0x3B, 255);
-        t.active_tint = ColorF::from_rgba8(0x0A, 0x84, 0xFF, 44);
-        t.accent = ColorF::from_rgba8(0x0A, 0x84, 0xFF, 255);
-        t.accent_hover = ColorF::from_rgba8(0x33, 0x99, 0xFF, 255);
-        t.text_primary = ColorF::from_rgba8(0xF5, 0xF5, 0xF7, 255);
-        t.text_secondary = ColorF::from_rgba8(0x98, 0x9D, 0xA8, 255);
-        t.text_disabled = ColorF::from_rgba8(0x52, 0x57, 0x64, 255);
-        t.divider = ColorF::from_rgba8(0x2E, 0x32, 0x3D, 255);
-        t.segment_bg = ColorF::from_rgba8(0x14, 0x16, 0x1C, 255);
-        t.segment_pill = ColorF::from_rgba8(0x30, 0x35, 0x42, 255);
-        t.danger = ColorF::from_rgba8(0xFF, 0x45, 0x3A, 255);
-        t.canvas_bg = ColorF::from_rgba8(0x0E, 0x10, 0x14, 255);
-        t.logo_bg = ColorF::from_rgba8(0xF5, 0xF6, 0xF9, 255);
-        t.logo_fg = ColorF::from_rgba8(0x16, 0x18, 0x1E, 255);
+        t.bar_bg = high_contrast ? ColorF::from_rgba8(0x0B, 0x0C, 0x10, 255) : ColorF::from_rgba8(0x1C, 0x1E, 0x24, 255);
+        t.bar_border = high_contrast ? ColorF::from_rgba8(0xD8, 0xDE, 0xEC, 255) : ColorF::from_rgba8(0x2F, 0x33, 0x3F, 255);
+        t.card_bg = high_contrast ? ColorF::from_rgba8(0x10, 0x12, 0x18, 255) : ColorF::from_rgba8(0x22, 0x25, 0x2D, 255);
+        t.card_border = high_contrast ? ColorF::from_rgba8(0xE2, 0xE8, 0xF5, 255) : ColorF::from_rgba8(0x36, 0x3B, 0x47, 255);
+        t.grouped_bg = high_contrast ? ColorF::from_rgba8(0x14, 0x16, 0x1D, 255) : ColorF::from_rgba8(0x18, 0x1A, 0x20, 255);
+        t.sidebar_bg = high_contrast ? ColorF::from_rgba8(0x09, 0x0A, 0x0E, 255) : ColorF::from_rgba8(0x16, 0x18, 0x1E, 255);
+        t.hover_bg = high_contrast ? ColorF::from_rgba8(0x26, 0x2D, 0x3D, 255) : ColorF::from_rgba8(0x2C, 0x30, 0x3B, 255);
+        t.active_tint = high_contrast ? ColorF::from_rgba8(0x5A, 0xC8, 0xFF, 72) : ColorF::from_rgba8(0x0A, 0x84, 0xFF, 44);
+        t.accent = high_contrast ? ColorF::from_rgba8(0x5A, 0xC8, 0xFF, 255) : ColorF::from_rgba8(0x0A, 0x84, 0xFF, 255);
+        t.accent_hover = high_contrast ? ColorF::from_rgba8(0x88, 0xDC, 0xFF, 255) : ColorF::from_rgba8(0x33, 0x99, 0xFF, 255);
+        t.text_primary = high_contrast ? ColorF::from_rgba8(0xFF, 0xFF, 0xFF, 255) : ColorF::from_rgba8(0xF5, 0xF5, 0xF7, 255);
+        t.text_secondary = high_contrast ? ColorF::from_rgba8(0xD4, 0xDA, 0xE6, 255) : ColorF::from_rgba8(0x98, 0x9D, 0xA8, 255);
+        t.text_disabled = high_contrast ? ColorF::from_rgba8(0x8A, 0x92, 0xA4, 255) : ColorF::from_rgba8(0x52, 0x57, 0x64, 255);
+        t.divider = high_contrast ? ColorF::from_rgba8(0x9A, 0xA4, 0xB8, 255) : ColorF::from_rgba8(0x2E, 0x32, 0x3D, 255);
+        t.segment_bg = high_contrast ? ColorF::from_rgba8(0x0A, 0x0C, 0x10, 255) : ColorF::from_rgba8(0x14, 0x16, 0x1C, 255);
+        t.segment_pill = high_contrast ? ColorF::from_rgba8(0x2A, 0x32, 0x44, 255) : ColorF::from_rgba8(0x30, 0x35, 0x42, 255);
+        t.danger = high_contrast ? ColorF::from_rgba8(0xFF, 0x69, 0x61, 255) : ColorF::from_rgba8(0xFF, 0x45, 0x3A, 255);
+        t.canvas_bg = high_contrast ? ColorF::from_rgba8(0x05, 0x06, 0x08, 255) : ColorF::from_rgba8(0x0E, 0x10, 0x14, 255);
+        t.logo_bg = ColorF::from_rgba8(0xFF, 0xFF, 0xFF, 255);
+        t.logo_fg = ColorF::from_rgba8(0x0B, 0x0C, 0x10, 255);
     } else {
         // Apple-Grade Solid Minimalism — Porcelain Light (100% Opaque Solid Surfaces, 1px hairline)
         t.bar_bg = ColorF::from_rgba8(0xFF, 0xFF, 0xFF, 255);
-        t.bar_border = ColorF::from_rgba8(0xE2, 0xE5, 0xEC, 255);
+        t.bar_border = high_contrast ? ColorF::from_rgba8(0x18, 0x1A, 0x20, 255) : ColorF::from_rgba8(0xE2, 0xE5, 0xEC, 255);
         t.card_bg = ColorF::from_rgba8(0xFF, 0xFF, 0xFF, 255);
-        t.card_border = ColorF::from_rgba8(0xDF, 0xE3, 0xEB, 255);
-        t.grouped_bg = ColorF::from_rgba8(0xF5, 0xF6, 0xF9, 255);
-        t.sidebar_bg = ColorF::from_rgba8(0xF7, 0xF8, 0xFA, 255);
-        t.hover_bg = ColorF::from_rgba8(0xEE, 0xF0, 0xF5, 255);
-        t.active_tint = ColorF::from_rgba8(0x00, 0x7A, 0xFF, 26);
-        t.accent = ColorF::from_rgba8(0x00, 0x7A, 0xFF, 255);
-        t.accent_hover = ColorF::from_rgba8(0x00, 0x66, 0xDB, 255);
-        t.text_primary = ColorF::from_rgba8(0x1D, 0x1D, 0x1F, 255);
-        t.text_secondary = ColorF::from_rgba8(0x6E, 0x6E, 0x73, 255);
-        t.text_disabled = ColorF::from_rgba8(0xBC, 0xC1, 0xCB, 255);
-        t.divider = ColorF::from_rgba8(0xE6, 0xE8, 0xEE, 255);
-        t.segment_bg = ColorF::from_rgba8(0xEE, 0xF0, 0xF4, 255);
+        t.card_border = high_contrast ? ColorF::from_rgba8(0x18, 0x1A, 0x20, 255) : ColorF::from_rgba8(0xDF, 0xE3, 0xEB, 255);
+        t.grouped_bg = high_contrast ? ColorF::from_rgba8(0xF8, 0xF9, 0xFB, 255) : ColorF::from_rgba8(0xF5, 0xF6, 0xF9, 255);
+        t.sidebar_bg = high_contrast ? ColorF::from_rgba8(0xFF, 0xFF, 0xFF, 255) : ColorF::from_rgba8(0xF7, 0xF8, 0xFA, 255);
+        t.hover_bg = high_contrast ? ColorF::from_rgba8(0xDC, 0xE4, 0xF2, 255) : ColorF::from_rgba8(0xEE, 0xF0, 0xF5, 255);
+        t.active_tint = high_contrast ? ColorF::from_rgba8(0x00, 0x4E, 0xC2, 42) : ColorF::from_rgba8(0x00, 0x7A, 0xFF, 26);
+        t.accent = high_contrast ? ColorF::from_rgba8(0x00, 0x4E, 0xC2, 255) : ColorF::from_rgba8(0x00, 0x7A, 0xFF, 255);
+        t.accent_hover = high_contrast ? ColorF::from_rgba8(0x00, 0x39, 0x94, 255) : ColorF::from_rgba8(0x00, 0x66, 0xDB, 255);
+        t.text_primary = high_contrast ? ColorF::from_rgba8(0x00, 0x00, 0x00, 255) : ColorF::from_rgba8(0x1D, 0x1D, 0x1F, 255);
+        t.text_secondary = high_contrast ? ColorF::from_rgba8(0x2B, 0x2E, 0x36, 255) : ColorF::from_rgba8(0x6E, 0x6E, 0x73, 255);
+        t.text_disabled = high_contrast ? ColorF::from_rgba8(0x5A, 0x5F, 0x6B, 255) : ColorF::from_rgba8(0xBC, 0xC1, 0xCB, 255);
+        t.divider = high_contrast ? ColorF::from_rgba8(0x4A, 0x4F, 0x5C, 255) : ColorF::from_rgba8(0xE6, 0xE8, 0xEE, 255);
+        t.segment_bg = high_contrast ? ColorF::from_rgba8(0xE2, 0xE6, 0xEE, 255) : ColorF::from_rgba8(0xEE, 0xF0, 0xF4, 255);
         t.segment_pill = ColorF::from_rgba8(0xFF, 0xFF, 0xFF, 255);
-        t.danger = ColorF::from_rgba8(0xFF, 0x3B, 0x30, 255);
-        t.canvas_bg = ColorF::from_rgba8(0xF2, 0xF3, 0xF6, 255);
-        t.logo_bg = ColorF::from_rgba8(0x18, 0x19, 0x1F, 255);
+        t.danger = high_contrast ? ColorF::from_rgba8(0xC6, 0x15, 0x10, 255) : ColorF::from_rgba8(0xFF, 0x3B, 0x30, 255);
+        t.canvas_bg = high_contrast ? ColorF::from_rgba8(0xE5, 0xE8, 0xEE, 255) : ColorF::from_rgba8(0xF2, 0xF3, 0xF6, 255);
+        t.logo_bg = ColorF::from_rgba8(0x00, 0x00, 0x00, 255);
         t.logo_fg = ColorF::from_rgba8(0xFF, 0xFF, 0xFF, 255);
     }
     return t;
@@ -72,6 +72,7 @@ inline float clamp_f(float v, float lo, float hi) noexcept {
 }
 
 constexpr uint32_t kKeyTab = 0x09;
+constexpr uint32_t kKeyReturn = 0x0D;
 constexpr uint32_t kKeyShift = 0x10;
 constexpr uint32_t kKeySpace = 0x20;
 constexpr uint32_t kKeyEscape = 0x1B;
@@ -79,6 +80,11 @@ constexpr uint32_t kKeyDelete = 0x2E;
 constexpr uint32_t kKeyBack = 0x08;
 constexpr uint32_t kKeyPageUp = 0x21;
 constexpr uint32_t kKeyPageDown = 0x22;
+constexpr uint32_t kKeyLeft = 0x25;
+constexpr uint32_t kKeyUp = 0x26;
+constexpr uint32_t kKeyRight = 0x27;
+constexpr uint32_t kKeyDown = 0x28;
+constexpr uint32_t kKeyF6 = 0x75;
 constexpr uint32_t kKeyF11 = 0x7A;
 constexpr uint32_t kKeyPlus = 0xBB;
 constexpr uint32_t kKeyMinus = 0xBD;
@@ -134,6 +140,17 @@ SwiftNoteApp::SwiftNoteApp(PlatformHost host)
         draft_path_ = host_.get_draft_path();
     }
     load_settings();
+    sn_ui_prefs_get(engine_, &ui_prefs_);
+    const bool had_settings_file = !settings_path_.empty() && host_.file_exists && host_.file_exists(settings_path_);
+    if (!had_settings_file) {
+        if (host_.is_system_high_contrast && host_.is_system_high_contrast()) {
+            ui_prefs_.high_contrast = true;
+        }
+        if (host_.is_system_reduced_motion && host_.is_system_reduced_motion()) {
+            ui_prefs_.reduced_motion = true;
+        }
+        sn_ui_prefs_set(engine_, ui_prefs_);
+    }
     sync_hsv_from_active_slot();
     {
         SnPageInfo p0{};
@@ -176,6 +193,8 @@ SwiftNoteApp::SwiftNoteApp(PlatformHost host)
     switch_anim_[12] = ip.laser_spotlight ? 1.0f : 0.0f;
     switch_anim_[13] = ip.latex_auto_render ? 1.0f : 0.0f;
     switch_anim_[14] = ip.audio_ink_sync_highlight ? 1.0f : 0.0f;
+    switch_anim_[15] = ui_prefs_.high_contrast ? 1.0f : 0.0f;
+    switch_anim_[16] = ui_prefs_.reduced_motion ? 1.0f : 0.0f;
 
     SnBrushStyle active_st{};
     sn_tool_get_pen_slot(engine_, ts.active_pen_slot, &active_st);
@@ -185,6 +204,25 @@ SwiftNoteApp::SwiftNoteApp(PlatformHost host)
     seg_anim_[3] = static_cast<float>(ts.stabilizer_preset);
     seg_anim_[4] = static_cast<float>(active_st.kind);
     seg_anim_[5] = static_cast<float>(active_st.pattern);
+    seg_anim_[6] = (ui_prefs_.ui_scale >= 1.20f) ? 2.0f : (ui_prefs_.ui_scale >= 1.08f ? 1.0f : 0.0f);
+    seg_anim_[7] = static_cast<float>(std::min<uint32_t>(2u, ui_prefs_.linux_renderer_pref));
+
+    // Register primary DocumentTab (tab 0) owning the initial SnEngine instance
+    {
+        DocumentTab t0{};
+        t0.tab_id = next_tab_id_++;
+        t0.engine = engine_;
+        t0.camera = camera_;
+        t0.split_camera = split_camera_;
+        t0.split_view_active = split_view_active_;
+        t0.file_path = current_file_path_;
+        t0.recovered_unsaved_draft = recovered_unsaved_draft_;
+        t0.autosave_seen_rev = autosave_seen_rev_;
+        t0.autosave_queued_rev = autosave_queued_rev_;
+        t0.autosave_completed_rev = autosave_completed_rev_;
+        tabs_.push_back(std::move(t0));
+        active_tab_idx_ = 0;
+    }
 
     sync_titlebar_theme();
     sync_window_title();
@@ -200,12 +238,18 @@ SwiftNoteApp::~SwiftNoteApp() {
         (void)host_.audio_stop_record(sr, ch);
         audio_recording_ = false;
     }
+    sync_active_tab_from_fields();
     flush_autosave_now(true);
     save_settings();
-    if (engine_) {
-        sn_engine_free(engine_);
-        engine_ = nullptr;
+    for (auto& tab : tabs_) {
+        if (tab.engine) {
+            sn_autosave_flush(tab.engine);
+            sn_engine_free(tab.engine);
+            tab.engine = nullptr;
+        }
     }
+    tabs_.clear();
+    engine_ = nullptr;
 }
 
 void SwiftNoteApp::clear_recovery_draft() {
@@ -374,13 +418,42 @@ bool SwiftNoteApp::is_floating_pill() const noexcept {
 
 float SwiftNoteApp::top_chrome_clearance() const noexcept {
     if (focus_mode_) return 0.0f;
-    return is_floating_pill() ? (kFloatingPillTop + kFloatingPillHeight + 12.0f) : kPureTopBarHeight;
+    const float bar = is_floating_pill() ? (kFloatingPillTop + kFloatingPillHeight + 12.0f) : kPureTopBarHeight;
+    return bar + tab_strip_h();
 }
 
 float SwiftNoteApp::canvas_top_y() const noexcept {
     if (focus_mode_) return 0.0f;
-    // In Floating Pill mode, canvas extends full-bleed behind the 3 floating pills (Apple Freeform!)
-    return is_floating_pill() ? 0.0f : kPureTopBarHeight;
+    // In Floating Pill mode, canvas extends full-bleed behind the 3 floating pills (unless multi-tab strip is shown)
+    if (is_floating_pill()) {
+        return has_tab_strip() ? (kFloatingPillTop + kFloatingPillHeight + 8.0f + kTabStripHeight) : 0.0f;
+    }
+    return kPureTopBarHeight + tab_strip_h();
+}
+
+UiTheme SwiftNoteApp::current_ui_theme() const noexcept {
+    return make_ui_theme(effective_dark_ui(), ui_prefs_.high_contrast);
+}
+
+void SwiftNoteApp::announce_a11y(std::string_view message) const {
+    if (host_.announce_a11y && !message.empty()) {
+        host_.announce_a11y(std::string(message));
+    }
+}
+
+void SwiftNoteApp::set_ui_prefs(SnUiPrefs prefs) {
+    prefs.ui_scale = std::clamp(prefs.ui_scale, 1.0f, 1.25f);
+    if (prefs.linux_renderer_pref > SN_LINUX_RENDERER_GPU_VULKAN) {
+        prefs.linux_renderer_pref = SN_LINUX_RENDERER_AUTO;
+    }
+    ui_prefs_ = prefs;
+    if (engine_) {
+        sn_ui_prefs_set(engine_, ui_prefs_);
+        sync_shared_settings_to_tabs();
+        save_settings();
+    }
+    layout_toolbar();
+    if (host_.request_redraw) host_.request_redraw();
 }
 
 bool SwiftNoteApp::is_blackboard() const noexcept {
@@ -788,6 +861,7 @@ void SwiftNoteApp::save_settings() const {
 }
 
 void SwiftNoteApp::show_toast(std::string text, uint64_t duration_ms) {
+    announce_a11y(text);
     toast_text_ = std::move(text);
     const uint64_t now = host_.now_ms ? host_.now_ms() : 0;
     toast_until_ms_ = now + duration_ms;
@@ -795,6 +869,9 @@ void SwiftNoteApp::show_toast(std::string text, uint64_t duration_ms) {
 
 bool SwiftNoteApp::point_in_toolbar_chrome(float sx, float sy) const noexcept {
     if (focus_mode_) return false;
+    if (has_tab_strip() && tab_strip_rect_.contains(sx, sy)) {
+        return true;
+    }
     if (!is_floating_pill()) {
         return sy <= kPureTopBarHeight;
     }
@@ -1032,20 +1109,27 @@ void SwiftNoteApp::tick_animations(uint64_t now_ms) {
 
     bool moved = false;
 
-    // 0. Apple Spring Micro-Animations (Popovers, Press Scale, Sliding Tab Pill, iOS Switches)
-    if (flyout_anim_ < 0.999f) {
-        flyout_anim_ += (1.0f - flyout_anim_) * (1.0f - std::exp(-22.0f * dtf));
-        if (flyout_anim_ > 0.995f) flyout_anim_ = 1.0f;
-    }
-    const float target_scale = (pressed_action_ != 0) ? 0.92f : 1.0f;
-    if (std::abs(press_scale_ - target_scale) > 0.002f) {
-        press_scale_ += (target_scale - press_scale_) * (1.0f - std::exp(-28.0f * dtf));
-        if (std::abs(press_scale_ - target_scale) <= 0.002f) press_scale_ = target_scale;
-    }
-    const float target_tab = static_cast<float>(static_cast<int>(settings_tab_));
-    if (std::abs(settings_tab_anim_ - target_tab) > 0.003f) {
-        settings_tab_anim_ += (target_tab - settings_tab_anim_) * (1.0f - std::exp(-20.0f * dtf));
-        if (std::abs(settings_tab_anim_ - target_tab) <= 0.003f) settings_tab_anim_ = target_tab;
+    // 0. Apple Spring Micro-Animations (instantly snapped when Accessibility Reduced Motion is active)
+    const bool reduced = ui_prefs_.reduced_motion;
+    if (reduced) {
+        flyout_anim_ = 1.0f;
+        press_scale_ = (pressed_action_ != 0) ? 0.96f : 1.0f;
+        settings_tab_anim_ = static_cast<float>(static_cast<int>(settings_tab_));
+    } else {
+        if (flyout_anim_ < 0.999f) {
+            flyout_anim_ += (1.0f - flyout_anim_) * (1.0f - std::exp(-22.0f * dtf));
+            if (flyout_anim_ > 0.995f) flyout_anim_ = 1.0f;
+        }
+        const float target_scale = (pressed_action_ != 0) ? 0.92f : 1.0f;
+        if (std::abs(press_scale_ - target_scale) > 0.002f) {
+            press_scale_ += (target_scale - press_scale_) * (1.0f - std::exp(-28.0f * dtf));
+            if (std::abs(press_scale_ - target_scale) <= 0.002f) press_scale_ = target_scale;
+        }
+        const float target_tab = static_cast<float>(static_cast<int>(settings_tab_));
+        if (std::abs(settings_tab_anim_ - target_tab) > 0.003f) {
+            settings_tab_anim_ += (target_tab - settings_tab_anim_) * (1.0f - std::exp(-20.0f * dtf));
+            if (std::abs(settings_tab_anim_ - target_tab) <= 0.003f) settings_tab_anim_ = target_tab;
+        }
     }
     if (engine_) {
         SnToolState ts{};
@@ -1054,7 +1138,7 @@ void SwiftNoteApp::tick_animations(uint64_t now_ms) {
         sn_vault_get_settings(engine_, &vs);
         SnInkPrefs ip{};
         sn_ink_prefs_get(engine_, &ip);
-        const float sw_targets[15] = {
+        const float sw_targets[17] = {
             ts.blackboard_mode ? 1.0f : 0.0f,
             focus_mode_ ? 1.0f : 0.0f,
             ts.hold_to_shape_enabled ? 1.0f : 0.0f,
@@ -1070,27 +1154,36 @@ void SwiftNoteApp::tick_animations(uint64_t now_ms) {
             ip.laser_spotlight ? 1.0f : 0.0f,
             ip.latex_auto_render ? 1.0f : 0.0f,
             ip.audio_ink_sync_highlight ? 1.0f : 0.0f,
+            ui_prefs_.high_contrast ? 1.0f : 0.0f,
+            ui_prefs_.reduced_motion ? 1.0f : 0.0f,
         };
-        const float sw_alpha = 1.0f - std::exp(-20.0f * dtf);
-        for (size_t i = 0; i < 15; ++i) {
-            if (std::abs(switch_anim_[i] - sw_targets[i]) > 0.004f) {
+        const float sw_alpha = reduced ? 1.0f : (1.0f - std::exp(-20.0f * dtf));
+        for (size_t i = 0; i < 17; ++i) {
+            if (reduced || std::abs(switch_anim_[i] - sw_targets[i]) <= 0.004f) {
+                switch_anim_[i] = sw_targets[i];
+            } else {
                 switch_anim_[i] += (sw_targets[i] - switch_anim_[i]) * sw_alpha;
                 if (std::abs(switch_anim_[i] - sw_targets[i]) <= 0.004f) switch_anim_[i] = sw_targets[i];
             }
         }
         SnBrushStyle active_st{};
         sn_tool_get_pen_slot(engine_, ts.active_pen_slot, &active_st);
-        const float seg_targets[6] = {
+        const float ui_scale_idx = (ui_prefs_.ui_scale >= 1.20f) ? 2.0f : (ui_prefs_.ui_scale >= 1.08f ? 1.0f : 0.0f);
+        const float seg_targets[8] = {
             static_cast<float>(ts.ui_theme),
             static_cast<float>(static_cast<int>(sidebar_mode_)),
             static_cast<float>(ts.language),
             static_cast<float>(ts.stabilizer_preset),
             static_cast<float>(active_st.kind),
             static_cast<float>(active_st.pattern),
+            ui_scale_idx,
+            static_cast<float>(std::min<uint32_t>(2u, ui_prefs_.linux_renderer_pref)),
         };
-        const float seg_alpha = 1.0f - std::exp(-22.0f * dtf);
-        for (size_t i = 0; i < 6; ++i) {
-            if (std::abs(seg_anim_[i] - seg_targets[i]) > 0.004f) {
+        const float seg_alpha = reduced ? 1.0f : (1.0f - std::exp(-22.0f * dtf));
+        for (size_t i = 0; i < 8; ++i) {
+            if (reduced || std::abs(seg_anim_[i] - seg_targets[i]) <= 0.004f) {
+                seg_anim_[i] = seg_targets[i];
+            } else {
                 seg_anim_[i] += (seg_targets[i] - seg_anim_[i]) * seg_alpha;
                 if (std::abs(seg_anim_[i] - seg_targets[i]) <= 0.004f) seg_anim_[i] = seg_targets[i];
             }
@@ -1155,7 +1248,7 @@ void SwiftNoteApp::tick_animations(uint64_t now_ms) {
     if (wheel_smooth_active_) {
         constexpr double kWheelOmega = 24.0;
         const double x = camera_.scroll_y - wheel_target_y_;
-        if (std::abs(x) < 0.25 && std::abs(wheel_vel_y_) < 4.0) {
+        if (reduced || (std::abs(x) < 0.25 && std::abs(wheel_vel_y_) < 4.0)) {
             camera_.scroll_y = wheel_target_y_;
             wheel_vel_y_ = 0.0;
             wheel_smooth_active_ = false;
@@ -1178,7 +1271,7 @@ void SwiftNoteApp::tick_animations(uint64_t now_ms) {
     if (split_wheel_active_) {
         constexpr double kWheelOmega = 24.0;
         const double x = split_camera_.scroll_y - split_wheel_target_y_;
-        if (std::abs(x) < 0.25 && std::abs(split_wheel_vel_y_) < 4.0) {
+        if (reduced || (std::abs(x) < 0.25 && std::abs(split_wheel_vel_y_) < 4.0)) {
             split_camera_.scroll_y = split_wheel_target_y_;
             split_wheel_vel_y_ = 0.0;
             split_wheel_active_ = false;
@@ -1236,14 +1329,14 @@ bool SwiftNoteApp::needs_continuous_animation() const noexcept {
     const float target_scale = (pressed_action_ != 0) ? 0.92f : 1.0f;
     if (std::abs(press_scale_ - target_scale) > 0.002f) return true;
     if (std::abs(settings_tab_anim_ - static_cast<float>(static_cast<int>(settings_tab_))) > 0.003f) return true;
-    if (engine_) {
+    if (engine_ && !ui_prefs_.reduced_motion) {
         SnToolState ts{};
         sn_tool_get_state(engine_, &ts);
         SnVaultSettings vs{};
         sn_vault_get_settings(engine_, &vs);
         SnInkPrefs ip{};
         sn_ink_prefs_get(engine_, &ip);
-        const float sw_targets[15] = {
+        const float sw_targets[17] = {
             ts.blackboard_mode ? 1.0f : 0.0f,
             focus_mode_ ? 1.0f : 0.0f,
             ts.hold_to_shape_enabled ? 1.0f : 0.0f,
@@ -1259,21 +1352,26 @@ bool SwiftNoteApp::needs_continuous_animation() const noexcept {
             ip.laser_spotlight ? 1.0f : 0.0f,
             ip.latex_auto_render ? 1.0f : 0.0f,
             ip.audio_ink_sync_highlight ? 1.0f : 0.0f,
+            ui_prefs_.high_contrast ? 1.0f : 0.0f,
+            ui_prefs_.reduced_motion ? 1.0f : 0.0f,
         };
-        for (size_t i = 0; i < 15; ++i) {
+        for (size_t i = 0; i < 17; ++i) {
             if (std::abs(switch_anim_[i] - sw_targets[i]) > 0.004f) return true;
         }
         SnBrushStyle active_st{};
         sn_tool_get_pen_slot(engine_, ts.active_pen_slot, &active_st);
-        const float seg_targets[6] = {
+        const float ui_scale_idx = (ui_prefs_.ui_scale >= 1.20f) ? 2.0f : (ui_prefs_.ui_scale >= 1.08f ? 1.0f : 0.0f);
+        const float seg_targets[8] = {
             static_cast<float>(ts.ui_theme),
             static_cast<float>(static_cast<int>(sidebar_mode_)),
             static_cast<float>(ts.language),
             static_cast<float>(ts.stabilizer_preset),
             static_cast<float>(active_st.kind),
             static_cast<float>(active_st.pattern),
+            ui_scale_idx,
+            static_cast<float>(std::min<uint32_t>(2u, ui_prefs_.linux_renderer_pref)),
         };
-        for (size_t i = 0; i < 6; ++i) {
+        for (size_t i = 0; i < 8; ++i) {
             if (std::abs(seg_anim_[i] - seg_targets[i]) > 0.004f) return true;
         }
     }
@@ -1423,7 +1521,7 @@ void SwiftNoteApp::render_image_adorner(IGpuRenderer& r) {
     SnPageInfo pi{};
     if (!sn_doc_get_page_info(engine_, static_cast<size_t>(pidx), &pi)) return;
 
-    const UiTheme thm = make_ui_theme(effective_dark_ui());
+    const UiTheme thm = current_ui_theme();
     const float cl = canvas_left();
     const float cw = canvas_width();
     const float top = canvas_top_y();
@@ -1595,8 +1693,16 @@ void SwiftNoteApp::on_pointer_down(const PointerPacket& pkt) {
         return;
     }
 
-    // 3. Top Toolbar Chrome (Floating Pills OR Pure Top Bar)
+    // 3. Top Toolbar Chrome (Floating Pills OR Pure Top Bar) & Multi-Tab Strip
+    if (has_tab_strip() && tab_strip_rect_.contains(pkt.screen_x, pkt.screen_y)) {
+        keyboard_focus_active_ = false;
+        if (handle_tab_strip_click(pkt.screen_x, pkt.screen_y)) {
+            if (host_.request_redraw) host_.request_redraw();
+        }
+        return;
+    }
     if (point_in_toolbar_chrome(pkt.screen_x, pkt.screen_y)) {
+        keyboard_focus_active_ = false;
         for (const auto& item : toolbar_items_) {
             if (item.rect.contains(pkt.screen_x, pkt.screen_y)) {
                 pressed_action_ = item.action_id;
@@ -2457,8 +2563,64 @@ void SwiftNoteApp::on_key_down(uint32_t key, bool ctrl, bool shift, bool alt) {
         return;
     }
 
+    // Accessibility: F6 cycles keyboard focus onto the Top Toolbar (distinct from Tab = Focus Mode)
+    if (key == kKeyF6 && !ctrl && !alt) {
+        if (focus_mode_) {
+            action_toggle_focus_mode();
+        }
+        keyboard_focus_active_ = !keyboard_focus_active_;
+        if (keyboard_focus_active_) {
+            layout_toolbar();
+            focused_toolbar_idx_ = toolbar_items_.empty() ? -1 : 0;
+            focused_flyout_idx_ = -1;
+            announce_a11y(tr(is_vi(), "Toolbar focused. Use arrow keys and Enter.", "Đã chọn thanh công cụ. Dùng phím mũi tên và Enter."));
+        } else {
+            focused_toolbar_idx_ = -1;
+            focused_flyout_idx_ = -1;
+            announce_a11y(tr(is_vi(), "Canvas focused", "Đã quay về trang viết"));
+        }
+        if (host_.request_redraw) host_.request_redraw();
+        return;
+    }
+
+    if (keyboard_focus_active_ && !ctrl && !alt && handle_keyboard_focus_key(key, shift)) {
+        if (host_.request_redraw) host_.request_redraw();
+        return;
+    }
+
     if (ctrl) {
         switch (key) {
+        case 'T':
+            action_new_tab();
+            return;
+        case 'W':
+            action_close_tab(active_tab_idx_);
+            return;
+        case kKeyTab:
+            if (tabs_.size() > 1) {
+                const size_t n = tabs_.size();
+                const size_t next = shift ? ((active_tab_idx_ + n - 1) % n) : ((active_tab_idx_ + 1) % n);
+                action_switch_tab(next);
+            }
+            return;
+        case '1':
+        case '2':
+        case '3':
+        case '4':
+        case '5':
+        case '6':
+        case '7':
+        case '8':
+        case '9': {
+            const size_t tidx = static_cast<size_t>(key - '1');
+            if (tidx < tabs_.size()) {
+                action_switch_tab(tidx);
+            }
+            return;
+        }
+        case 'P':
+            action_print_document();
+            return;
         case 'Z':
             if (shift) action_redo();
             else action_undo();
@@ -2480,7 +2642,10 @@ void SwiftNoteApp::on_key_down(uint32_t key, bool ctrl, bool shift, bool alt) {
             }
             break;
         case 'O': action_open_file(); return;
-        case 'N': action_new_note(); return;
+        case 'N':
+            if (shift) action_new_window();
+            else action_new_note();
+            return;
         case 'F': open_find_bar(); return;
         case 'B': action_toggle_sidebar(); return;
         case kKeyBackslash: action_toggle_split_view(); return;
@@ -2529,6 +2694,11 @@ void SwiftNoteApp::on_key_down(uint32_t key, bool ctrl, bool shift, bool alt) {
     if (alt) return;
 
     if (key == kKeyEscape) {
+        if (keyboard_focus_active_) {
+            keyboard_focus_active_ = false;
+            focused_toolbar_idx_ = -1;
+            focused_flyout_idx_ = -1;
+        }
         if (open_flyout_ != FlyoutKind::None) {
             open_flyout_ = FlyoutKind::None;
             rebinding_shortcut_idx_ = -1;
@@ -2700,7 +2870,24 @@ void SwiftNoteApp::execute_pending_doc_action() {
         action_new_note_now();
     } else if (act == PendingDocAction::OpenPath && !target.empty()) {
         action_open_file_path_now(target);
+    } else if (act == PendingDocAction::CloseTab) {
+        action_close_tab_now(pending_close_tab_idx_);
     } else if (act == PendingDocAction::CloseApp) {
+        // Check if any remaining tab still has unsaved changes before closing the whole window
+        sync_active_tab_from_fields();
+        for (size_t i = 0; i < tabs_.size(); ++i) {
+            if (i == active_tab_idx_) continue;
+            SnToolState ts_i{};
+            if (tabs_[i].engine) {
+                sn_tool_get_state(tabs_[i].engine, &ts_i);
+                const bool bound_i = has_ext_ci(tabs_[i].file_path, ".swnote");
+                if (ts_i.dirty || (tabs_[i].recovered_unsaved_draft && !bound_i)) {
+                    action_switch_tab(i);
+                    (void)guard_unsaved_changes(PendingDocAction::CloseApp);
+                    return;
+                }
+            }
+        }
         allow_close_now_ = true;
         if (host_.request_close_window) {
             host_.request_close_window();
@@ -2716,17 +2903,38 @@ bool SwiftNoteApp::on_window_close_requested() {
         finish_text_edit(true);
     }
 
+    sync_active_tab_from_fields();
+
     SnToolState ts{};
     sn_tool_get_state(engine_, &ts);
     if (ts.auto_save_enabled) {
-        // Auto-Save is active: flush synchronously to bound .swnote or crash-recovery draft with zero friction.
+        // Auto-Save is active: flush all tabs synchronously with zero friction.
         flush_autosave_now(true);
+        for (size_t i = 0; i < tabs_.size(); ++i) {
+            if (i == active_tab_idx_ || !tabs_[i].engine) continue;
+            SnToolState ti{};
+            sn_tool_get_state(tabs_[i].engine, &ti);
+            if (ti.dirty && has_ext_ci(tabs_[i].file_path, ".swnote")) {
+                (void)sn_autosave_enqueue(tabs_[i].engine, tabs_[i].file_path.c_str(), false);
+            }
+            sn_autosave_flush(tabs_[i].engine);
+        }
         return true;
     }
 
-    // Auto-Save is disabled: prompt before discarding unsaved edits.
+    // Auto-Save is disabled: check active tab first, then all remaining tabs.
     if (has_unsaved_changes()) {
         return !guard_unsaved_changes(PendingDocAction::CloseApp);
+    }
+    for (size_t i = 0; i < tabs_.size(); ++i) {
+        if (i == active_tab_idx_ || !tabs_[i].engine) continue;
+        SnToolState ti{};
+        sn_tool_get_state(tabs_[i].engine, &ti);
+        const bool bound_i = has_ext_ci(tabs_[i].file_path, ".swnote");
+        if (ti.dirty || (tabs_[i].recovered_unsaved_draft && !bound_i)) {
+            action_switch_tab(i);
+            return !guard_unsaved_changes(PendingDocAction::CloseApp);
+        }
     }
     return true;
 }
@@ -2735,12 +2943,19 @@ void SwiftNoteApp::on_files_dropped(const std::vector<std::string>& paths, float
     if (!engine_ || paths.empty()) return;
     const bool vi = is_vi();
 
-    // 1. If any dropped file is a supported document (.swnote / .pdf / .xopp), open the first one (guarded by UnsavedModal).
+    // 1. Collect supported documents (.swnote / .pdf / .xopp): open first normally and any extras in new tabs!
+    std::vector<std::string> doc_paths;
     for (const auto& p : paths) {
         if (has_ext_ci(p, ".swnote") || has_ext_ci(p, ".pdf") || has_ext_ci(p, ".xopp")) {
-            action_open_file_path(p);
-            return;
+            doc_paths.push_back(p);
         }
+    }
+    if (!doc_paths.empty()) {
+        action_open_file_path(doc_paths[0]);
+        for (size_t i = 1; i < doc_paths.size() && tabs_.size() < kMaxDocumentTabs; ++i) {
+            action_open_in_new_tab(doc_paths[i]);
+        }
+        return;
     }
 
     // 2. Otherwise insert dropped images (.png / .jpg / .jpeg / .bmp / .gif / .webp) onto the target page.
@@ -2978,14 +3193,8 @@ void SwiftNoteApp::action_save_xopp(bool save_as) {
     if (host_.request_redraw) host_.request_redraw();
 }
 
-void SwiftNoteApp::action_export_pdf(bool blackboard_export) {
-    if (!engine_ || !host_.show_save_file_dialog) return;
-    const bool vi = is_vi();
-    char tbuf[128]{};
-    sn_doc_get_title(engine_, tbuf, sizeof(tbuf));
-    std::string def = std::string(tbuf[0] ? tbuf : "SwiftNoteS") + (blackboard_export ? "-blackboard.pdf" : ".pdf");
-    const std::string path = host_.show_save_file_dialog(def, SaveFileKind::Pdf);
-    if (path.empty()) return;
+bool SwiftNoteApp::export_pdf_to_path(const std::string& path, bool blackboard_export) {
+    if (!engine_ || path.empty()) return false;
 
     struct PdfExportRasterCtx {
         const PlatformHost*  host = nullptr;
@@ -3019,9 +3228,21 @@ void SwiftNoteApp::action_export_pdf(bool blackboard_export) {
         return true;
     };
 
-    const bool ok = host_.rasterize_pdf_page_rgba
+    return host_.rasterize_pdf_page_rgba
         ? sn_doc_save_pdf_themed_ex(engine_, path.c_str(), blackboard_export, raster_cb, &raster_ctx)
         : sn_doc_save_pdf_themed(engine_, path.c_str(), blackboard_export);
+}
+
+void SwiftNoteApp::action_export_pdf(bool blackboard_export) {
+    if (!engine_ || !host_.show_save_file_dialog) return;
+    const bool vi = is_vi();
+    char tbuf[128]{};
+    sn_doc_get_title(engine_, tbuf, sizeof(tbuf));
+    std::string def = std::string(tbuf[0] ? tbuf : "SwiftNoteS") + (blackboard_export ? "-blackboard.pdf" : ".pdf");
+    const std::string path = host_.show_save_file_dialog(def, SaveFileKind::Pdf);
+    if (path.empty()) return;
+
+    const bool ok = export_pdf_to_path(path, blackboard_export);
 
     if (ok) {
         sn_settings_add_recent_file(engine_, path.c_str());
@@ -3039,6 +3260,240 @@ void SwiftNoteApp::action_export_pdf(bool blackboard_export) {
             host_.log_event(2, "EXPORT", std::string("PDF export failed: ") + ebuf);
         }
         show_toast(std::string(tr(vi, "PDF export failed: ", "Xuất PDF thất bại: ")) + ebuf, 3200);
+    }
+    if (host_.request_redraw) host_.request_redraw();
+}
+
+void SwiftNoteApp::action_print_document() {
+    if (!engine_) return;
+    const bool vi = is_vi();
+    if (!host_.print_pdf_file) {
+        show_toast(tr(vi, "Direct printing is unavailable on this host", "Nền tảng hiện tại chưa hỗ trợ in trực tiếp"), 2400);
+        if (host_.request_redraw) host_.request_redraw();
+        return;
+    }
+    if (text_edit_active_) {
+        finish_text_edit(true);
+    }
+
+    char tbuf[128]{};
+    sn_doc_get_title(engine_, tbuf, sizeof(tbuf));
+    const std::string job_title = !current_file_path_.empty()
+        ? stem_of_path(current_file_path_)
+        : (tbuf[0] ? std::string(tbuf) : std::string("Swift note"));
+
+    const uint64_t stamp = host_.now_ms ? host_.now_ms() : 1ULL;
+    const std::string base_dir = !draft_path_.empty() ? dir_of_path(draft_path_) : std::string{};
+    char tmp_name[96]{};
+    std::snprintf(tmp_name, sizeof(tmp_name), "swiftnote_print_%llu.pdf", static_cast<unsigned long long>(stamp));
+    const std::string temp_pdf = base_dir + tmp_name;
+
+    // Print always exports clean white ink-saving pages even while viewing in Blackboard mode!
+    if (!export_pdf_to_path(temp_pdf, false)) {
+        char ebuf[256]{};
+        sn_last_error(engine_, ebuf, sizeof(ebuf));
+        show_toast(std::string(tr(vi, "Print preparation failed: ", "Chuẩn bị bản in thất bại: ")) + ebuf, 3000);
+        if (host_.request_redraw) host_.request_redraw();
+        return;
+    }
+
+    const bool printed = host_.print_pdf_file(temp_pdf, job_title);
+    if (host_.remove_file) {
+        (void)host_.remove_file(temp_pdf);
+    }
+    if (printed) {
+        show_toast(tr(vi, "Sent document to printer", "Đã gửi tài liệu đến máy in"), 2200);
+    }
+    if (host_.request_redraw) host_.request_redraw();
+}
+
+void SwiftNoteApp::sync_active_tab_from_fields() {
+    if (active_tab_idx_ >= tabs_.size()) return;
+    DocumentTab& tab = tabs_[active_tab_idx_];
+    tab.engine = engine_;
+    tab.camera = camera_;
+    tab.split_camera = split_camera_;
+    tab.split_view_active = split_view_active_;
+    tab.file_path = current_file_path_;
+    tab.recovered_unsaved_draft = recovered_unsaved_draft_;
+    tab.autosave_seen_rev = autosave_seen_rev_;
+    tab.autosave_change_ms = autosave_change_ms_;
+    tab.autosave_queued_rev = autosave_queued_rev_;
+    tab.autosave_completed_rev = autosave_completed_rev_;
+    tab.autosave_failed_rev = autosave_failed_rev_;
+    tab.autosave_retry_after_ms = autosave_retry_after_ms_;
+    tab.doc_outline = doc_outline_;
+}
+
+void SwiftNoteApp::load_active_tab_into_fields() {
+    if (active_tab_idx_ >= tabs_.size()) return;
+    const DocumentTab& tab = tabs_[active_tab_idx_];
+    engine_ = tab.engine;
+    camera_ = tab.camera;
+    split_camera_ = tab.split_camera;
+    split_view_active_ = tab.split_view_active;
+    current_file_path_ = tab.file_path;
+    recovered_unsaved_draft_ = tab.recovered_unsaved_draft;
+    autosave_seen_rev_ = tab.autosave_seen_rev;
+    autosave_change_ms_ = tab.autosave_change_ms;
+    autosave_queued_rev_ = tab.autosave_queued_rev;
+    autosave_completed_rev_ = tab.autosave_completed_rev;
+    autosave_failed_rev_ = tab.autosave_failed_rev;
+    autosave_retry_after_ms_ = tab.autosave_retry_after_ms;
+    doc_outline_ = tab.doc_outline;
+    if (engine_) {
+        sn_ui_prefs_get(engine_, &ui_prefs_);
+    }
+    sync_hsv_from_active_slot();
+}
+
+void SwiftNoteApp::sync_shared_settings_to_tabs() {
+    if (!engine_) return;
+    for (size_t i = 0; i < tabs_.size(); ++i) {
+        if (i == active_tab_idx_ || !tabs_[i].engine) continue;
+        (void)sn_settings_copy_from(tabs_[i].engine, engine_);
+    }
+}
+
+void SwiftNoteApp::action_new_tab() {
+    if (!engine_) return;
+    const bool vi = is_vi();
+    if (tabs_.size() >= kMaxDocumentTabs) {
+        show_toast(tr(vi, "Maximum 12 open tabs reached", "Đã đạt tối đa 12 tab đang mở"), 2000);
+        if (host_.request_redraw) host_.request_redraw();
+        return;
+    }
+    if (text_edit_active_) {
+        finish_text_edit(true);
+    }
+    if (audio_playing_) {
+        action_audio_stop_playback();
+    }
+    sync_active_tab_from_fields();
+
+    SnEngine* fresh = sn_engine_new();
+    if (!fresh) return;
+    (void)sn_settings_copy_from(fresh, engine_);
+    SnColor white{255, 255, 255, 255};
+    sn_doc_new(fresh, "grid", SN_PAPER_GRID, paper_spacing_px_, white);
+
+    SnToolState ts{};
+    sn_tool_get_state(fresh, &ts);
+    DocumentTab tab{};
+    tab.tab_id = next_tab_id_++;
+    tab.engine = fresh;
+    tab.autosave_seen_rev = ts.doc_rev;
+    tab.autosave_queued_rev = ts.doc_rev;
+    tab.autosave_completed_rev = ts.doc_rev;
+    tabs_.push_back(std::move(tab));
+    active_tab_idx_ = tabs_.size() - 1;
+    load_active_tab_into_fields();
+
+    open_flyout_ = FlyoutKind::None;
+    find_bar_open_ = false;
+    if (renderer_) renderer_->invalidate_all_caches();
+    fit_width_initially();
+    update_sidebar_target();
+    clamp_camera();
+    layout_toolbar();
+    sync_window_title();
+    announce_a11y(tr(vi, "Opened new document tab", "Đã mở tab ghi chú mới"));
+    if (host_.request_redraw) host_.request_redraw();
+}
+
+void SwiftNoteApp::action_open_in_new_tab(const std::string& path) {
+    if (path.empty()) return;
+    if (tabs_.size() >= kMaxDocumentTabs) {
+        action_open_file_path(path);
+        return;
+    }
+    action_new_tab();
+    action_open_file_path_now(path);
+}
+
+void SwiftNoteApp::action_switch_tab(size_t index) {
+    if (index >= tabs_.size() || index == active_tab_idx_) return;
+    if (text_edit_active_) {
+        finish_text_edit(true);
+    }
+    if (audio_playing_) {
+        action_audio_stop_playback();
+    }
+    sync_shared_settings_to_tabs();
+    sync_active_tab_from_fields();
+
+    active_tab_idx_ = index;
+    load_active_tab_into_fields();
+    open_flyout_ = FlyoutKind::None;
+    find_bar_open_ = false;
+    active_drawing_ = false;
+    active_erasing_ = false;
+    active_lasso_ = false;
+    if (renderer_) renderer_->invalidate_all_caches();
+    update_sidebar_target();
+    clamp_camera();
+    sync_window_title();
+    char tbuf[128]{};
+    if (engine_) sn_doc_get_title(engine_, tbuf, sizeof(tbuf));
+    const std::string label = !current_file_path_.empty() ? stem_of_path(current_file_path_) : std::string(tbuf[0] ? tbuf : "Untitled");
+    announce_a11y(std::string(tr(is_vi(), "Switched to tab: ", "Đã chuyển sang tab: ")) + label);
+    if (host_.request_redraw) host_.request_redraw();
+}
+
+void SwiftNoteApp::action_close_tab(size_t index) {
+    if (index >= tabs_.size()) return;
+    if (tabs_.size() <= 1) {
+        if (on_window_close_requested() && host_.request_close_window) {
+            allow_close_now_ = true;
+            host_.request_close_window();
+        }
+        return;
+    }
+    if (index != active_tab_idx_) {
+        action_switch_tab(index);
+    }
+    pending_close_tab_idx_ = index;
+    if (guard_unsaved_changes(PendingDocAction::CloseTab)) {
+        return;
+    }
+    action_close_tab_now(index);
+}
+
+void SwiftNoteApp::action_close_tab_now(size_t index) {
+    if (index >= tabs_.size() || tabs_.size() <= 1) return;
+    if (index == active_tab_idx_) {
+        if (text_edit_active_) finish_text_edit(false);
+        if (audio_playing_) action_audio_stop_playback();
+        sync_shared_settings_to_tabs();
+        sync_active_tab_from_fields();
+    }
+    if (tabs_[index].engine) {
+        sn_autosave_flush(tabs_[index].engine);
+        sn_engine_free(tabs_[index].engine);
+        tabs_[index].engine = nullptr;
+    }
+    tabs_.erase(tabs_.begin() + static_cast<ptrdiff_t>(index));
+    if (active_tab_idx_ >= tabs_.size()) {
+        active_tab_idx_ = tabs_.size() - 1;
+    } else if (index < active_tab_idx_) {
+        --active_tab_idx_;
+    }
+    load_active_tab_into_fields();
+    if (renderer_) renderer_->invalidate_all_caches();
+    update_sidebar_target();
+    clamp_camera();
+    layout_toolbar();
+    sync_window_title();
+    announce_a11y(tr(is_vi(), "Closed document tab", "Đã đóng tab ghi chú"));
+    if (host_.request_redraw) host_.request_redraw();
+}
+
+void SwiftNoteApp::action_new_window(const std::string& path) {
+    const bool vi = is_vi();
+    if (host_.open_new_window && host_.open_new_window(path)) {
+        show_toast(tr(vi, "Opened new Swift note window", "Đã mở cửa sổ Swift note mới"), 1600);
+    } else {
+        show_toast(tr(vi, "Multi-window launch unavailable", "Không thể mở thêm cửa sổ trên môi trường này"), 2200);
     }
     if (host_.request_redraw) host_.request_redraw();
 }
@@ -3506,7 +3961,7 @@ void SwiftNoteApp::render_canvas_overlays(IGpuRenderer& r) {
     const float cw = canvas_width();
     const float top = canvas_top_y();
     const bool bb = is_blackboard();
-    const UiTheme thm = make_ui_theme(effective_dark_ui());
+    const UiTheme thm = current_ui_theme();
     const uint64_t now = host_.now_ms ? host_.now_ms() : 0;
 
     // 1. Unified Object Editor overlays (14-Shape preview, Windows Marquee, Text caret, 8-Handle Adorner, Crop & Contextual Bar)
@@ -3671,8 +4126,7 @@ void SwiftNoteApp::render_frame() {
     tick_animations(now);
 
     const bool bb = is_blackboard();
-    const bool dark_ui = effective_dark_ui();
-    const UiTheme thm = make_ui_theme(dark_ui);
+    const UiTheme thm = current_ui_theme();
 
     // ---- PHASE 1: Offscreen GPU Uploads & Thumbnail Sync (STRICTLY BEFORE begin_frame!) ----
     renderer_->pump_async_pdf_uploads();
@@ -3733,9 +4187,15 @@ void SwiftNoteApp::render_frame() {
         render_sidebar(*renderer_);
     }
 
-    // Apple-Grade Solid Minimalism 3-Cluster Toolbar (Floating Pill OR Pure Top Bar)
+    // Apple-Grade Solid Minimalism 3-Cluster Toolbar (Floating Pill OR Pure Top Bar) + Multi-Tab Strip
     if (!focus_mode_) {
         render_toolbar(*renderer_);
+        if (has_tab_strip()) {
+            render_tab_strip(*renderer_);
+        } else {
+            tab_strip_hits_.clear();
+            tab_strip_rect_ = {};
+        }
     }
 
     // Floating Audio Sync-to-Ink Pill (shown during recording, playback, or when note has audio clips)
@@ -3755,6 +4215,11 @@ void SwiftNoteApp::render_frame() {
         render_settings_modal(*renderer_);
     } else if (open_flyout_ != FlyoutKind::None) {
         render_flyout(*renderer_);
+    }
+
+    // Accessibility keyboard focus ring overlay (F6 toolbar / modal navigation)
+    if (keyboard_focus_active_) {
+        render_focus_ring(*renderer_);
     }
 
     renderer_->end_frame(is_active_inking());
@@ -3867,7 +4332,7 @@ void SwiftNoteApp::action_copy_pdf_page_text(size_t page_index) {
 void SwiftNoteApp::render_split_reference_pane(IGpuRenderer& r) {
     split_pane_hits_.clear();
     const bool bb = is_blackboard();
-    const UiTheme thm = make_ui_theme(effective_dark_ui());
+    const UiTheme thm = current_ui_theme();
     const float top = canvas_top_y();
     const float div_x = canvas_left() + canvas_width();
     const float rl = split_right_left();
@@ -4080,7 +4545,7 @@ void SwiftNoteApp::render_audio_pill(IGpuRenderer& r) {
         audio_play_clip_idx_ = clip_count - 1;
     }
 
-    const UiTheme thm = make_ui_theme(effective_dark_ui());
+    const UiTheme thm = current_ui_theme();
     const uint64_t now = host_.now_ms ? host_.now_ms() : 0ULL;
     const float pw = 256.0f;
     const float ph = 36.0f;

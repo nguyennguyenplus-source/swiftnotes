@@ -847,6 +847,17 @@ bool SwiftNoteApp::handle_object_pointer_down(const PointerPacket& pkt, double c
                 return true;
             }
         }
+        // Clicking outside the selected shape's hitbox exits selection (just like pressing Esc)
+        // instead of immediately creating another shape on the same click!
+        if (has_sel) {
+            sn_selection_clear(engine_);
+            sn_image_clear_selection(engine_);
+            image_crop_mode_ = false;
+            ctx_font_picker_open_ = false;
+            ctx_color_picker_open_ = false;
+            if (host_.request_redraw) host_.request_redraw();
+            return true;
+        }
         const int32_t pidx = sn_doc_hit_test_page(engine_, cx, cy);
         if (pidx < 0) return false;
         SnPageInfo pi{};
@@ -1285,7 +1296,7 @@ void SwiftNoteApp::render_object_editor_overlays(IGpuRenderer& r) {
     const float cw = canvas_width();
     const float top = canvas_top_y();
     const bool bb = is_blackboard();
-    const UiTheme thm = make_ui_theme(effective_dark_ui());
+    const UiTheme thm = current_ui_theme();
     const uint64_t now = host_.now_ms ? host_.now_ms() : 0;
 
     // 1. Live Shape Creation Preview (all 14 shapes + Cube3D/Pyramid3D dashed hidden edges!)
@@ -1476,7 +1487,7 @@ void SwiftNoteApp::render_contextual_bar(IGpuRenderer& r) {
 
     const bool vi = is_vi();
     const bool dark_ui = effective_dark_ui();
-    const UiTheme thm = make_ui_theme(dark_ui);
+    const UiTheme thm = current_ui_theme();
     const float cl = canvas_left();
     const float cw = canvas_width();
     const float top = canvas_top_y();
@@ -1489,7 +1500,7 @@ void SwiftNoteApp::render_contextual_bar(IGpuRenderer& r) {
     const bool group_has_width = (si.stroke_count > 0 || si.shape_count > 0);
     const float bar_h = 36.0f;
     float bar_w = 252.0f;
-    if (si.single_kind == SN_SEL_SHAPE) bar_w = 480.0f;
+    if (si.single_kind == SN_SEL_SHAPE) bar_w = 506.0f;
     else if (si.single_kind == SN_SEL_TEXT) bar_w = 502.0f;
     else if (si.single_kind == SN_SEL_IMAGE) {
         int32_t ipidx = -1;
@@ -1498,8 +1509,8 @@ void SwiftNoteApp::render_contextual_bar(IGpuRenderer& r) {
             (iv.crop_left > 0.005f || iv.crop_top > 0.005f || iv.crop_right < 0.995f || iv.crop_bottom < 0.995f);
         bar_w = has_crop ? 326.0f : 276.0f;
     } else {
-        // Multi-Select or Stroke Selection: 6 Color Swatches + optional (- / +) width + (+ Add, Dup, Del)
-        bar_w = group_has_width ? 344.0f : 284.0f;
+        // Multi-Select or Stroke Selection: 6 Quick Swatches + Custom RGBA Picker + optional (- / +) width + (+ Add, Dup, Del)
+        bar_w = group_has_width ? 372.0f : 312.0f;
     }
 
     const float center_x = (tl.x + br.x) * 0.5f;
@@ -1545,6 +1556,37 @@ void SwiftNoteApp::render_contextual_bar(IGpuRenderer& r) {
         x += 7.0f;
     };
 
+    float color_btn_x = bx + 10.0f;
+    bool has_color_picker_btn = false;
+    SnColor active_picker_color = hsv_to_sn_ctx(ctx_hsv_h_, ctx_hsv_s_, ctx_hsv_v_, ctx_hsv_a_);
+
+    auto add_custom_color_btn = [&](SnColor current_col) {
+        color_btn_x = x;
+        has_color_picker_btn = true;
+        active_picker_color = current_col;
+        const RectF crc{x, cy - 10.0f, 22.0f, 20.0f};
+        if (ctx_color_picker_open_) {
+            r.fill_rounded_rect(crc, 8.0f, thm.active_tint);
+        } else if (crc.contains(hover_sx_, hover_sy_)) {
+            r.fill_rounded_rect(crc, 8.0f, thm.hover_bg);
+        }
+        if (current_col.a < 250) {
+            r.fill_circle(crc.x + 11.0f, cy, 7.0f, thm.segment_bg);
+        }
+        r.fill_circle(crc.x + 11.0f, cy, 7.0f, ColorF::from_sn(current_col));
+        r.stroke_circle(crc.x + 11.0f, cy, 8.2f, ctx_color_picker_open_ ? thm.accent : thm.card_border, ctx_color_picker_open_ ? 1.6f : 1.1f);
+        if (si.single_kind != SN_SEL_TEXT) {
+            // Subtle "+" indicator distinguishing the Custom RGBA Picker from fixed quick swatches
+            const ColorF plus_col = (static_cast<int>(current_col.r) * 299 + static_cast<int>(current_col.g) * 587 + static_cast<int>(current_col.b) * 114 > 145000)
+                ? ColorF{0.10f, 0.11f, 0.14f, 0.92f}
+                : ColorF{1.0f, 1.0f, 1.0f, 0.95f};
+            r.draw_line(crc.x + 8.0f, cy, crc.x + 14.0f, cy, plus_col, 1.3f, false);
+            r.draw_line(crc.x + 11.0f, cy - 3.0f, crc.x + 11.0f, cy + 3.0f, plus_col, 1.3f, false);
+        }
+        ctx_bar_hits_.push_back({crc, kCtxTextColorToggle, 0});
+        x += 25.0f;
+    };
+
     if (si.single_kind == SN_SEL_SHAPE) {
         SnShapeView sh{};
         if (sn_page_get_shape_by_id(engine_, static_cast<size_t>(si.page_index), si.single_id, &sh)) {
@@ -1556,6 +1598,7 @@ void SwiftNoteApp::render_contextual_bar(IGpuRenderer& r) {
                 ctx_bar_hits_.push_back({sw, kCtxShapeStrokeColor, i});
                 x += 20.0f;
             }
+            add_custom_color_btn(sh.stroke_color);
             add_div();
             add_pill_btn(42.0f, tr(vi, "Fill", "Tô"), sh.fill_color.a > 10, kCtxShapeFillToggle, 0);
             add_pill_btn(22.0f, "-", false, kCtxShapeWidthDec, 0);
@@ -1612,20 +1655,7 @@ void SwiftNoteApp::render_contextual_bar(IGpuRenderer& r) {
             add_pill_btn(24.0f, "I", tv.italic, kCtxTextItalic, 0);
             add_pill_btn(24.0f, "U", tv.underline, kCtxTextUnderline, 0);
             // Color dot -> opens Palette + Custom RGBA Popover!
-            const float color_btn_x = x;
-            const RectF crc{x, cy - 10.0f, 22.0f, 20.0f};
-            if (ctx_color_picker_open_) {
-                r.fill_rounded_rect(crc, 8.0f, thm.active_tint);
-            } else if (crc.contains(hover_sx_, hover_sy_)) {
-                r.fill_rounded_rect(crc, 8.0f, thm.hover_bg);
-            }
-            if (tv.color.a < 250) {
-                r.fill_circle(crc.x + 11.0f, cy, 7.0f, thm.segment_bg);
-            }
-            r.fill_circle(crc.x + 11.0f, cy, 7.0f, ColorF::from_sn(tv.color));
-            r.stroke_circle(crc.x + 11.0f, cy, 8.2f, ctx_color_picker_open_ ? thm.accent : thm.card_border, ctx_color_picker_open_ ? 1.6f : 1.1f);
-            ctx_bar_hits_.push_back({crc, kCtxTextColorToggle, 0});
-            x += 25.0f;
+            add_custom_color_btn(tv.color);
             const char* al_lbl = (tv.align == SN_TEXT_ALIGN_CENTER) ? "C" : (tv.align == SN_TEXT_ALIGN_RIGHT ? "R" : "L");
             add_pill_btn(24.0f, al_lbl, false, kCtxTextAlignCycle, 0);
             add_pill_btn(24.0f, "\xE2\x80\xA2", tv.bullet_list, kCtxTextBullet, 0);
@@ -1664,121 +1694,6 @@ void SwiftNoteApp::render_contextual_bar(IGpuRenderer& r) {
                     fy += 32.0f;
                 }
             }
-
-            // Render sleek Text Color Palette + Custom RGBA Popover when open!
-            if (ctx_color_picker_open_) {
-                const size_t saved_cnt = sn_settings_custom_color_count(engine_);
-                const float extra_saved = (saved_cnt > 0) ? 46.0f : 0.0f;
-                const float pw = 296.0f;
-                const float ph = 294.0f + extra_saved;
-                const float px = clamp_f(color_btn_x - pw * 0.45f, cl + 12.0f, std::max(cl + 12.0f, viewport_w_ - pw - 16.0f));
-                float py = ctx_bar_rect_.bottom() + 6.0f;
-                if (py + ph > viewport_h_ - 12.0f) {
-                    py = std::max(top_chrome_clearance() + 8.0f, ctx_bar_rect_.y - ph - 6.0f);
-                }
-                ctx_color_picker_rect_ = {px, py, pw, ph};
-                r.draw_elevation_shadow(ctx_color_picker_rect_, 14.0f, 3, dark_ui);
-                r.fill_rounded_rect(ctx_color_picker_rect_, 14.0f, thm.card_bg);
-                r.stroke_rounded_rect(ctx_color_picker_rect_, 14.0f, thm.card_border, 1.0f);
-
-                const float ix = px + 14.0f;
-                const float iw = pw - 28.0f;
-                float cy_p = py + 12.0f;
-
-                r.draw_text(tr(vi, "Text Color", "Màu văn bản"), {ix, cy_p, iw, 16.0f}, 11.4f, thm.text_secondary, true, 0);
-                cy_p += 22.0f;
-
-                // 12 Crisp Quick Color Swatches
-                const float sw = iw / 6.0f;
-                for (int i = 0; i < 12; ++i) {
-                    const int row = i / 6;
-                    const int col = i % 6;
-                    const float scx = ix + col * sw + sw * 0.5f;
-                    const float scy = cy_p + row * 34.0f + 13.0f;
-                    ctx_color_picker_hits_.push_back({{scx - 15.0f, scy - 15.0f, 30.0f, 30.0f}, kCtxTextColorPreset, i});
-                    const SnColor pc = kTextColorPalette[static_cast<size_t>(i)];
-                    r.fill_circle(scx, scy, 11.2f, ColorF::from_sn(pc));
-                    if (pc.r == tv.color.r && pc.g == tv.color.g && pc.b == tv.color.b && tv.color.a >= 250) {
-                        r.stroke_circle(scx, scy, 13.8f, thm.accent, 2.0f);
-                    } else {
-                        r.stroke_circle(scx, scy, 11.2f, thm.divider, 1.0f);
-                    }
-                }
-                cy_p += 72.0f;
-
-                // Saved Custom Colors row (shared with Pen Config & persisted!)
-                if (saved_cnt > 0) {
-                    r.draw_text(
-                        tr(vi, "Saved Colors (right-click to remove)", "Màu đã lưu (chuột phải để xóa)"),
-                        {ix, cy_p, iw, 15.0f}, 10.2f, thm.text_secondary, false, 0
-                    );
-                    cy_p += 17.0f;
-                    const size_t shown = std::min<size_t>(saved_cnt, SN_MAX_CUSTOM_COLORS);
-                    for (size_t i = 0; i < shown; ++i) {
-                        SnColor sc{};
-                        if (!sn_settings_get_custom_color(engine_, i, &sc)) continue;
-                        const float scx = ix + static_cast<float>(i) * sw + sw * 0.5f;
-                        const float scy = cy_p + 12.0f;
-                        ctx_color_picker_hits_.push_back({{scx - 15.0f, scy - 15.0f, 30.0f, 30.0f}, kCtxTextColorSaved, static_cast<int>(i)});
-                        if (sc.a < 250) {
-                            r.fill_circle(scx, scy, 11.2f, thm.segment_bg);
-                        }
-                        r.fill_circle(scx, scy, 11.2f, ColorF::from_sn(sc));
-                        if (sc.r == tv.color.r && sc.g == tv.color.g && sc.b == tv.color.b && sc.a == tv.color.a) {
-                            r.stroke_circle(scx, scy, 13.8f, thm.accent, 2.0f);
-                        } else {
-                            r.stroke_circle(scx, scy, 11.2f, thm.divider, 1.0f);
-                        }
-                    }
-                    cy_p += 29.0f;
-                }
-
-                // Interactive GPU Custom RGBA Picker (SV Box + Hue + Alpha + Hex + Save)
-                r.draw_line(ix, cy_p, ix + iw, cy_p, thm.divider, 0.8f, false);
-                cy_p += 8.0f;
-
-                ctx_sv_rect_ = {ix, cy_p, iw, 92.0f};
-                r.draw_sv_gradient(ctx_sv_rect_, ctx_hsv_h_);
-                r.stroke_rounded_rect(ctx_sv_rect_, 6.0f, thm.divider, 1.0f);
-                const float sv_x = ctx_sv_rect_.x + ctx_hsv_s_ * ctx_sv_rect_.w;
-                const float sv_y = ctx_sv_rect_.y + (1.0f - ctx_hsv_v_) * ctx_sv_rect_.h;
-                r.stroke_circle(sv_x, sv_y, 7.0f, {0, 0, 0, 0.45f}, 2.4f);
-                r.stroke_circle(sv_x, sv_y, 6.0f, {1, 1, 1, 1}, 2.0f);
-                cy_p += 100.0f;
-
-                ctx_hue_rect_ = {ix, cy_p, iw, 14.0f};
-                r.draw_hue_bar(ctx_hue_rect_);
-                r.stroke_rounded_rect(ctx_hue_rect_, 7.0f, thm.divider, 0.8f);
-                const float hx = ctx_hue_rect_.x + clamp_f(ctx_hsv_h_ / 360.0f, 0.0f, 1.0f) * ctx_hue_rect_.w;
-                r.fill_circle(hx, ctx_hue_rect_.y + 7.0f, 7.5f, {1, 1, 1, 1});
-                r.stroke_circle(hx, ctx_hue_rect_.y + 7.0f, 7.5f, thm.card_border, 1.8f);
-                cy_p += 22.0f;
-
-                ctx_alpha_rect_ = {ix, cy_p, iw, 14.0f};
-                const SnColor rgb_only = hsv_to_sn_ctx(ctx_hsv_h_, ctx_hsv_s_, ctx_hsv_v_, 1.0f);
-                r.draw_alpha_bar(ctx_alpha_rect_, ColorF::from_sn(rgb_only));
-                r.stroke_rounded_rect(ctx_alpha_rect_, 7.0f, thm.divider, 0.8f);
-                const float ax = ctx_alpha_rect_.x + clamp_f(ctx_hsv_a_, 0.0f, 1.0f) * ctx_alpha_rect_.w;
-                r.fill_circle(ax, ctx_alpha_rect_.y + 7.0f, 7.5f, {1, 1, 1, 1});
-                r.stroke_circle(ax, ctx_alpha_rect_.y + 7.0f, 7.5f, thm.card_border, 1.8f);
-                cy_p += 22.0f;
-
-                // Live preview swatch + #RRGGBB · Alpha XX% + "+ Save" button
-                r.fill_rounded_rect({ix, cy_p + 1.0f, 22.0f, 20.0f}, 5.0f, ColorF::from_sn(tv.color));
-                r.stroke_rounded_rect({ix, cy_p + 1.0f, 22.0f, 20.0f}, 5.0f, thm.divider, 1.0f);
-                char hex_buf[64]{};
-                std::snprintf(hex_buf, sizeof(hex_buf), "#%02X%02X%02X · %d%%",
-                    tv.color.r, tv.color.g, tv.color.b,
-                    static_cast<int>(std::round(tv.color.a * 100.0f / 255.0f)));
-                const float save_w = 68.0f;
-                r.draw_text(hex_buf, {ix + 28.0f, cy_p, iw - 28.0f - save_w - 6.0f, 22.0f}, 11.0f, thm.text_secondary, true, 0);
-
-                const RectF save_btn{ix + iw - save_w, cy_p, save_w, 22.0f};
-                ctx_color_picker_hits_.push_back({save_btn, kCtxTextColorSaveCustom, 0});
-                const bool save_hov = save_btn.contains(hover_sx_, hover_sy_);
-                r.fill_rounded_rect(save_btn, 11.0f, save_hov ? thm.accent_hover : thm.accent);
-                r.draw_text(tr(vi, "+ Save", "+ Lưu"), save_btn, 10.6f, {1, 1, 1, 1}, true, 1);
-            }
         }
     } else if (si.single_kind == SN_SEL_IMAGE) {
         add_pill_btn(68.0f, tr(vi, "Crop", "Cắt ảnh"), image_crop_mode_, kCtxImgCropToggle, 0);
@@ -1790,7 +1705,21 @@ void SwiftNoteApp::render_contextual_bar(IGpuRenderer& r) {
         }
         add_div();
     } else {
-        // Multi-Select & Stroke Selection: Instant Group Recolor + Thickness (-/+)!
+        // Multi-Select & Stroke Selection: 6 Quick Swatches + Full Custom RGBA Color Picker + Thickness (-/+)!
+        SnColor cur_sel_col = hsv_to_sn_ctx(ctx_hsv_h_, ctx_hsv_s_, ctx_hsv_v_, ctx_hsv_a_);
+        if (si.single_kind == SN_SEL_STROKE) {
+            struct StrokeColorProbe { SnColor col; bool found = false; } probe{cur_sel_col, false};
+            auto cb = [](const SnStrokeView* sv, void* ud) {
+                auto* p = static_cast<StrokeColorProbe*>(ud);
+                if (sv && p) {
+                    p->col = sv->style.color;
+                    p->found = true;
+                }
+            };
+            if (sn_page_get_stroke_by_id(engine_, static_cast<size_t>(si.page_index), si.single_id, cb, &probe) && probe.found) {
+                cur_sel_col = probe.col;
+            }
+        }
         for (int i = 0; i < 6; ++i) {
             const RectF sw{x, cy - 9.0f, 18.0f, 18.0f};
             r.fill_circle(sw.x + 9.0f, cy, 6.8f, ColorF::from_sn(kQuickColors[static_cast<size_t>(i)]));
@@ -1800,6 +1729,7 @@ void SwiftNoteApp::render_contextual_bar(IGpuRenderer& r) {
             ctx_bar_hits_.push_back({sw, kCtxGroupColor, i});
             x += 20.0f;
         }
+        add_custom_color_btn(cur_sel_col);
         if (group_has_width) {
             add_div();
             add_pill_btn(22.0f, "-", false, kCtxGroupWidthDec, 0);
@@ -1812,6 +1742,127 @@ void SwiftNoteApp::render_contextual_bar(IGpuRenderer& r) {
     add_pill_btn(54.0f, tr(vi, "+ Add", "+ Thêm"), multi_select_additive_mode_, kCtxMultiToggle, 0);
     add_icon_btn(ToolbarIcon::Duplicate, false, kCtxDuplicate, 0);
     add_icon_btn(ToolbarIcon::Trash, false, kCtxDelete, 0, true);
+
+    // Unified Palette + Custom RGBA Popover for Strokes, Multi-Select, Shapes, AND TextBoxes!
+    if (ctx_color_picker_open_ && has_color_picker_btn) {
+        const SnColor live_col = (ctx_dragging_sv_ || ctx_dragging_hue_ || ctx_dragging_alpha_)
+            ? hsv_to_sn_ctx(ctx_hsv_h_, ctx_hsv_s_, ctx_hsv_v_, ctx_hsv_a_)
+            : active_picker_color;
+        const size_t saved_cnt = sn_settings_custom_color_count(engine_);
+        const float extra_saved = (saved_cnt > 0) ? 46.0f : 0.0f;
+        const float pw = 296.0f;
+        const float ph = 294.0f + extra_saved;
+        const float px = clamp_f(color_btn_x - pw * 0.45f, cl + 12.0f, std::max(cl + 12.0f, viewport_w_ - pw - 16.0f));
+        float py = ctx_bar_rect_.bottom() + 6.0f;
+        if (py + ph > viewport_h_ - 12.0f) {
+            py = std::max(top_chrome_clearance() + 8.0f, ctx_bar_rect_.y - ph - 6.0f);
+        }
+        ctx_color_picker_rect_ = {px, py, pw, ph};
+        r.draw_elevation_shadow(ctx_color_picker_rect_, 14.0f, 3, dark_ui);
+        r.fill_rounded_rect(ctx_color_picker_rect_, 14.0f, thm.card_bg);
+        r.stroke_rounded_rect(ctx_color_picker_rect_, 14.0f, thm.card_border, 1.0f);
+
+        const float ix = px + 14.0f;
+        const float iw = pw - 28.0f;
+        float cy_p = py + 12.0f;
+
+        const char* header = (si.single_kind == SN_SEL_TEXT)
+            ? tr(vi, "Text Color", "Màu văn bản")
+            : tr(vi, "Object Color", "Màu sắc đối tượng");
+        r.draw_text(header, {ix, cy_p, iw, 16.0f}, 11.4f, thm.text_secondary, true, 0);
+        cy_p += 22.0f;
+
+        // 12 Crisp Quick Color Swatches
+        const float sw = iw / 6.0f;
+        for (int i = 0; i < 12; ++i) {
+            const int row = i / 6;
+            const int col = i % 6;
+            const float scx = ix + col * sw + sw * 0.5f;
+            const float scy = cy_p + row * 34.0f + 13.0f;
+            ctx_color_picker_hits_.push_back({{scx - 15.0f, scy - 15.0f, 30.0f, 30.0f}, kCtxTextColorPreset, i});
+            const SnColor pc = kTextColorPalette[static_cast<size_t>(i)];
+            r.fill_circle(scx, scy, 11.2f, ColorF::from_sn(pc));
+            if (pc.r == live_col.r && pc.g == live_col.g && pc.b == live_col.b && live_col.a >= 250) {
+                r.stroke_circle(scx, scy, 13.8f, thm.accent, 2.0f);
+            } else {
+                r.stroke_circle(scx, scy, 11.2f, thm.divider, 1.0f);
+            }
+        }
+        cy_p += 72.0f;
+
+        // Saved Custom Colors row (shared with Pen Config & persisted!)
+        if (saved_cnt > 0) {
+            r.draw_text(
+                tr(vi, "Saved Colors (right-click to remove)", "Màu đã lưu (chuột phải để xóa)"),
+                {ix, cy_p, iw, 15.0f}, 10.2f, thm.text_secondary, false, 0
+            );
+            cy_p += 17.0f;
+            const size_t shown = std::min<size_t>(saved_cnt, SN_MAX_CUSTOM_COLORS);
+            for (size_t i = 0; i < shown; ++i) {
+                SnColor sc{};
+                if (!sn_settings_get_custom_color(engine_, i, &sc)) continue;
+                const float scx = ix + static_cast<float>(i) * sw + sw * 0.5f;
+                const float scy = cy_p + 12.0f;
+                ctx_color_picker_hits_.push_back({{scx - 15.0f, scy - 15.0f, 30.0f, 30.0f}, kCtxTextColorSaved, static_cast<int>(i)});
+                if (sc.a < 250) {
+                    r.fill_circle(scx, scy, 11.2f, thm.segment_bg);
+                }
+                r.fill_circle(scx, scy, 11.2f, ColorF::from_sn(sc));
+                if (sc.r == live_col.r && sc.g == live_col.g && sc.b == live_col.b && sc.a == live_col.a) {
+                    r.stroke_circle(scx, scy, 13.8f, thm.accent, 2.0f);
+                } else {
+                    r.stroke_circle(scx, scy, 11.2f, thm.divider, 1.0f);
+                }
+            }
+            cy_p += 29.0f;
+        }
+
+        // Interactive GPU Custom RGBA Picker (SV Box + Hue + Alpha + Hex + Save)
+        r.draw_line(ix, cy_p, ix + iw, cy_p, thm.divider, 0.8f, false);
+        cy_p += 8.0f;
+
+        ctx_sv_rect_ = {ix, cy_p, iw, 92.0f};
+        r.draw_sv_gradient(ctx_sv_rect_, ctx_hsv_h_);
+        r.stroke_rounded_rect(ctx_sv_rect_, 6.0f, thm.divider, 1.0f);
+        const float sv_x = ctx_sv_rect_.x + ctx_hsv_s_ * ctx_sv_rect_.w;
+        const float sv_y = ctx_sv_rect_.y + (1.0f - ctx_hsv_v_) * ctx_sv_rect_.h;
+        r.stroke_circle(sv_x, sv_y, 7.0f, {0, 0, 0, 0.45f}, 2.4f);
+        r.stroke_circle(sv_x, sv_y, 6.0f, {1, 1, 1, 1}, 2.0f);
+        cy_p += 100.0f;
+
+        ctx_hue_rect_ = {ix, cy_p, iw, 14.0f};
+        r.draw_hue_bar(ctx_hue_rect_);
+        r.stroke_rounded_rect(ctx_hue_rect_, 7.0f, thm.divider, 0.8f);
+        const float hx = ctx_hue_rect_.x + clamp_f(ctx_hsv_h_ / 360.0f, 0.0f, 1.0f) * ctx_hue_rect_.w;
+        r.fill_circle(hx, ctx_hue_rect_.y + 7.0f, 7.5f, {1, 1, 1, 1});
+        r.stroke_circle(hx, ctx_hue_rect_.y + 7.0f, 7.5f, thm.card_border, 1.8f);
+        cy_p += 22.0f;
+
+        ctx_alpha_rect_ = {ix, cy_p, iw, 14.0f};
+        const SnColor rgb_only = hsv_to_sn_ctx(ctx_hsv_h_, ctx_hsv_s_, ctx_hsv_v_, 1.0f);
+        r.draw_alpha_bar(ctx_alpha_rect_, ColorF::from_sn(rgb_only));
+        r.stroke_rounded_rect(ctx_alpha_rect_, 7.0f, thm.divider, 0.8f);
+        const float ax = ctx_alpha_rect_.x + clamp_f(ctx_hsv_a_, 0.0f, 1.0f) * ctx_alpha_rect_.w;
+        r.fill_circle(ax, ctx_alpha_rect_.y + 7.0f, 7.5f, {1, 1, 1, 1});
+        r.stroke_circle(ax, ctx_alpha_rect_.y + 7.0f, 7.5f, thm.card_border, 1.8f);
+        cy_p += 22.0f;
+
+        // Live preview swatch + #RRGGBB · Alpha XX% + "+ Save" button
+        r.fill_rounded_rect({ix, cy_p + 1.0f, 22.0f, 20.0f}, 5.0f, ColorF::from_sn(live_col));
+        r.stroke_rounded_rect({ix, cy_p + 1.0f, 22.0f, 20.0f}, 5.0f, thm.divider, 1.0f);
+        char hex_buf[64]{};
+        std::snprintf(hex_buf, sizeof(hex_buf), "#%02X%02X%02X · %d%%",
+            live_col.r, live_col.g, live_col.b,
+            static_cast<int>(std::round(live_col.a * 100.0f / 255.0f)));
+        const float save_w = 68.0f;
+        r.draw_text(hex_buf, {ix + 28.0f, cy_p, iw - 28.0f - save_w - 6.0f, 22.0f}, 11.0f, thm.text_secondary, true, 0);
+
+        const RectF save_btn{ix + iw - save_w, cy_p, save_w, 22.0f};
+        ctx_color_picker_hits_.push_back({save_btn, kCtxTextColorSaveCustom, 0});
+        const bool save_hov = save_btn.contains(hover_sx_, hover_sy_);
+        r.fill_rounded_rect(save_btn, 11.0f, save_hov ? thm.accent_hover : thm.accent);
+        r.draw_text(tr(vi, "+ Save", "+ Lưu"), save_btn, 10.6f, {1, 1, 1, 1}, true, 1);
+    }
 }
 
 void SwiftNoteApp::sync_ctx_hsv_from_color(SnColor c) {
@@ -1821,18 +1872,44 @@ void SwiftNoteApp::sync_ctx_hsv_from_color(SnColor c) {
 void SwiftNoteApp::apply_ctx_text_color(SnColor c, bool push_undo) {
     if (!engine_) return;
     SnSelectionInfo si{};
-    if (!sn_selection_get_info(engine_, &si) || si.page_index < 0 || si.single_kind != SN_SEL_TEXT) return;
-    SnTextView tv{};
-    if (!sn_page_get_text_by_id(engine_, static_cast<size_t>(si.page_index), si.single_id, &tv)) return;
-    char fbuf[96]{};
-    sn_page_get_text_font(engine_, static_cast<size_t>(si.page_index), si.single_id, fbuf, sizeof(fbuf));
-    const char* font = fbuf[0] ? fbuf : "Plus Jakarta Sans";
-    tv.color = c;
-    text_default_color_ = c;
-    sn_text_update_style(engine_, static_cast<size_t>(si.page_index), tv, font, push_undo);
-    if (text_edit_active_) sync_text_edit_layout();
-    if (push_undo && renderer_) renderer_->invalidate_page_thumbnails();
-    sync_window_title();
+    if (!sn_selection_get_info(engine_, &si) || si.page_index < 0) return;
+
+    if (si.single_kind == SN_SEL_TEXT) {
+        SnTextView tv{};
+        if (!sn_page_get_text_by_id(engine_, static_cast<size_t>(si.page_index), si.single_id, &tv)) return;
+        char fbuf[96]{};
+        sn_page_get_text_font(engine_, static_cast<size_t>(si.page_index), si.single_id, fbuf, sizeof(fbuf));
+        const char* font = fbuf[0] ? fbuf : "Plus Jakarta Sans";
+        tv.color = c;
+        text_default_color_ = c;
+        sn_text_update_style(engine_, static_cast<size_t>(si.page_index), tv, font, push_undo);
+        if (text_edit_active_) sync_text_edit_layout();
+        if (push_undo && renderer_) renderer_->invalidate_page_thumbnails();
+        sync_window_title();
+        return;
+    }
+
+    if (si.single_kind == SN_SEL_SHAPE) {
+        SnShapeView sh{};
+        if (!sn_page_get_shape_by_id(engine_, static_cast<size_t>(si.page_index), si.single_id, &sh)) return;
+        sh.stroke_color = c;
+        if (sh.fill_color.a > 10) {
+            sh.fill_color = SnColor{c.r, c.g, c.b, sh.fill_color.a};
+            shape_fill_color_ = sh.fill_color;
+        }
+        shape_stroke_color_ = c;
+        sn_shape_update_live(engine_, static_cast<size_t>(si.page_index), sh, push_undo);
+        if (push_undo && renderer_) renderer_->invalidate_page_thumbnails();
+        sync_window_title();
+        return;
+    }
+
+    // Written Strokes & Multi-Select: live preview while dragging SV/Hue/Alpha + single atomic Undo step on release!
+    SnDirtyResult dr = sn_selection_set_color_ex(engine_, c, push_undo);
+    if (dr.changed) {
+        if (renderer_) renderer_->invalidate_all_caches();
+        sync_window_title();
+    }
 }
 
 bool SwiftNoteApp::handle_ctx_color_drag(float sx, float sy) {
@@ -1924,13 +2001,11 @@ bool SwiftNoteApp::handle_contextual_bar_click(float sx, float sy, bool right_cl
                 return true;
             }
             if (h.kind == kCtxTextColorSaveCustom && !right_click) {
-                SnTextView tv{};
-                if (si.single_kind == SN_SEL_TEXT &&
-                    sn_page_get_text_by_id(engine_, static_cast<size_t>(si.page_index), si.single_id, &tv)) {
-                    sn_settings_add_custom_color(engine_, tv.color);
-                    save_settings();
-                    show_toast(tr(is_vi(), "Saved custom color", "Đã lưu màu tùy chỉnh"), 1400);
-                }
+                const SnColor to_save = hsv_to_sn_ctx(ctx_hsv_h_, ctx_hsv_s_, ctx_hsv_v_, ctx_hsv_a_);
+                sn_settings_add_custom_color(engine_, to_save);
+                sync_shared_settings_to_tabs();
+                save_settings();
+                show_toast(tr(is_vi(), "Saved custom color", "Đã lưu màu tùy chỉnh"), 1400);
                 return true;
             }
         }
@@ -2042,10 +2117,29 @@ bool SwiftNoteApp::handle_contextual_bar_click(float sx, float sy, bool right_cl
         case kCtxTextColorToggle: {
             ctx_font_picker_open_ = false;
             ctx_color_picker_open_ = !ctx_color_picker_open_;
-            if (ctx_color_picker_open_ && si.single_kind == SN_SEL_TEXT) {
-                SnTextView tv{};
-                if (sn_page_get_text_by_id(engine_, static_cast<size_t>(si.page_index), si.single_id, &tv)) {
-                    sync_ctx_hsv_from_color(tv.color);
+            if (ctx_color_picker_open_) {
+                if (si.single_kind == SN_SEL_TEXT) {
+                    SnTextView tv{};
+                    if (sn_page_get_text_by_id(engine_, static_cast<size_t>(si.page_index), si.single_id, &tv)) {
+                        sync_ctx_hsv_from_color(tv.color);
+                    }
+                } else if (si.single_kind == SN_SEL_SHAPE) {
+                    SnShapeView sh{};
+                    if (sn_page_get_shape_by_id(engine_, static_cast<size_t>(si.page_index), si.single_id, &sh)) {
+                        sync_ctx_hsv_from_color(sh.stroke_color);
+                    }
+                } else if (si.single_kind == SN_SEL_STROKE) {
+                    struct StrokeColorProbe { SnColor col; bool found = false; } probe{{0x18, 0x18, 0x1B, 255}, false};
+                    auto cb = [](const SnStrokeView* sv, void* ud) {
+                        auto* p = static_cast<StrokeColorProbe*>(ud);
+                        if (sv && p) {
+                            p->col = sv->style.color;
+                            p->found = true;
+                        }
+                    };
+                    if (sn_page_get_stroke_by_id(engine_, static_cast<size_t>(si.page_index), si.single_id, cb, &probe) && probe.found) {
+                        sync_ctx_hsv_from_color(probe.col);
+                    }
                 }
             }
             return true;

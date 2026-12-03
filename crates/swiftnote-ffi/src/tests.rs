@@ -590,7 +590,7 @@ fn ffi_abi_version_and_layout_match_rust_sizes() {
     sn_abi_layout(&mut layout);
     assert_eq!(layout, SnAbiLayout::current());
     assert_eq!(layout.abi_version, SN_ABI_VERSION);
-    assert_eq!(layout.struct_count, 24);
+    assert_eq!(layout.struct_count, 25);
     assert!(layout.sz_rect > 0);
     assert!(layout.sz_tool_state > 0);
     assert!(layout.sz_vault_settings > 0);
@@ -599,6 +599,7 @@ fn ffi_abi_version_and_layout_match_rust_sizes() {
     assert!(layout.sz_ink_prefs > 0);
     assert!(layout.sz_search_hit > 0);
     assert!(layout.sz_audio_clip_info > 0);
+    assert!(layout.sz_ui_prefs > 0);
 }
 
 #[test]
@@ -791,7 +792,7 @@ fn ffi_v090_ink_prefs_prediction_scribble_erase_and_search() {
     let mut layout = SnAbiLayout::default();
     sn_abi_layout(&mut layout);
     assert_eq!(layout.abi_version, SN_ABI_VERSION);
-    assert_eq!(layout.struct_count, 24);
+    assert_eq!(layout.struct_count, 25);
     assert_eq!(layout.sz_ink_prefs, std::mem::size_of::<SnInkPrefs>());
     assert_eq!(layout.sz_search_hit, std::mem::size_of::<SnSearchHit>());
     assert_eq!(
@@ -1291,4 +1292,78 @@ fn ffi_settings_persist_tools_and_custom_colors_roundtrip() {
 
     sn_engine_free(eng2);
     let _ = std::fs::remove_file(&tmp);
+}
+
+#[test]
+fn ffi_v096_ui_prefs_abi_v8_and_multi_tab_settings_sync() {
+    assert_eq!(sn_abi_version(), 9);
+    let mut layout = SnAbiLayout::default();
+    sn_abi_layout(&mut layout);
+    assert_eq!(layout.abi_version, 9);
+    assert_eq!(layout.struct_count, 25);
+    assert_eq!(layout.sz_ui_prefs, std::mem::size_of::<SnUiPrefs>());
+
+    let tab1 = sn_engine_new();
+    let tab2 = sn_engine_new();
+    let prefs = SnUiPrefs {
+        high_contrast: true,
+        reduced_motion: true,
+        ui_scale: 1.25,
+        linux_renderer_pref: SN_LINUX_RENDERER_GPU_VULKAN,
+    };
+    sn_ui_prefs_set(tab1, prefs);
+    sn_tool_set_active(tab1, SN_TOOL_ERASER);
+    assert!(sn_settings_copy_from(tab2, tab1));
+
+    let mut out = SnUiPrefs::default();
+    sn_ui_prefs_get(tab2, &mut out);
+    assert_eq!(out, prefs);
+    let mut ts2 = SnToolState::default();
+    sn_tool_get_state(tab2, &mut ts2);
+    assert_eq!(ts2.active_tool, SN_TOOL_ERASER);
+
+    // Verify sn_selection_set_color_ex live drag preview + single atomic Undo step!
+    sn_tool_set_active(tab1, SN_TOOL_PEN);
+    let s0 = SnInputSample {
+        canvas_x: 0.0,
+        canvas_y: 120.0,
+        pressure: 0.6,
+        tilt_x: 0.0,
+        tilt_y: 0.0,
+        timestamp_ms: 10,
+    };
+    let s1 = SnInputSample {
+        canvas_x: 80.0,
+        canvas_y: 120.0,
+        pressure: 0.6,
+        tilt_x: 0.0,
+        tilt_y: 0.0,
+        timestamp_ms: 20,
+    };
+    assert_eq!(sn_ink_begin(tab1, s0, false), 0);
+    assert!(sn_ink_push_samples(tab1, &s1, 1, false));
+    let commit = sn_ink_end(tab1, false);
+    assert!(commit.committed);
+    assert!(sn_select_point(tab1, 40.0, 120.0, false));
+
+    let custom_mid = SnColor {
+        r: 0x10,
+        g: 0xB9,
+        b: 0x81,
+        a: 200,
+    };
+    let custom_final = SnColor {
+        r: 0x9B,
+        g: 0x4D,
+        b: 0xCA,
+        a: 185,
+    };
+    assert!(sn_selection_set_color_ex(tab1, custom_mid, false).changed);
+    assert!(sn_selection_set_color_ex(tab1, custom_final, true).changed);
+
+    // Single Undo restores original pre-drag color in 1 step!
+    assert!(sn_undo(tab1).changed);
+
+    sn_engine_free(tab1);
+    sn_engine_free(tab2);
 }

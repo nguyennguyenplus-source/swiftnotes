@@ -11,7 +11,7 @@ extern "C" {
 typedef struct SnEngine SnEngine;
 
 /* Monotonic ABI contract version checked against `sn_abi_version()` */
-#define SN_ABI_VERSION 7u
+#define SN_ABI_VERSION 9u
 
 /* Brush kind constants */
 #define SN_BRUSH_PEN                0u
@@ -119,6 +119,11 @@ typedef struct SnEngine SnEngine;
 #define SN_LIB_FILTER_PINNED    1u
 #define SN_LIB_FILTER_ENCRYPTED 2u
 #define SN_LIB_FILTER_PDF       3u
+
+/* Linux renderer backend preference constants */
+#define SN_LINUX_RENDERER_AUTO       0u
+#define SN_LINUX_RENDERER_CAIRO      1u
+#define SN_LINUX_RENDERER_GPU_VULKAN 2u
 
 #define SN_MAX_PEN_SLOTS     10u
 #define SN_MAX_CUSTOM_COLORS 6u
@@ -366,6 +371,13 @@ typedef struct SnAudioClipInfo {
     size_t   byte_len;
 } SnAudioClipInfo;
 
+typedef struct SnUiPrefs {
+    bool     high_contrast;
+    bool     reduced_motion;
+    float    ui_scale;
+    uint32_t linux_renderer_pref;
+} SnUiPrefs;
+
 typedef struct SnAbiLayout {
     uint32_t abi_version;
     uint32_t struct_count;
@@ -393,6 +405,7 @@ typedef struct SnAbiLayout {
     size_t   sz_ink_prefs;
     size_t   sz_search_hit;
     size_t   sz_audio_clip_info;
+    size_t   sz_ui_prefs;
 } SnAbiLayout;
 
 typedef void (*SnStrokeCallback)(const SnStrokeView* stroke, void* user_data);
@@ -406,6 +419,9 @@ void      sn_engine_free(SnEngine* engine);
 /* Settings persistence (atomic JSON schema_version = 2) */
 bool sn_settings_load(SnEngine* engine, const char* path_utf8);
 bool sn_settings_save(const SnEngine* engine, const char* path_utf8);
+bool sn_settings_copy_from(SnEngine* dst, const SnEngine* src);
+void sn_ui_prefs_get(const SnEngine* engine, SnUiPrefs* out_prefs);
+void sn_ui_prefs_set(SnEngine* engine, SnUiPrefs prefs);
 void sn_settings_get_shortcuts(const SnEngine* engine, SnShortcuts* out_shortcuts);
 void sn_settings_set_shortcuts(SnEngine* engine, SnShortcuts shortcuts);
 void sn_settings_set_hold_to_shape(SnEngine* engine, bool enabled, uint32_t dwell_ms);
@@ -533,6 +549,7 @@ bool          sn_selection_transform_begin(SnEngine* engine);
 SnDirtyResult sn_selection_transform_update(SnEngine* engine, double anchor_x, double anchor_y, double scale_x, double scale_y, double angle_rad);
 SnDirtyResult sn_selection_transform_end(SnEngine* engine);
 SnDirtyResult sn_selection_set_color(SnEngine* engine, SnColor color);
+SnDirtyResult sn_selection_set_color_ex(SnEngine* engine, SnColor color, bool commit_undo);
 SnDirtyResult sn_selection_adjust_width(SnEngine* engine, float delta_px);
 SnDirtyResult sn_selection_delete(SnEngine* engine);
 SnDirtyResult sn_selection_duplicate(SnEngine* engine, double offset_x, double offset_y);

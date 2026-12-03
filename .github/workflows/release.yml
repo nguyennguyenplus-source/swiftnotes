@@ -39,13 +39,13 @@ jobs:
           cargo clippy --all-targets -- -D warnings
           cargo test
 
-      - name: Build SwiftNoteS.exe, run C++ tests & package portable ZIP
+      - name: Build SwiftNoteS.exe, run C++ tests & package portable ZIP + Setup EXE
         shell: pwsh
         run: |
           ./scripts/build-win.ps1 -Test
-          ./scripts/package-win.ps1 -SkipBuild
+          ./scripts/package-win.ps1 -SkipBuild -Installer
 
-      - name: Publish Windows Portable ZIP to GitHub Release
+      - name: Publish Windows Portable ZIP & Setup EXE to GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ inputs.tag || github.ref_name }}
@@ -56,6 +56,8 @@ jobs:
           files: |
             dist/SwiftNoteS-v*-win64.zip
             dist/SwiftNoteS-v*-win64.zip.sha256
+            dist/SwiftNoteS-v*-win64-setup.exe
+            dist/SwiftNoteS-v*-win64-setup.exe.sha256
 
   release-linux:
     name: Build, Verify & Publish Linux x64 Release
@@ -86,9 +88,9 @@ jobs:
       - name: Cache Cargo registry & build artifacts
         uses: Swatinem/rust-cache@v2
 
-      - name: Build SwiftNoteS Linux x64, run tests & package tar.gz
+      - name: Build SwiftNoteS Linux x64, run tests & package tar.gz + .deb
         run: |
-          chmod +x ./scripts/build-linux.sh
+          chmod +x ./scripts/build-linux.sh ./scripts/package-linux-deb.sh ./scripts/package-linux-appimage.sh
           xvfb-run -a ./scripts/build-linux.sh --test
           VER=$(grep -m1 '^version = ' Cargo.toml | sed 's/version = "\(.*\)"/\1/')
           mkdir -p dist/SwiftNoteS-v${VER}-linux-x64
@@ -97,8 +99,9 @@ jobs:
           cp LICENSE THIRD_PARTY_NOTICES.md dist/SwiftNoteS-v${VER}-linux-x64/
           tar -C dist -czf dist/SwiftNoteS-v${VER}-linux-x64.tar.gz SwiftNoteS-v${VER}-linux-x64
           (cd dist && sha256sum SwiftNoteS-v${VER}-linux-x64.tar.gz > SwiftNoteS-v${VER}-linux-x64.tar.gz.sha256)
+          ./scripts/package-linux-deb.sh
 
-      - name: Attach Linux Portable tar.gz to GitHub Release
+      - name: Attach Linux Portable tar.gz & .deb to GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ inputs.tag || github.ref_name }}
@@ -107,3 +110,5 @@ jobs:
           files: |
             dist/SwiftNoteS-v*-linux-x64.tar.gz
             dist/SwiftNoteS-v*-linux-x64.tar.gz.sha256
+            dist/swiftnote_*_amd64.deb
+            dist/swiftnote_*_amd64.deb.sha256

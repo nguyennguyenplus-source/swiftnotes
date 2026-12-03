@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(SwiftNoteS VERSION 0.9.3 LANGUAGES CXX)
+project(SwiftNoteS VERSION 0.9.7 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -43,6 +43,7 @@ if(WIN32)
         $<TARGET_OBJECTS:swiftnote_app_core>
         src/platform/win32/d2d_renderer.cpp
         src/platform/win32/win32_audio.cpp
+        src/platform/win32/win32_print.cpp
         src/platform/win32/win32_main.cpp
         src/platform/win32/app.rc
         src/platform/win32/app.manifest
@@ -100,6 +101,7 @@ if(WIN32)
         windowsapp
         windowscodecs
         winmm
+        comdlg32
     )
 
     add_executable(SwiftNoteS_Tests
@@ -131,6 +133,7 @@ if(WIN32)
         windowsapp
         windowscodecs
         winmm
+        comdlg32
     )
 elseif(UNIX AND NOT APPLE)
     find_package(PkgConfig REQUIRED)
@@ -140,10 +143,18 @@ elseif(UNIX AND NOT APPLE)
     pkg_check_modules(FONTCONFIG REQUIRED IMPORTED_TARGET fontconfig)
     pkg_check_modules(POPPLER_GLIB REQUIRED IMPORTED_TARGET poppler-glib)
 
+    set(SWIFTNOTE_SKIA_ROOT "" CACHE PATH "Optional path to Skia SDK for Tier-2 Skia+Vulkan Linux renderer")
+
     list(APPEND SWIFTNOTE_APP_CORE_SOURCES
+        src/platform/linux/linux_gpu_backend.cpp
         src/platform/linux/linux_pdf.cpp
         src/platform/linux/linux_renderer.cpp
     )
+
+    if(SWIFTNOTE_SKIA_ROOT AND EXISTS "${SWIFTNOTE_SKIA_ROOT}/include/core/SkCanvas.h")
+        find_package(Vulkan REQUIRED)
+        list(APPEND SWIFTNOTE_APP_CORE_SOURCES src/platform/linux/skia_vulkan_renderer.cpp)
+    endif()
 
     add_library(swiftnote_app_core OBJECT ${SWIFTNOTE_APP_CORE_SOURCES})
     target_compile_definitions(swiftnote_app_core PRIVATE
@@ -164,6 +175,7 @@ elseif(UNIX AND NOT APPLE)
 
     add_executable(SwiftNoteS
         $<TARGET_OBJECTS:swiftnote_app_core>
+        src/platform/linux/linux_print.cpp
         src/platform/linux/linux_main.cpp
     )
     add_custom_command(TARGET SwiftNoteS POST_BUILD
@@ -200,6 +212,12 @@ elseif(UNIX AND NOT APPLE)
         dl
         m
     )
+
+    if(SWIFTNOTE_SKIA_ROOT AND EXISTS "${SWIFTNOTE_SKIA_ROOT}/include/core/SkCanvas.h")
+        target_compile_definitions(swiftnote_app_core PRIVATE SWIFTNOTE_WITH_SKIA_VULKAN=1)
+        target_include_directories(swiftnote_app_core PUBLIC "${SWIFTNOTE_SKIA_ROOT}")
+        target_link_libraries(SwiftNoteS PRIVATE "${SWIFTNOTE_SKIA_ROOT}/out/Release/libskia.a" Vulkan::Vulkan)
+    endif()
 
     add_executable(SwiftNoteS_Tests
         $<TARGET_OBJECTS:swiftnote_app_core>

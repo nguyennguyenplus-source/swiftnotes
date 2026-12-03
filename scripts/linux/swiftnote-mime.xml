@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+  <mime-type type="application/vnd.swiftnote.document">
+    <comment>Swift note S Document</comment>
+    <comment xml:lang="vi">Tài liệu Swift note S</comment>
+    <sub-class-of type="application/zip"/>
+    <glob pattern="*.swnote"/>
+    <icon name="com.swiftnote.SwiftNoteS"/>
+  </mime-type>
+</mime-info>

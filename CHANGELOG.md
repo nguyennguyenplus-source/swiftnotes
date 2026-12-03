@@ -7,17 +7,45 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Planned (v1.0.0)
+- Community beta testing & final release polish for `v1.0.0`.
+
+## [0.9.7] - 2026-12-03
+
+### Added
+- **Custom RGBA Color Picker for Selected Ink Strokes, Multi-Select & Shapes (`object_editor.cpp`, `selection.rs`):**
+  - Extended the full **Color Palette + Saved Custom Colors + Interactive GPU SV/Hue/Alpha RGBA Picker** (`+ Save`) to selected handwritten strokes, multi-object selections, and shapes — not just TextBoxes — with real-time live recoloring during slider drag and a single atomic `Ctrl+Z` Undo step on release (`sn_selection_set_color_ex`).
+- **Multi-Tab & Multi-Window Document Workspace (`Ctrl+T`, `Ctrl+W`, `Ctrl+Tab`, `Ctrl+1–9`, `Ctrl+Shift+N`):**
+  - Added a sleek, zero-overhead minimalist **Document Tab Strip** (`30px`, hidden when 1 tab is open, visible when 2–12 tabs are open) with independent per-tab `SnEngine`, camera, Split-View, outline, dirty badge `•`, per-tab Unsaved Changes guard, and shared settings synchronization (`sn_settings_copy_from`).
+  - Added **New Window** (`Ctrl+Shift+N` / `--new-window`) on both Windows (`CreateProcessW`) and Linux (`g_spawn_async`) with automatic per-PID crash-recovery draft isolation so concurrent windows never overwrite each other's autosave drafts.
+  - Dragging & dropping multiple `.swnote`/`.pdf`/`.xopp` files opens additional documents in new tabs automatically.
+- **Direct OS Printing (`Ctrl+P`):**
+  - Added native OS Print Dialog integration exporting clean white ink-saving Vector PDFs (even while editing in Blackboard Mode): Windows uses built-in `PrintDlgW` + 300 DPI WinRT PDF rasterization (`win32_print.cpp`, 0 external DLLs) and Linux uses GTK4 `GtkPrintOperation` + pure vector Poppler-GLib printing (`linux_print.cpp`).
+- **2-Tier Linux Hardware GPU Backend Option (`linux_gpu_backend.{hpp,cpp}`, `skia_vulkan_renderer.cpp`):**
+  - Added zero-dependency runtime Vulkan loader & hardware GPU probing (`dlopen("libvulkan.so.1")`) automatically engaging GTK 4.14's native `GskVulkanRenderer` on hardware GPUs while falling back transparently to Cairo on VMs / software rasterizers (`llvmpipe`).
+  - Added optional compile-time Tier-2 **`SkiaVulkanRenderer`** (`-DSWIFTNOTE_SKIA_ROOT=/path/to/skia`) plus `--renderer=auto|cairo|vulkan`, `SWIFTNOTE_RENDERER`, and persisted Settings selection.
+- **One-Click Installers (Alongside Portable Builds):**
+  - Added Windows per-user NSIS Setup installer (`scripts/installer-win.nsi`, `./scripts/package-win.ps1 -Installer`) with Start Menu / Desktop shortcuts, automatic `.swnote` file association, and clean Add/Remove Programs uninstaller.
+  - Added Linux `.deb` (`scripts/package-linux-deb.sh`) and `AppImage` (`scripts/package-linux-appimage.sh`) packaging with FreeDesktop `.desktop` launcher, scalable SVG icon, `.swnote` MIME registration, and system/AppDir font path lookup.
+- **Accessibility & Final Polish (`Settings → Accessibility`):**
+  - Added persisted **High Contrast Mode (WCAG AAA)**, **Reduced Motion** (instant transitions, zero spring bounce, auto-detected from OS preferences on first boot), and **UI Text Scale (`100% / 115% / 125%`)**.
+  - Added **`F6` Keyboard Toolbar Focus Navigation** (`Left`/`Right`/`Tab` traversal, `Enter`/`Space` activation, `Esc` return to canvas) with crisp visual focus rings and native screen-reader announcements (Win32 `NotifyWinEvent` / GTK 4.14 `gtk_accessible_announce`).
+
+### Changed
+- **Icon-Only Minimalist Shape Picker (`toolbar.cpp`):** Removed unnecessary text labels under all 14 shape buttons in the Shape Picker popover and centered the vector glyphs cleanly inside compact cards.
+- **C-ABI Contract:** Bumped `SN_ABI_VERSION` to `9` (`25` layout-verified `#[repr(C)]` structs) adding `SnUiPrefs`, `sn_ui_prefs_get/set`, `sn_settings_copy_from`, and `sn_selection_set_color_ex`.
+- **Dynamic Version Display:** Replaced hardcoded version string in Settings Modal with `SN_VERSION_STR`.
+
 ### Fixed
+- **Shape Outside-Click Deselection (`object_editor.cpp`):** After dragging to create a shape (which leaves it selected), clicking outside its hitbox now cleanly exits selection (matching `Esc`) instead of immediately creating another shape on that click.
 - **Linux UI Horizontal Streaks on Non-English Locales (`linux_renderer.cpp`):** Replaced locale-sensitive `std::strtod()` in `draw_svg_path()` with a pure ASCII decimal parser and pre-parsed SVG command cache (`svg_path_cache_`), eliminating horizontal icon/logo streak corruption on Vietnamese (`vi_VN.UTF-8`) and European (`de_DE`, `fr_FR`, etc.) Linux systems where `LC_NUMERIC` uses `,` as the decimal separator.
 - **Linux Blurry Dry Ink After Pen-Up at High Zoom (`linux_renderer.cpp`):** Replaced the 2200px-capped full-page dry bitmap cache with a **viewport-clipped 1:1 native-device-pixel dry backing cache** with R-Tree spatial stroke culling (`sn_page_for_each_stroke_in_rect`), keeping Dry Ink 100% razor-sharp from 25%–800% zoom with `0.00px` wet-to-dry shift.
 - **Linux Stiff / Kinked Strokes (`linux_renderer.cpp`):** Ported Windows `D2D1Renderer`'s corner-preserving Catmull-Rom cubic Bezier math (`compute_catmull_rom_segment()`) with single-path `cairo_stroke()` for uniform/highlighter/patterned strokes and a zero-alloc single-fill adaptive-subdivided variable-width ribbon (`cairo_fill()`) for pressure-sensitive strokes.
+- **Linux GTK4 Stylus Backlog Coordinate Offset (`linux_main.cpp`):** Eliminated double-offsetting of GTK4 `gdk_time_coord` stylus history coordinates.
+- **Linux Bundled Font Discovery (`linux_renderer.cpp`):** Registered bundled `PlusJakartaSans-Medium` and `PlusJakartaSans-SemiBold` weights and added `/usr/share/swiftnote/fonts` + `<exe>/../share/swiftnote/fonts` search paths for `.deb` and `AppImage` installs.
 
 ### Performance
-- **Linux Input & Frame Latency (`linux_main.cpp`, `linux_renderer.cpp`):** Added `gdk_event_get_history()` coalesced motion batching for mouse/VMware virtual-tablet input, surface-to-widget alignment + jump-guard (`350px`) for stylus/mouse history, cached parsed SVG icon paths (0 string parsing per frame), and eliminated redundant GLib idle-timer churn during rapid pointer movement.
-
-### Planned (v1.0.0)
-- Hardware-accelerated Skia/Vulkan GPU backend option for Linux `IGpuRenderer`.
-- Final polish, accessibility & Windows/Linux production parity for `v1.0.0`.
+- **Linux Input & Frame Latency (`linux_main.cpp`, `linux_renderer.cpp`):** Added O(1) incremental dry stroke stamping, wet-ink backing surface cache, opaque `RGB24` fast blits, Pango text layout caching, `gdk_event_get_history()` coalesced motion batching with `350px` jump-guard, and cached parsed SVG icon paths.
 
 ## [0.9.3] - 2026-12-01
 
