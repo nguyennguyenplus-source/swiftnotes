@@ -42,7 +42,7 @@ jobs:
           ./scripts/package-win.ps1 -SkipBuild -Installer
 
       - name: Upload Windows portable ZIP, Setup EXE & SHA-256 artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: SwiftNoteS-win64-bundles
           path: |
