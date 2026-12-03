@@ -19,6 +19,8 @@ A native, ultra-low-latency handwriting and PDF study app built from scratch in 
 [![Idle CPU](https://img.shields.io/badge/idle%20CPU-0%25-007AFF?style=flat)](#why-swift-note-s)
 [![License](https://img.shields.io/badge/license-PolyForm%20NC%201.0.0-6E6E73?style=flat)](LICENSE)
 
+**English** | [Tiếng Việt](README.vi.md)
+
 [Download](#download--quick-start) · [Features](#features) · [Formats](#supported-formats) · [Shortcuts](#keyboard-shortcuts) · [Roadmap](#roadmap--known-limitations) · [FAQ](#faq) · [Feedback](#feedback--bug-reports)
 
 <br>
