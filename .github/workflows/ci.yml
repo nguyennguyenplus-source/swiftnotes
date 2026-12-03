@@ -35,6 +35,9 @@ jobs:
       - name: Run unit, property & FFI regression tests
         run: cargo test
 
+      - name: Install NSIS (makensis) for Windows Setup EXE
+        uses: nsis-dev/setup-nsis@v1
+
       - name: Build SwiftNoteS.exe & run Win32/PDF/ABI/Diag C++ tests (MSVC /W4 + Direct2D 1.3)
         shell: pwsh
         run: |

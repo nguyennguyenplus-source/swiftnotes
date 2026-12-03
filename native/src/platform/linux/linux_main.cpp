@@ -1064,7 +1064,7 @@ void on_activate_common(GtkApplication* gapp, LinuxWindowState* st) {
             -1
         );
 #if GTK_CHECK_VERSION(4, 14, 0)
-        gtk_accessible_announce(GTK_ACCESSIBLE(st->area), msg.c_str(), GTK_ACCESSIBLE_ANNOUNCEMENT_PRIORITY_POLITE);
+        gtk_accessible_announce(GTK_ACCESSIBLE(st->area), msg.c_str(), GTK_ACCESSIBLE_ANNOUNCEMENT_PRIORITY_MEDIUM);
 #endif
     };
     host.set_titlebar_dark = [](bool dark) {

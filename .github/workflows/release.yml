@@ -39,6 +39,9 @@ jobs:
           cargo clippy --all-targets -- -D warnings
           cargo test
 
+      - name: Install NSIS (makensis) for Windows Setup EXE
+        uses: nsis-dev/setup-nsis@v1
+
       - name: Build SwiftNoteS.exe, run C++ tests & package portable ZIP + Setup EXE
         shell: pwsh
         run: |
