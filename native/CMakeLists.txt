@@ -44,6 +44,7 @@ if(WIN32)
         src/platform/win32/d2d_renderer.cpp
         src/platform/win32/win32_audio.cpp
         src/platform/win32/win32_print.cpp
+        src/platform/win32/win32_updater.cpp
         src/platform/win32/win32_main.cpp
         src/platform/win32/app.rc
         src/platform/win32/app.manifest
@@ -102,6 +103,7 @@ if(WIN32)
         windowscodecs
         winmm
         comdlg32
+        winhttp
     )
 
     add_executable(SwiftNoteS_Tests
@@ -134,6 +136,7 @@ if(WIN32)
         windowscodecs
         winmm
         comdlg32
+        winhttp
     )
 elseif(UNIX AND NOT APPLE)
     find_package(PkgConfig REQUIRED)

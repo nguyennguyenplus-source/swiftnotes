@@ -216,6 +216,26 @@ enum class SaveFileKind : uint8_t {
     Png = 3,
 };
 
+enum class UpdateState : uint8_t {
+    Idle = 0,
+    Checking,
+    UpToDate,
+    Downloading,
+    ReadyToInstall,
+    AvailablePortable,
+    Error,
+};
+
+struct UpdateStatus {
+    UpdateState state = UpdateState::Idle;
+    std::string latest_version;
+    std::string release_url;
+    std::string error_message;
+    float       download_progress = 0.0f;
+    bool        is_installed_build = false;
+    bool        user_initiated = false;
+};
+
 struct PlatformHost {
     std::function<std::string(const std::string& default_name, SaveFileKind kind)> show_save_file_dialog;
     std::function<std::string()>                                                   show_open_file_dialog;
@@ -262,6 +282,11 @@ struct PlatformHost {
     std::function<void(const std::string& message_utf8)>                           announce_a11y;
     std::function<bool()>                                                          is_system_reduced_motion;
     std::function<bool()>                                                          is_system_high_contrast;
+
+    // Optional native Background Auto-Updater (WinHTTP + SHA-256 + Silent NSIS Relaunch)
+    std::function<void(bool user_initiated)>                                       check_for_updates;
+    std::function<UpdateStatus()>                                                  get_update_status;
+    std::function<bool()>                                                          apply_pending_update;
 };
 
 } // namespace swiftnote

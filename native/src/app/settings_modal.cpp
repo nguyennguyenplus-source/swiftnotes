@@ -64,6 +64,7 @@ enum SetHitKind : int {
     kSetReducedMotion,
     kSetUiScale,
     kSetLinuxRenderer,
+    kSetUpdateAction,
 };
 
 struct ShortcutRowDef {
@@ -368,6 +369,83 @@ void SwiftNoteApp::render_settings_modal(IGpuRenderer& r) {
             seg_anim_[2], 2, static_cast<int>(ts.language),
             lnames, kSetLanguage
         );
+
+        if (host_.check_for_updates) {
+            y += 116.0f;
+            r.draw_text(tr(vi, "SOFTWARE UPDATE", "CẬP NHẬT PHẦN MỀM"), {rx + 4.0f, y, rw, 16.0f}, 10.6f, thm.text_secondary, true, 0);
+            y += 20.0f;
+            draw_group_box(y, 54.0f);
+
+            const UpdateStatus ust = current_update_status();
+            std::string title_txt = std::string("Swift note S v") + SN_VERSION_STR;
+            std::string sub_txt;
+            std::string btn_txt;
+            bool        btn_primary = false;
+            bool        btn_busy = false;
+
+            switch (ust.state) {
+            case UpdateState::Checking:
+                sub_txt = tr(vi, "Checking for updates...", "Đang kiểm tra bản cập nhật...");
+                btn_txt = tr(vi, "Checking...", "Đang kiểm tra...");
+                btn_busy = true;
+                break;
+            case UpdateState::Downloading: {
+                const int pct = static_cast<int>(std::round(ust.download_progress * 100.0f));
+                sub_txt = vi
+                    ? ("Đang tải bản v" + ust.latest_version + " (" + std::to_string(pct) + "%)...")
+                    : ("Downloading v" + ust.latest_version + " (" + std::to_string(pct) + "%)...");
+                btn_txt = tr(vi, "Downloading...", "Đang tải...");
+                btn_busy = true;
+                break;
+            }
+            case UpdateState::ReadyToInstall:
+                sub_txt = vi
+                    ? ("Bản v" + ust.latest_version + " đã tải xong và xác thực SHA-256")
+                    : ("v" + ust.latest_version + " downloaded & SHA-256 verified");
+                btn_txt = tr(vi, "Restart to Update", "Khởi động lại");
+                btn_primary = true;
+                break;
+            case UpdateState::AvailablePortable:
+                sub_txt = vi
+                    ? ("Có bản mới v" + ust.latest_version + " (bản Portable)")
+                    : ("v" + ust.latest_version + " available (Portable build)");
+                btn_txt = tr(vi, "Open Download", "Mở trang tải");
+                btn_primary = true;
+                break;
+            case UpdateState::UpToDate:
+                sub_txt = tr(vi, "You are on the latest version", "Bạn đang dùng phiên bản mới nhất");
+                btn_txt = tr(vi, "Check for Updates", "Kiểm tra cập nhật");
+                break;
+            case UpdateState::Error:
+                sub_txt = vi
+                    ? ("Không thể kiểm tra (" + ust.error_message + ")")
+                    : ("Check failed (" + ust.error_message + ")");
+                btn_txt = tr(vi, "Retry", "Thử lại");
+                break;
+            case UpdateState::Idle:
+            default:
+                sub_txt = tr(vi, "Auto-checks GitHub Releases on startup", "Tự kiểm tra GitHub Releases khi mở ứng dụng");
+                btn_txt = tr(vi, "Check for Updates", "Kiểm tra cập nhật");
+                break;
+            }
+
+            r.draw_text(title_txt, {rx + 14.0f, y + 7.0f, rw - 178.0f, 18.0f}, 12.2f, thm.text_primary, true, 0);
+            r.draw_text(sub_txt, {rx + 14.0f, y + 27.0f, rw - 178.0f, 16.0f}, 10.6f, thm.text_secondary, false, 0);
+
+            const RectF ubtn{rx + rw - 156.0f, y + 11.0f, 142.0f, 32.0f};
+            if (!btn_busy) {
+                popover_hits_.push_back({ubtn, kSetUpdateAction, 0});
+            }
+            const bool hov = !btn_busy && ubtn.contains(hover_sx_, hover_sy_);
+            if (btn_primary) {
+                r.fill_rounded_rect(ubtn, 8.0f, hov ? thm.accent_hover : thm.accent);
+                r.draw_text(btn_txt, ubtn, 11.5f, {1, 1, 1, 1}, true, 1);
+            } else {
+                r.fill_rounded_rect(ubtn, 8.0f, hov ? thm.hover_bg : thm.card_bg);
+                r.stroke_rounded_rect(ubtn, 8.0f, thm.divider, 1.0f);
+                r.draw_text(btn_txt, ubtn, 11.5f, btn_busy ? thm.text_disabled : thm.text_primary, true, 1);
+            }
+        }
     } else if (settings_tab_ == SettingsTab::PensInk) {
         SnInkPrefs ip{};
         sn_ink_prefs_get(engine_, &ip);
@@ -850,6 +928,9 @@ bool SwiftNoteApp::handle_settings_modal_click(float sx, float sy) {
             sync_shared_settings_to_tabs();
             save_settings();
             show_toast(h.arg == 1 ? "Đã chuyển sang Tiếng Việt" : "Switched to English", 1500);
+            return true;
+        case kSetUpdateAction:
+            trigger_update_action();
             return true;
         case kSetHighContrast: {
             SnUiPrefs up = ui_prefs_;

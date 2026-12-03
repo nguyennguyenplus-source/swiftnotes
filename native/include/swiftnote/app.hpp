@@ -719,6 +719,13 @@ private:
 
     // Pre-allocated scratch buffer for zero-alloc batched FFI input
     std::vector<SnInputSample> input_scratch_;
+
+    // Auto-Updater UI banner state
+    bool                     update_banner_dismissed_ = false;
+    RectF                    update_pill_rect_{};
+    RectF                    update_pill_close_rect_{};
+    [[nodiscard]] UpdateStatus current_update_status() const;
+    void                       trigger_update_action();
 };
 
 } // namespace swiftnote

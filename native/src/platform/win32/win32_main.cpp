@@ -30,6 +30,7 @@
 #include "win32_diag.hpp"
 #include "win32_pdf.hpp"
 #include "win32_print.hpp"
+#include "win32_updater.hpp"
 #include "swiftnote/app.hpp"
 
 namespace {
@@ -38,6 +39,7 @@ using namespace swiftnote;
 
 constexpr wchar_t kWindowClassName[] = L"SwiftNoteSWindowClass";
 constexpr UINT    kWmAppPdfPageReady = WM_APP + 101;
+constexpr UINT    kWmAppUpdateState = WM_APP + 102;
 
 #ifndef DWMWA_USE_IMMERSIVE_DARK_MODE
 #define DWMWA_USE_IMMERSIVE_DARK_MODE 20
@@ -446,6 +448,7 @@ struct Win32AppState {
     HWND                              hwnd = nullptr;
     std::unique_ptr<D2D1Renderer>     renderer;
     std::unique_ptr<Win32AudioEngine> audio_engine;
+    std::unique_ptr<Win32Updater>     updater;
     std::unique_ptr<SwiftNoteApp>     app;
     float                         dpi = 96.0f;
     bool                          dirty_frame = true;
@@ -741,6 +744,10 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     }
     case kWmAppPdfPageReady: {
+        if (st) st->dirty_frame = true;
+        return 0;
+    }
+    case kWmAppUpdateState: {
         if (st) st->dirty_frame = true;
         return 0;
     }
@@ -1231,6 +1238,11 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE, PWSTR, int cmd_show) {
     host.audio_play_wav = [ae = state->audio_engine.get()](const uint8_t* ptr, size_t len) { return ae->play_wav(ptr, len); };
     host.audio_stop_playback = [ae = state->audio_engine.get()]() { ae->stop_playback(); };
 
+    state->updater = std::make_unique<Win32Updater>(hwnd, kWmAppUpdateState, SN_VERSION_STR);
+    host.check_for_updates = [up = state->updater.get()](bool user_initiated) { up->check_for_updates(user_initiated); };
+    host.get_update_status = [up = state->updater.get()]() { return up->status(); };
+    host.apply_pending_update = [up = state->updater.get()]() { return up->apply_pending_update(); };
+
     state->app = std::make_unique<SwiftNoteApp>(std::move(host));
     state->app->attach_renderer(state->renderer.get());
 
@@ -1255,6 +1267,9 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE, PWSTR, int cmd_show) {
 
     ShowWindow(hwnd, cmd_show);
     UpdateWindow(hwnd);
+    if (state->updater) {
+        state->updater->check_for_updates(false);
+    }
 
     // Ultra-responsive 0%-idle-CPU message, Auto-Save & low-latency render loop
     MSG msg{};

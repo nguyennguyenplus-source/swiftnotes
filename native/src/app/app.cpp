@@ -1677,6 +1677,22 @@ void SwiftNoteApp::on_pointer_down(const PointerPacket& pkt) {
         }
     }
 
+    // 2b2. Auto-Update floating pill hit-test (bottom-right)
+    if (!focus_mode_ && !update_banner_dismissed_ && update_pill_rect_.w > 1.0f) {
+        if (update_pill_close_rect_.contains(pkt.screen_x, pkt.screen_y)) {
+            update_banner_dismissed_ = true;
+            update_pill_rect_ = {};
+            update_pill_close_rect_ = {};
+            if (host_.request_redraw) host_.request_redraw();
+            return;
+        }
+        if (update_pill_rect_.contains(pkt.screen_x, pkt.screen_y)) {
+            trigger_update_action();
+            if (host_.request_redraw) host_.request_redraw();
+            return;
+        }
+    }
+
     // 2c. Floating In-Document Find Bar click hit-test (Ctrl+F)
     if (find_bar_open_ && find_bar_rect_.contains(pkt.screen_x, pkt.screen_y)) {
         if (handle_find_bar_click(pkt.screen_x, pkt.screen_y)) {
@@ -4116,6 +4132,63 @@ void SwiftNoteApp::render_canvas_overlays(IGpuRenderer& r) {
         r.fill_rounded_rect(pill, 16.0f, thm.dark ? ColorF::from_rgba8(0x28, 0x2C, 0x36, 255) : ColorF::from_rgba8(0x1D, 0x1D, 0x1F, 255));
         r.stroke_rounded_rect(pill, 16.0f, thm.dark ? thm.card_border : ColorF{1, 1, 1, 0.08f}, 1.0f);
         r.draw_text(toast_text_, pill, 12.0f, {1.0f, 1.0f, 1.0f, 0.98f}, false, 1);
+    }
+
+    // 10. Non-intrusive Auto-Update Ready Pill (bottom-right)
+    update_pill_rect_ = {};
+    update_pill_close_rect_ = {};
+    if (!focus_mode_ && !update_banner_dismissed_) {
+        const UpdateStatus ust = current_update_status();
+        if (ust.state == UpdateState::ReadyToInstall || ust.state == UpdateState::AvailablePortable) {
+            const bool vi = is_vi();
+            std::string label;
+            if (ust.state == UpdateState::ReadyToInstall) {
+                label = vi
+                    ? ("Khởi động lại · Cập nhật v" + ust.latest_version)
+                    : ("Restart to update v" + ust.latest_version);
+            } else {
+                label = vi
+                    ? ("Có bản mới v" + ust.latest_version + " · Tải về")
+                    : ("Update v" + ust.latest_version + " · Download");
+            }
+            const float pw = std::clamp(static_cast<float>(label.size()) * 6.8f + 54.0f, 200.0f, 320.0f);
+            const RectF pill{viewport_w_ - pw - 22.0f, viewport_h_ - 48.0f, pw, 34.0f};
+            const RectF close_rc{pill.right() - 28.0f, pill.y + 5.0f, 24.0f, 24.0f};
+            update_pill_rect_ = pill;
+            update_pill_close_rect_ = close_rc;
+
+            const bool hov = pill.contains(hover_sx_, hover_sy_) && !close_rc.contains(hover_sx_, hover_sy_);
+            const bool chov = close_rc.contains(hover_sx_, hover_sy_);
+            r.draw_elevation_shadow(pill, 17.0f, 2, thm.dark);
+            r.fill_rounded_rect(pill, 17.0f, hov ? thm.accent_hover : thm.accent);
+            r.draw_text(label, {pill.x + 14.0f, pill.y, pill.w - 42.0f, pill.h}, 11.8f, {1.0f, 1.0f, 1.0f, 1.0f}, true, 0);
+            if (chov) {
+                r.fill_circle(close_rc.x + 12.0f, close_rc.y + 12.0f, 10.0f, {1.0f, 1.0f, 1.0f, 0.22f});
+            }
+            r.draw_text("×", close_rc, 14.0f, {1.0f, 1.0f, 1.0f, 0.92f}, true, 1);
+        }
+    }
+}
+
+UpdateStatus SwiftNoteApp::current_update_status() const {
+    return host_.get_update_status ? host_.get_update_status() : UpdateStatus{};
+}
+
+void SwiftNoteApp::trigger_update_action() {
+    const UpdateStatus ust = current_update_status();
+    if (ust.state == UpdateState::ReadyToInstall || ust.state == UpdateState::AvailablePortable) {
+        if (host_.apply_pending_update && host_.apply_pending_update()) {
+            if (host_.request_close_window) {
+                host_.request_close_window();
+            }
+        }
+        return;
+    }
+    if (ust.state != UpdateState::Checking && ust.state != UpdateState::Downloading) {
+        update_banner_dismissed_ = false;
+        if (host_.check_for_updates) {
+            host_.check_for_updates(true);
+        }
     }
 }
 
