@@ -10,6 +10,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Planned (v1.0.0)
 - Community beta testing & final release polish for `v1.0.0`.
 
+## [0.9.8] - 2026-12-04
+
+### Added
+- **Background GitHub Release Auto-Updater & Silent NSIS Relaunch (`win32_updater.{hpp,cpp}`, `app.cpp`):**
+  - Automatically checks GitHub Releases in the background on launch (`Settings → About → Check for Updates`), downloads the signed release installer with SHA-256 verification, and silently updates & relaunches the Windows installed app cleanly.
+- **Vietnamese README (`README.vi.md`):**
+  - Added full Vietnamese documentation and language switcher in `README.md`.
+
+### Fixed
+- **Crisp 1:1 Native PDF Rendering at Deep Zoom (25%–800%, Windows & Linux):**
+  - Added a 2-layer PDF pipeline combining a lean full-page Base layer (`1024 / 1600 px`) with a viewport-clipped **HD Detail Crop** layer (`WinRT PdfPageRenderOptions::SourceRect` on Windows, `Poppler` clipped `cairo_translate` on Linux) so embedded PDF text and formulas stay razor-sharp up to 800% zoom without distortion or proportional clipping bugs on ultra-tall pages.
+
+### Performance
+- **~75% Lower PDF RAM Footprint with Hard Byte-Budget LRU Caches (`<= 80 MB` ceiling):**
+  - Enforced strict byte-budget LRU caps across Windows & Linux (`<= 48 MB` Base cache + `<= 32 MB` HD Detail cache), eliminated redundant full-page base upgrades during deep zoom, tightened overscan (`+12%`) and exact-fit effective density (`1.04×`), and added immediate auto-eviction of detail crops when zooming back out to base tier.
+  - Added persistent `PopplerDocument*` reuse and lazy Blackboard dark-surface inversion on Linux (eliminating per-job full-PDF byte copies and cutting Linux PDF RAM in half).
+- **Zero-Stutter Interactive PDF Zoom & Single-Pass GPU Dark PDF (`d2d_renderer.cpp`, `linux_renderer.cpp`):**
+  - Collapsed the 2-stage Blackboard PDF effect chain (`ColorMatrix` + `HueRotation`) into a single analytical `CLSID_D2D1ColorMatrix` GPU pass (matching `#15181D` obsidian paper with zero intermediate render target).
+  - Eliminated Base+Detail double-overdraw, restricted GPU shading strictly to the visible viewport sub-rect, switched to hardware `LINEAR` / `MULTI_SAMPLE_LINEAR` interpolation, and added a 70ms post-zoom/pan settle debounce (`pending_pdf_settle_ms()`, preserving `0%` idle CPU) with bounded 4-job worker queues and Latest-Wins result coalescing for smooth performance on 1,000+ page PDFs.
+
 ## [0.9.7] - 2026-12-03
 
 ### Added
