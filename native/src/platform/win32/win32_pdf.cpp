@@ -13,6 +13,7 @@
 #include <winrt/Windows.Foundation.h>
 #include <winrt/Windows.Graphics.Imaging.h>
 #include <winrt/Windows.Storage.Streams.h>
+#include <winrt/Windows.UI.h>
 
 #include <algorithm>
 #include <climits>
@@ -291,6 +292,7 @@ public:
         size_t pdf_len,
         uint32_t page_index,
         uint32_t target_width_px,
+        const PdfSourceCrop& crop,
         uint32_t& out_w,
         uint32_t& out_h,
         std::vector<uint8_t>& out_bgra,
@@ -304,6 +306,7 @@ public:
         req_len_ = pdf_len;
         req_page_ = page_index;
         req_target_w_ = target_width_px;
+        req_crop_ = crop;
         req_done_ = false;
         req_ok_ = false;
         res_error_.clear();
@@ -325,19 +328,51 @@ public:
         size_t pdf_len,
         uint32_t page_index,
         uint32_t target_width_px,
+        bool is_detail,
+        const PdfSourceCrop& raw_crop,
         void* notify_hwnd,
         uint32_t notify_msg
     ) {
         if (sha256_key.empty() || !pdf_bytes || pdf_len < 16) return;
         const std::string key = sha256_key + "#" + std::to_string(page_index);
+        const PdfSourceCrop crop = is_detail ? raw_crop.sanitized() : PdfSourceCrop{};
+        auto crops_close = [](const PdfSourceCrop& a, const PdfSourceCrop& b) noexcept {
+            return std::abs(a.u0 - b.u0) < 1e-3 && std::abs(a.v0 - b.v0) < 1e-3 &&
+                   std::abs(a.u1 - b.u1) < 1e-3 && std::abs(a.v1 - b.v1) < 1e-3;
+        };
+
         std::unique_lock<std::mutex> lk(mu_);
         ensure_started();
 
-        if (in_flight_async_key_ == key && in_flight_async_w_ == target_width_px) {
+        if (in_flight_async_key_ == key && in_flight_async_detail_ == is_detail &&
+            in_flight_async_w_ == target_width_px &&
+            (!is_detail || crops_close(in_flight_async_crop_, crop))) {
             return;
         }
-        for (const auto& q : async_queue_) {
-            if (q.cache_key == key && q.target_w == target_width_px) {
+        for (auto it = async_queue_.begin(); it != async_queue_.end(); ++it) {
+            if (it->cache_key == key && it->is_detail == is_detail) {
+                if (is_detail) {
+                    // Latest-Wins coalescing for HD detail crops: keep only the newest viewport crop!
+                    AsyncRenderJob updated = std::move(*it);
+                    async_queue_.erase(it);
+                    updated.target_w = target_width_px;
+                    updated.crop = crop;
+                    updated.notify_hwnd = notify_hwnd;
+                    updated.notify_msg = notify_msg;
+                    async_queue_.push_back(std::move(updated));
+                    cv_work_.notify_one();
+                    return;
+                }
+                if (it->target_w >= target_width_px) {
+                    return;
+                }
+                AsyncRenderJob upgraded = std::move(*it);
+                async_queue_.erase(it);
+                upgraded.target_w = target_width_px;
+                upgraded.notify_hwnd = notify_hwnd;
+                upgraded.notify_msg = notify_msg;
+                async_queue_.push_back(std::move(upgraded));
+                cv_work_.notify_one();
                 return;
             }
         }
@@ -357,7 +392,7 @@ public:
             }
         }
 
-        while (async_queue_.size() >= 8) {
+        while (async_queue_.size() >= 4) {
             async_queue_.pop_front();
         }
         async_queue_.push_back(AsyncRenderJob{
@@ -366,6 +401,8 @@ public:
             key,
             page_index,
             target_width_px,
+            is_detail,
+            crop,
             notify_hwnd,
             notify_msg,
         });
@@ -426,7 +463,9 @@ private:
         std::shared_ptr<const std::vector<uint8_t>> owned_bytes;
         std::string                                 cache_key;
         uint32_t                                    page_index = 0;
-        uint32_t                                    target_w = 1400;
+        uint32_t                                    target_w = 1440;
+        bool                                        is_detail = false;
+        PdfSourceCrop                               crop{};
         void*                                       notify_hwnd = nullptr;
         uint32_t                                    notify_msg = 0;
     };
@@ -455,6 +494,8 @@ private:
             size_t len,
             uint32_t page_idx,
             uint32_t target_w,
+            bool is_detail,
+            const PdfSourceCrop& raw_crop,
             uint32_t& rw,
             uint32_t& rh,
             std::vector<uint8_t>& bgra,
@@ -486,26 +527,73 @@ private:
             }
             PdfPage page = cached_doc.GetPage(page_idx);
             const auto sz = page.Size();
-            const double w_pt = sz.Width > 1.0 ? static_cast<double>(sz.Width) : 595.28;
-            const double h_pt = sz.Height > 1.0 ? static_cast<double>(sz.Height) : 841.89;
-
-            const uint32_t dest_w = std::clamp<uint32_t>(target_w, 280u, 2300u);
-            const uint32_t dest_h = std::clamp<uint32_t>(
-                static_cast<uint32_t>(std::round(static_cast<double>(dest_w) * (h_pt / w_pt))),
-                200u,
-                3400u
-            );
+            // WinRT PdfPage.Size() is in 96-DPI DIPs (same coordinate system as PdfPageRenderOptions::SourceRect).
+            const double page_dip_w = sz.Width > 1.0 ? static_cast<double>(sz.Width) : (595.28 / 0.75);
+            const double page_dip_h = sz.Height > 1.0 ? static_cast<double>(sz.Height) : (841.89 / 0.75);
 
             PdfPageRenderOptions opts{};
+            uint32_t dest_w = 1440u;
+            uint32_t dest_h = 2036u;
+
+            if (!is_detail && raw_crop.is_full_page()) {
+                constexpr uint64_t kMaxBasePixels = 3'600'000ULL;
+                constexpr double kMaxBaseDim = 2560.0;
+                const double raw_w = std::clamp<double>(static_cast<double>(target_w), 280.0, 1600.0);
+                const double raw_h = raw_w * (page_dip_h / page_dip_w);
+                double down = 1.0;
+                if (raw_h > kMaxBaseDim) {
+                    down = std::min(down, kMaxBaseDim / raw_h);
+                }
+                const double area = raw_w * raw_h;
+                if (area * down * down > static_cast<double>(kMaxBasePixels)) {
+                    down = std::min(down, std::sqrt(static_cast<double>(kMaxBasePixels) / area));
+                }
+                dest_w = std::max<uint32_t>(64u, static_cast<uint32_t>(std::lround(raw_w * down)));
+                dest_h = std::max<uint32_t>(64u, static_cast<uint32_t>(std::lround(raw_h * down)));
+            } else {
+                constexpr uint64_t kMaxDetailPixels = 5'200'000ULL;
+                constexpr double kMaxDetailDim = 3200.0;
+                const PdfSourceCrop sc = raw_crop.sanitized();
+                const double eff_w = std::clamp<double>(static_cast<double>(target_w), 280.0, 16384.0);
+                const double scale_px_per_dip = eff_w / page_dip_w;
+                const double crop_dip_w = (sc.u1 - sc.u0) * page_dip_w;
+                const double crop_dip_h = (sc.v1 - sc.v0) * page_dip_h;
+                const double raw_w = crop_dip_w * scale_px_per_dip;
+                const double raw_h = crop_dip_h * scale_px_per_dip;
+                double down = 1.0;
+                if (raw_w > kMaxDetailDim) {
+                    down = std::min(down, kMaxDetailDim / raw_w);
+                }
+                if (raw_h > kMaxDetailDim) {
+                    down = std::min(down, kMaxDetailDim / raw_h);
+                }
+                const double area = raw_w * raw_h;
+                if (area * down * down > static_cast<double>(kMaxDetailPixels)) {
+                    down = std::min(down, std::sqrt(static_cast<double>(kMaxDetailPixels) / area));
+                }
+                dest_w = std::max<uint32_t>(64u, static_cast<uint32_t>(std::lround(raw_w * down)));
+                dest_h = std::max<uint32_t>(64u, static_cast<uint32_t>(std::lround(raw_h * down)));
+                if (!sc.is_full_page()) {
+                    opts.SourceRect(winrt::Windows::Foundation::Rect{
+                        static_cast<float>(sc.u0 * page_dip_w),
+                        static_cast<float>(sc.v0 * page_dip_h),
+                        static_cast<float>(crop_dip_w),
+                        static_cast<float>(crop_dip_h)
+                    });
+                }
+            }
+
             opts.DestinationWidth(dest_w);
             opts.DestinationHeight(dest_h);
+            opts.IsIgnoringHighContrast(true);
+            opts.BackgroundColor(winrt::Windows::UI::Color{255, 255, 255, 255});
             opts.BitmapEncoderId(winrt::Windows::Graphics::Imaging::BitmapEncoder::BmpEncoderId());
 
             InMemoryRandomAccessStream out_stream{};
             page.RenderToStreamAsync(out_stream, opts).get();
             const uint64_t byte_len = out_stream.Size();
             bool ok = false;
-            if (byte_len < 54 || byte_len >= 64ULL * 1024ULL * 1024ULL) {
+            if (byte_len < 54 || byte_len >= 80ULL * 1024ULL * 1024ULL) {
                 err_msg = "Rendered PDF bitmap size out of bounds";
             } else {
                 DataReader reader(out_stream.GetInputStreamAt(0));
@@ -529,7 +617,8 @@ private:
             const uint8_t* bytes = nullptr;
             size_t len = 0;
             uint32_t page_idx = 0;
-            uint32_t target_w = 1400;
+            uint32_t target_w = 1440;
+            PdfSourceCrop sync_crop{};
             bool has_async = false;
             AsyncRenderJob async_job{};
 
@@ -547,12 +636,15 @@ private:
                     len = req_len_;
                     page_idx = req_page_;
                     target_w = req_target_w_;
+                    sync_crop = req_crop_;
                 } else if (!async_queue_.empty()) {
                     // LIFO pop so the most recently visible viewport page renders first!
                     async_job = std::move(async_queue_.back());
                     async_queue_.pop_back();
                     in_flight_async_key_ = async_job.cache_key;
                     in_flight_async_w_ = async_job.target_w;
+                    in_flight_async_detail_ = async_job.is_detail;
+                    in_flight_async_crop_ = async_job.crop;
                     has_async = true;
                 }
             }
@@ -561,6 +653,9 @@ private:
                 PdfAsyncPageResult res{};
                 res.cache_key = async_job.cache_key;
                 res.target_w = async_job.target_w;
+                res.is_detail = async_job.is_detail;
+                res.crop = async_job.crop;
+                res.effective_page_w = async_job.target_w;
                 if (!mta_guard.initialized) {
                     res.ok = false;
                     res.error = "Windows WinRT MTA initialization failed";
@@ -572,6 +667,8 @@ private:
                             async_job.owned_bytes ? async_job.owned_bytes->size() : 0,
                             async_job.page_index,
                             async_job.target_w,
+                            async_job.is_detail,
+                            async_job.crop,
                             res.w,
                             res.h,
                             res.bgra,
@@ -594,8 +691,21 @@ private:
                     std::unique_lock<std::mutex> lk(mu_);
                     in_flight_async_key_.clear();
                     in_flight_async_w_ = 0;
+                    in_flight_async_detail_ = false;
+                    in_flight_async_crop_ = {};
                     if (!shutdown_) {
-                        async_results_.push_back(std::move(res));
+                        // Coalesce un-drained results for the same page+kind so stale bitmaps never pile up in RAM.
+                        bool replaced = false;
+                        for (auto& existing : async_results_) {
+                            if (existing.cache_key == res.cache_key && existing.is_detail == res.is_detail) {
+                                existing = std::move(res);
+                                replaced = true;
+                                break;
+                            }
+                        }
+                        if (!replaced) {
+                            async_results_.push_back(std::move(res));
+                        }
                     }
                 }
                 if (notify_hwnd && notify_msg != 0) {
@@ -654,7 +764,7 @@ private:
                         }
                     }
                 } else if (kind == ReqKind::Render) {
-                    ok = render_single_page(sha, bytes, len, page_idx, target_w, rw, rh, bgra, err_msg);
+                    ok = render_single_page(sha, bytes, len, page_idx, target_w, !sync_crop.is_full_page(), sync_crop, rw, rh, bgra, err_msg);
                 }
             } catch (const winrt::hresult_error& ex) {
                 ok = false;
@@ -695,7 +805,8 @@ private:
     const uint8_t*           req_bytes_ = nullptr;
     size_t                   req_len_ = 0;
     uint32_t                 req_page_ = 0;
-    uint32_t                 req_target_w_ = 1400;
+    uint32_t                 req_target_w_ = 1440;
+    PdfSourceCrop            req_crop_{};
     bool                     req_done_ = false;
     bool                     req_ok_ = false;
     uint32_t                 res_w_ = 0;
@@ -709,6 +820,8 @@ private:
     std::vector<PdfAsyncPageResult> async_results_;
     std::string                     in_flight_async_key_;
     uint32_t                        in_flight_async_w_ = 0;
+    bool                            in_flight_async_detail_ = false;
+    PdfSourceCrop                   in_flight_async_crop_{};
 };
 
 } // namespace
@@ -796,7 +909,24 @@ bool render_win32_pdf_page_bgra(
     std::string* out_error
 ) {
     return PdfMtaWorker::instance().render_page(
-        sha256_key, pdf_bytes, pdf_len, page_index, target_width_px, out_w, out_h, out_bgra, out_error
+        sha256_key, pdf_bytes, pdf_len, page_index, target_width_px, PdfSourceCrop{}, out_w, out_h, out_bgra, out_error
+    );
+}
+
+bool render_win32_pdf_page_crop_bgra(
+    const std::string& sha256_key,
+    const uint8_t* pdf_bytes,
+    size_t pdf_len,
+    uint32_t page_index,
+    uint32_t effective_page_width_px,
+    const PdfSourceCrop& crop,
+    uint32_t& out_w,
+    uint32_t& out_h,
+    std::vector<uint8_t>& out_bgra,
+    std::string* out_error
+) {
+    return PdfMtaWorker::instance().render_page(
+        sha256_key, pdf_bytes, pdf_len, page_index, effective_page_width_px, crop, out_w, out_h, out_bgra, out_error
     );
 }
 
@@ -810,7 +940,22 @@ void request_win32_pdf_page_async(
     uint32_t notify_msg
 ) {
     PdfMtaWorker::instance().request_async(
-        sha256_key, pdf_bytes, pdf_len, page_index, target_width_px, notify_hwnd, notify_msg
+        sha256_key, pdf_bytes, pdf_len, page_index, target_width_px, false, PdfSourceCrop{}, notify_hwnd, notify_msg
+    );
+}
+
+void request_win32_pdf_page_crop_async(
+    const std::string& sha256_key,
+    const uint8_t* pdf_bytes,
+    size_t pdf_len,
+    uint32_t page_index,
+    uint32_t effective_page_width_px,
+    const PdfSourceCrop& crop,
+    void* notify_hwnd,
+    uint32_t notify_msg
+) {
+    PdfMtaWorker::instance().request_async(
+        sha256_key, pdf_bytes, pdf_len, page_index, effective_page_width_px, true, crop, notify_hwnd, notify_msg
     );
 }
 

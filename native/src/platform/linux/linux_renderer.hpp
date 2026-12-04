@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "swiftnote/renderer.hpp"
+#include "platform/linux/linux_pdf.hpp"
 
 namespace swiftnote {
 
@@ -35,7 +36,8 @@ public:
     void        reset_wet_ink() override;
     std::string take_last_pdf_error() override;
 
-    void pump_async_pdf_uploads() override;
+    void     pump_async_pdf_uploads() override;
+    uint32_t pending_pdf_settle_ms() const noexcept override;
     bool prepare_page_thumbnail(
         SnEngine* engine,
         size_t page_index,
@@ -193,8 +195,11 @@ private:
         size_t page_index,
         const SnPageInfo& pi,
         SnRect clip_page_rect,
+        uint32_t phys_page_w,
         bool blackboard,
-        bool thumb_mode
+        bool thumb_mode,
+        bool camera_settling = false,
+        uint64_t settle_until_ms = 0
     );
     void draw_paper_template(cairo_t* cr, const SnPageInfo& pi, bool blackboard);
     void draw_stroke_on(cairo_t* cr, const SnStrokeView& view, bool blackboard);
@@ -277,11 +282,36 @@ private:
         bool blackboard
     );
 
+    struct PdfDetailEntry {
+        std::string   key;
+        LinuxPdfCrop  crop{};
+        uint32_t      effective_page_w = 0;
+        size_t        bytes = 0;
+        SurfaceHolder light;
+        SurfaceHolder dark;
+        uint64_t      last_used = 0;
+    };
+
+    struct PaneMotionState {
+        const Camera* camera_ptr = nullptr;
+        double        zoom = 0.0;
+        double        scroll_x = 0.0;
+        double        scroll_y = 0.0;
+        uint64_t      settle_until_ms = 0;
+        bool          initialized = false;
+    };
+
     std::unordered_map<const char*, std::vector<SvgCmd>> svg_path_cache_;
     std::unordered_map<uint64_t, SurfaceHolder>          thumb_cache_;
     std::unordered_map<uint64_t, SurfaceHolder>          image_cache_;
     std::unordered_map<std::string, SurfaceHolder>       pdf_surface_cache_;
     std::unordered_map<std::string, SurfaceHolder>       pdf_dark_cache_;
+    size_t                                               pdf_base_bytes_ = 0;
+    std::vector<PdfDetailEntry>                          pdf_detail_cache_;
+    size_t                                               pdf_detail_bytes_ = 0;
+    PaneMotionState                                      pane_motion_[2]{};
+    bool                                                 has_deferred_pdf_detail_ = false;
+    uint64_t                                             nearest_pdf_settle_until_ms_ = UINT64_MAX;
     std::unordered_map<uint64_t, DryPageEntry>           dry_page_cache_;
     std::unordered_map<std::string, TextCacheEntry>      ui_text_cache_;
     WetInkCache                                          wet_cache_;

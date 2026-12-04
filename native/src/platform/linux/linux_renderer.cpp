@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -16,6 +17,11 @@
 namespace swiftnote {
 
 namespace {
+
+uint64_t steady_now_ms_linux() noexcept {
+    using namespace std::chrono;
+    return static_cast<uint64_t>(duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count());
+}
 
 constexpr double kPi = 3.14159265358979323846;
 
@@ -108,6 +114,39 @@ cairo_surface_t* create_surface_from_bgra(uint32_t w, uint32_t h, const std::vec
     }
     cairo_surface_mark_dirty(surf);
     return surf;
+}
+
+cairo_surface_t* create_dark_surface_from_light(cairo_surface_t* light) {
+    if (!light) return nullptr;
+    const int w = cairo_image_surface_get_width(light);
+    const int h = cairo_image_surface_get_height(light);
+    if (w <= 0 || h <= 0) return nullptr;
+    cairo_surface_flush(light);
+    cairo_surface_t* dark = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, w, h);
+    if (cairo_surface_status(dark) != CAIRO_STATUS_SUCCESS) {
+        cairo_surface_destroy(dark);
+        return nullptr;
+    }
+    const int s_stride = cairo_image_surface_get_stride(light);
+    const int d_stride = cairo_image_surface_get_stride(dark);
+    const unsigned char* src = cairo_image_surface_get_data(light);
+    unsigned char* dst = cairo_image_surface_get_data(dark);
+    for (int y = 0; y < h; ++y) {
+        const uint8_t* src_row = src + static_cast<size_t>(y) * static_cast<size_t>(s_stride);
+        uint8_t* dst_row = dst + static_cast<size_t>(y) * static_cast<size_t>(d_stride);
+        for (int x = 0; x < w; ++x) {
+            const uint8_t b = src_row[x * 4 + 0];
+            const uint8_t g = src_row[x * 4 + 1];
+            const uint8_t r = src_row[x * 4 + 2];
+            const uint8_t a = src_row[x * 4 + 3];
+            dst_row[x * 4 + 0] = static_cast<uint8_t>(std::min<int>(255, 28 + (255 - b) * 212 / 255));
+            dst_row[x * 4 + 1] = static_cast<uint8_t>(std::min<int>(255, 25 + (255 - g) * 214 / 255));
+            dst_row[x * 4 + 2] = static_cast<uint8_t>(std::min<int>(255, 22 + (255 - r) * 216 / 255));
+            dst_row[x * 4 + 3] = a;
+        }
+    }
+    cairo_surface_mark_dirty(dark);
+    return dark;
 }
 
 const char* pick_icon_path(ToolbarIcon icon, bool active) noexcept {
@@ -371,6 +410,13 @@ void LinuxRenderer::invalidate_all_caches() {
     image_cache_.clear();
     pdf_surface_cache_.clear();
     pdf_dark_cache_.clear();
+    pdf_base_bytes_ = 0;
+    pdf_detail_cache_.clear();
+    pdf_detail_bytes_ = 0;
+    has_deferred_pdf_detail_ = false;
+    nearest_pdf_settle_until_ms_ = UINT64_MAX;
+    pane_motion_[0] = {};
+    pane_motion_[1] = {};
     dry_page_cache_.clear();
     ui_text_cache_.clear();
     wet_cache_ = WetInkCache{};
@@ -417,40 +463,129 @@ std::string LinuxRenderer::take_last_pdf_error() {
     return out;
 }
 
+uint32_t LinuxRenderer::pending_pdf_settle_ms() const noexcept {
+    constexpr uint32_t kInfiniteWait = 0xFFFFFFFFu;
+    if (!has_deferred_pdf_detail_ || nearest_pdf_settle_until_ms_ == UINT64_MAX) {
+        return kInfiniteWait;
+    }
+    const uint64_t now = steady_now_ms_linux();
+    if (now >= nearest_pdf_settle_until_ms_) {
+        return 0u;
+    }
+    const uint64_t rem = nearest_pdf_settle_until_ms_ - now;
+    return static_cast<uint32_t>(std::min<uint64_t>(rem, 1000ULL));
+}
+
 void LinuxRenderer::pump_async_pdf_uploads() {
     std::vector<LinuxPdfAsyncResult> ready;
     drain_linux_pdf_async_results(ready);
+    constexpr size_t kMaxBaseEntries = 8;
+    constexpr size_t kMaxBaseBytes = 48u * 1024u * 1024u;
+    constexpr size_t kMaxDetailEntries = 2;
+    constexpr size_t kMaxDetailBytes = 32u * 1024u * 1024u;
+
+    auto evict_oldest_detail = [&]() {
+        if (pdf_detail_cache_.empty()) return;
+        size_t oldest = 0;
+        for (size_t i = 1; i < pdf_detail_cache_.size(); ++i) {
+            if (pdf_detail_cache_[i].last_used < pdf_detail_cache_[oldest].last_used) {
+                oldest = i;
+            }
+        }
+        pdf_detail_bytes_ = (pdf_detail_bytes_ >= pdf_detail_cache_[oldest].bytes)
+            ? (pdf_detail_bytes_ - pdf_detail_cache_[oldest].bytes)
+            : 0u;
+        pdf_detail_cache_.erase(pdf_detail_cache_.begin() + static_cast<ptrdiff_t>(oldest));
+    };
+
     for (auto& res : ready) {
         if (!res.ok) {
-            if (!res.error.empty()) last_pdf_error_ = res.error;
+            if (!res.is_detail && !res.error.empty()) last_pdf_error_ = res.error;
             continue;
         }
         const std::string key = res.sha256 + "#" + std::to_string(res.page_index);
-        if (pdf_surface_cache_.find(key) == pdf_surface_cache_.end() && pdf_surface_cache_.size() >= 10) {
-            auto victim = pdf_surface_cache_.begin();
+        if (res.is_detail) {
+            const uint64_t stamp = ++dry_lru_clock_;
+            const size_t new_bytes = static_cast<size_t>(res.w) * static_cast<size_t>(res.h) * 4u;
+            PdfDetailEntry fresh{};
+            fresh.key = key;
+            fresh.crop = res.crop;
+            fresh.effective_page_w = res.effective_page_w;
+            fresh.bytes = new_bytes;
+            fresh.light.surf = create_surface_from_bgra(res.w, res.h, res.bgra, false);
+            fresh.light.w = res.w;
+            fresh.light.h = res.h;
+            fresh.light.gen = stamp;
+            fresh.last_used = stamp;
+            if (!fresh.light.surf) continue;
+
+            for (size_t i = 0; i < pdf_detail_cache_.size(); ) {
+                if (pdf_detail_cache_[i].key == key &&
+                    (pdf_detail_cache_[i].crop.overlaps(res.crop) || pdf_detail_cache_.size() >= kMaxDetailEntries)) {
+                    pdf_detail_bytes_ = (pdf_detail_bytes_ >= pdf_detail_cache_[i].bytes)
+                        ? (pdf_detail_bytes_ - pdf_detail_cache_[i].bytes)
+                        : 0u;
+                    pdf_detail_cache_.erase(pdf_detail_cache_.begin() + static_cast<ptrdiff_t>(i));
+                } else {
+                    ++i;
+                }
+            }
+            while (!pdf_detail_cache_.empty() &&
+                   (pdf_detail_cache_.size() >= kMaxDetailEntries ||
+                    pdf_detail_bytes_ + new_bytes > kMaxDetailBytes)) {
+                evict_oldest_detail();
+            }
+            pdf_detail_bytes_ += new_bytes;
+            pdf_detail_cache_.push_back(std::move(fresh));
+            dry_page_cache_.clear();
+            continue;
+        }
+
+        if (auto it = pdf_surface_cache_.find(key); it != pdf_surface_cache_.end() && it->second.surf && it->second.w > res.w) {
+            it->second.gen = ++dry_lru_clock_;
+            continue;
+        }
+
+        const size_t new_bytes = static_cast<size_t>(res.w) * static_cast<size_t>(res.h) * 4u;
+        size_t old_bytes = 0u;
+        if (auto it = pdf_surface_cache_.find(key); it != pdf_surface_cache_.end()) {
+            old_bytes += static_cast<size_t>(it->second.w) * static_cast<size_t>(it->second.h) * 4u;
+        }
+        if (auto itd = pdf_dark_cache_.find(key); itd != pdf_dark_cache_.end()) {
+            old_bytes += static_cast<size_t>(itd->second.w) * static_cast<size_t>(itd->second.h) * 4u;
+        }
+        while (!pdf_surface_cache_.empty() &&
+               ((pdf_surface_cache_.find(key) == pdf_surface_cache_.end() && pdf_surface_cache_.size() >= kMaxBaseEntries) ||
+                ((pdf_base_bytes_ - std::min(pdf_base_bytes_, old_bytes)) + new_bytes > kMaxBaseBytes))) {
+            auto victim = pdf_surface_cache_.end();
             for (auto cur = pdf_surface_cache_.begin(); cur != pdf_surface_cache_.end(); ++cur) {
-                if (cur->second.gen < victim->second.gen) {
+                if (cur->first == key) continue;
+                if (victim == pdf_surface_cache_.end() || cur->second.gen < victim->second.gen) {
                     victim = cur;
                 }
             }
+            if (victim == pdf_surface_cache_.end()) break;
             const std::string victim_key = victim->first;
+            size_t drop_bytes = static_cast<size_t>(victim->second.w) * static_cast<size_t>(victim->second.h) * 4u;
+            if (auto vd = pdf_dark_cache_.find(victim_key); vd != pdf_dark_cache_.end()) {
+                drop_bytes += static_cast<size_t>(vd->second.w) * static_cast<size_t>(vd->second.h) * 4u;
+                pdf_dark_cache_.erase(vd);
+            }
+            pdf_base_bytes_ = (pdf_base_bytes_ >= drop_bytes) ? (pdf_base_bytes_ - drop_bytes) : 0u;
             pdf_surface_cache_.erase(victim);
-            pdf_dark_cache_.erase(victim_key);
         }
+
         const uint64_t stamp = ++dry_lru_clock_;
         SurfaceHolder light{};
         light.surf = create_surface_from_bgra(res.w, res.h, res.bgra, false);
         light.w = res.w;
         light.h = res.h;
         light.gen = stamp;
+        if (!light.surf) continue;
+        pdf_base_bytes_ = (pdf_base_bytes_ >= old_bytes) ? (pdf_base_bytes_ - old_bytes) : 0u;
+        pdf_dark_cache_.erase(key); // Lazy dark surface synthesized only when blackboard mode is drawn!
         pdf_surface_cache_[key] = std::move(light);
-
-        SurfaceHolder dark{};
-        dark.surf = create_surface_from_bgra(res.w, res.h, res.bgra, true);
-        dark.w = res.w;
-        dark.h = res.h;
-        dark.gen = stamp;
-        pdf_dark_cache_[key] = std::move(dark);
+        pdf_base_bytes_ += new_bytes;
         dry_page_cache_.clear();
     }
 }
@@ -481,7 +616,7 @@ bool LinuxRenderer::prepare_page_thumbnail(
     cairo_scale(tcr, static_cast<double>(kThumbW) / std::max(1.0, page_info.width),
                      static_cast<double>(kThumbH) / std::max(1.0, page_info.height));
     const SnRect full_page{0.0, 0.0, page_info.width, page_info.height};
-    draw_page_content_to(tcr, engine, page_index, page_info, full_page, blackboard, true);
+    draw_page_content_to(tcr, engine, page_index, page_info, full_page, 256u, blackboard, true);
     cairo_destroy(tcr);
 
     SurfaceHolder holder{};
@@ -496,6 +631,8 @@ bool LinuxRenderer::prepare_page_thumbnail(
 
 bool LinuxRenderer::begin_frame(ColorF clear_color) {
     if (!cr_) return false;
+    has_deferred_pdf_detail_ = false;
+    nearest_pdf_settle_until_ms_ = UINT64_MAX;
     cairo_save(cr_);
     cairo_set_operator(cr_, CAIRO_OPERATOR_SOURCE);
     set_color(cr_, clear_color);
@@ -669,22 +806,49 @@ cairo_surface_t* LinuxRenderer::get_or_request_pdf_surface(
     uint32_t target_w,
     bool blackboard
 ) {
+    uint32_t want_w = 1024u;
+    if (target_w <= 384u) want_w = 256u;
+    else if (target_w > 1080u) want_w = 1600u;
+
     const std::string key = sha + "#" + std::to_string(pdf_page_idx);
-    auto& map = blackboard ? pdf_dark_cache_ : pdf_surface_cache_;
-    auto it = map.find(key);
-    if (it != map.end() && it->second.surf) {
-        it->second.gen = ++dry_lru_clock_;
-        if (auto it_l = pdf_surface_cache_.find(key); it_l != pdf_surface_cache_.end()) {
-            it_l->second.gen = it->second.gen;
+    cairo_surface_t* existing = nullptr;
+    auto it_light = pdf_surface_cache_.find(key);
+    if (it_light != pdf_surface_cache_.end() && it_light->second.surf) {
+        it_light->second.gen = ++dry_lru_clock_;
+        if (blackboard) {
+            auto it_dark = pdf_dark_cache_.find(key);
+            if (it_dark == pdf_dark_cache_.end() || !it_dark->second.surf || it_dark->second.w != it_light->second.w) {
+                SurfaceHolder dark{};
+                dark.surf = create_dark_surface_from_light(it_light->second.surf);
+                dark.w = it_light->second.w;
+                dark.h = it_light->second.h;
+                dark.gen = it_light->second.gen;
+                if (dark.surf) {
+                    if (it_dark != pdf_dark_cache_.end()) {
+                        const size_t old_d = static_cast<size_t>(it_dark->second.w) * static_cast<size_t>(it_dark->second.h) * 4u;
+                        pdf_base_bytes_ = (pdf_base_bytes_ >= old_d) ? (pdf_base_bytes_ - old_d) : 0u;
+                    }
+                    pdf_base_bytes_ += static_cast<size_t>(dark.w) * static_cast<size_t>(dark.h) * 4u;
+                    pdf_dark_cache_[key] = std::move(dark);
+                    existing = pdf_dark_cache_[key].surf;
+                }
+            } else {
+                it_dark->second.gen = it_light->second.gen;
+                existing = it_dark->second.surf;
+            }
+        } else {
+            existing = it_light->second.surf;
         }
-        return it->second.surf;
+        if (it_light->second.w >= want_w || (target_w > 1680u && it_light->second.w >= 1024u)) {
+            return existing;
+        }
     }
     const uint8_t* ptr = nullptr;
     size_t len = 0;
     if (sn_doc_get_pdf_asset_bytes(engine, sha.c_str(), &ptr, &len) && ptr && len > 0) {
-        request_linux_pdf_page_async(sha, ptr, len, pdf_page_idx, target_w, on_async_ready_);
+        request_linux_pdf_page_async(sha, ptr, len, pdf_page_idx, want_w, on_async_ready_);
     }
-    return nullptr;
+    return existing;
 }
 
 void LinuxRenderer::draw_stroke_on(cairo_t* cr, const SnStrokeView& view, bool blackboard) {
@@ -1161,17 +1325,22 @@ void LinuxRenderer::draw_page_content_to(
     size_t page_index,
     const SnPageInfo& pi,
     SnRect clip_page_rect,
+    uint32_t phys_page_w,
     bool blackboard,
-    bool thumb_mode
+    bool thumb_mode,
+    bool camera_settling,
+    uint64_t settle_until_ms
 ) {
     draw_paper_template(cr, pi, blackboard);
 
-    // 1. Lazy PDF background layer (Poppler-GLib async cached surface)
+    // 1. Lazy PDF background layer (2-Layer Byte-Budget Base + Settle-Debounced HD Detail Crop via Poppler-GLib)
     char sha_buf[80]{};
     uint32_t pdf_pidx = 0;
     if (sn_page_get_pdf_bg(engine, page_index, sha_buf, sizeof(sha_buf), &pdf_pidx) && sha_buf[0] != '\0') {
-        const uint32_t target_w = thumb_mode ? 256u : 1408u;
-        if (cairo_surface_t* pdf_surf = get_or_request_pdf_surface(engine, sha_buf, pdf_pidx, target_w, blackboard)) {
+        const uint32_t target_w = thumb_mode ? 256u : std::max<uint32_t>(1024u, phys_page_w);
+        cairo_surface_t* pdf_surf = get_or_request_pdf_surface(engine, sha_buf, pdf_pidx, target_w, blackboard);
+        auto draw_base = [&]() {
+            if (!pdf_surf) return;
             const int sw = cairo_image_surface_get_width(pdf_surf);
             const int sh = cairo_image_surface_get_height(pdf_surf);
             if (sw > 0 && sh > 0) {
@@ -1180,6 +1349,121 @@ void LinuxRenderer::draw_page_content_to(
                 cairo_set_source_surface(cr, pdf_surf, 0.0, 0.0);
                 cairo_paint(cr);
                 cairo_restore(cr);
+            }
+        };
+
+        if (thumb_mode || pi.width <= 1.0 || pi.height <= 1.0) {
+            draw_base();
+        } else {
+            const std::string key = std::string(sha_buf) + "#" + std::to_string(pdf_pidx);
+            uint32_t base_w = 1600u;
+            if (auto it = pdf_surface_cache_.find(key); it != pdf_surface_cache_.end() && it->second.surf) {
+                base_w = it->second.w;
+            }
+            const uint32_t trigger_w = static_cast<uint32_t>(std::lround(static_cast<double>(base_w) * 1.06));
+            const LinuxPdfCrop vis_crop{
+                std::clamp(clip_page_rect.min_x / pi.width, 0.0, 1.0),
+                std::clamp(clip_page_rect.min_y / pi.height, 0.0, 1.0),
+                std::clamp(clip_page_rect.max_x / pi.width, 0.0, 1.0),
+                std::clamp(clip_page_rect.max_y / pi.height, 0.0, 1.0),
+            };
+            if (phys_page_w <= trigger_w || vis_crop.u1 <= vis_crop.u0 + 1e-4 || vis_crop.v1 <= vis_crop.v0 + 1e-4) {
+                // Auto-evict stale HD detail crops when zoomed back out to base tier!
+                for (size_t i = 0; i < pdf_detail_cache_.size(); ) {
+                    if (pdf_detail_cache_[i].key == key) {
+                        pdf_detail_bytes_ = (pdf_detail_bytes_ >= pdf_detail_cache_[i].bytes)
+                            ? (pdf_detail_bytes_ - pdf_detail_cache_[i].bytes)
+                            : 0u;
+                        pdf_detail_cache_.erase(pdf_detail_cache_.begin() + static_cast<ptrdiff_t>(i));
+                    } else {
+                        ++i;
+                    }
+                }
+                draw_base();
+            } else {
+                const uint32_t raw_desired = static_cast<uint32_t>(std::ceil(static_cast<double>(phys_page_w) * 1.04 / 128.0)) * 128u;
+                const uint32_t desired_eff_w = std::clamp<uint32_t>(raw_desired, 1792u, 16384u);
+                const uint32_t min_accept_w = static_cast<uint32_t>(std::lround(static_cast<double>(phys_page_w) * 0.90));
+                const uint32_t max_accept_w = static_cast<uint32_t>(std::lround(static_cast<double>(phys_page_w) * 1.45));
+                PdfDetailEntry* best_covering = nullptr;
+                PdfDetailEntry* best_overlap = nullptr;
+                double best_area = 0.0;
+                for (auto& e : pdf_detail_cache_) {
+                    if (e.key != key || !e.light.surf) continue;
+                    if (e.crop.covers(vis_crop) &&
+                        e.effective_page_w >= min_accept_w &&
+                        e.effective_page_w <= max_accept_w) {
+                        if (!best_covering || e.effective_page_w > best_covering->effective_page_w) {
+                            best_covering = &e;
+                        }
+                    } else if (e.effective_page_w > base_w && e.crop.overlaps(vis_crop)) {
+                        const double ix = std::min(e.crop.u1, vis_crop.u1) - std::max(e.crop.u0, vis_crop.u0);
+                        const double iy = std::min(e.crop.v1, vis_crop.v1) - std::max(e.crop.v0, vis_crop.v0);
+                        const double area = std::max(0.0, ix) * std::max(0.0, iy);
+                        if (area > best_area) {
+                            best_area = area;
+                            best_overlap = &e;
+                        }
+                    }
+                }
+                auto draw_detail = [&](PdfDetailEntry& e) {
+                    e.last_used = ++dry_lru_clock_;
+                    cairo_surface_t* s = e.light.surf;
+                    if (blackboard) {
+                        if (!e.dark.surf && e.light.surf) {
+                            e.dark.surf = create_dark_surface_from_light(e.light.surf);
+                            e.dark.w = e.light.w;
+                            e.dark.h = e.light.h;
+                            if (e.dark.surf) {
+                                const size_t extra = static_cast<size_t>(e.dark.w) * static_cast<size_t>(e.dark.h) * 4u;
+                                e.bytes += extra;
+                                pdf_detail_bytes_ += extra;
+                            }
+                        }
+                        if (e.dark.surf) s = e.dark.surf;
+                    }
+                    if (!s) return;
+                    const int dsw = cairo_image_surface_get_width(s);
+                    const int dsh = cairo_image_surface_get_height(s);
+                    if (dsw <= 0 || dsh <= 0) return;
+                    const double dx = e.crop.u0 * pi.width;
+                    const double dy = e.crop.v0 * pi.height;
+                    const double dw = (e.crop.u1 - e.crop.u0) * pi.width;
+                    const double dh = (e.crop.v1 - e.crop.v0) * pi.height;
+                    cairo_save(cr);
+                    cairo_rectangle(cr, dx, dy, dw, dh);
+                    cairo_clip(cr);
+                    cairo_translate(cr, dx, dy);
+                    cairo_scale(cr, dw / static_cast<double>(dsw), dh / static_cast<double>(dsh));
+                    cairo_set_source_surface(cr, s, 0.0, 0.0);
+                    cairo_paint(cr);
+                    cairo_restore(cr);
+                };
+                if (best_covering) {
+                    // Zero double-overdraw: skip base paint when HD detail covers viewport!
+                    draw_detail(*best_covering);
+                } else {
+                    draw_base();
+                    if (best_overlap) draw_detail(*best_overlap);
+                    if (camera_settling) {
+                        has_deferred_pdf_detail_ = true;
+                        nearest_pdf_settle_until_ms_ = std::min(nearest_pdf_settle_until_ms_, settle_until_ms);
+                    } else {
+                        const uint8_t* ptr = nullptr;
+                        size_t len = 0;
+                        if (sn_doc_get_pdf_asset_bytes(engine, sha_buf, &ptr, &len) && ptr && len > 0) {
+                            const double pad_u = std::max(0.02, vis_crop.u1 - vis_crop.u0) * 0.12;
+                            const double pad_v = std::max(0.02, vis_crop.v1 - vis_crop.v0) * 0.12;
+                            LinuxPdfCrop req_crop{
+                                std::max(0.0, vis_crop.u0 - pad_u),
+                                std::max(0.0, vis_crop.v0 - pad_v),
+                                std::min(1.0, vis_crop.u1 + pad_u),
+                                std::min(1.0, vis_crop.v1 + pad_v),
+                            };
+                            request_linux_pdf_page_crop_async(sha_buf, ptr, len, pdf_pidx, desired_eff_w, req_crop, on_async_ready_);
+                        }
+                    }
+                }
             }
         }
     }
@@ -1286,6 +1570,28 @@ void LinuxRenderer::draw_page(
     const double zoom = std::max(0.1, static_cast<double>(camera.zoom));
     const double dpi_scale = std::max(1.0, static_cast<double>(dpi_) / 96.0);
     const double phys_scale = zoom * dpi_scale;
+
+    const uint64_t now_ms = steady_now_ms_linux();
+    PaneMotionState* pm = &pane_motion_[0];
+    if (pane_motion_[0].initialized && pane_motion_[0].camera_ptr != &camera) {
+        pm = &pane_motion_[1];
+    }
+    if (pm->initialized && pm->camera_ptr == &camera) {
+        const bool moved = std::abs(camera.zoom - pm->zoom) > 1e-5 ||
+                           std::abs(camera.scroll_x - pm->scroll_x) > 0.25 ||
+                           std::abs(camera.scroll_y - pm->scroll_y) > 0.25;
+        if (moved) {
+            pm->settle_until_ms = now_ms + 70ULL;
+        }
+    } else {
+        pm->settle_until_ms = 0ULL;
+    }
+    pm->camera_ptr = &camera;
+    pm->zoom = camera.zoom;
+    pm->scroll_x = camera.scroll_x;
+    pm->scroll_y = camera.scroll_y;
+    pm->initialized = true;
+    const bool camera_settling = (now_ms < pm->settle_until_ms);
 
     const double vis_px0 = std::clamp((vis_l - tl.x) / zoom, 0.0, page_info.width);
     const double vis_py0 = std::clamp((vis_t - tl.y) / zoom, 0.0, page_info.height);
@@ -1426,7 +1732,8 @@ void LinuxRenderer::draw_page(
                     std::min(page_info.width, cx1 + pad),
                     std::min(page_info.height, cy1 + pad),
                 };
-                draw_page_content_to(dc, engine, page_index, page_info, query_rect, blackboard, false);
+                const uint32_t phys_page_w = static_cast<uint32_t>(std::max<long>(1, std::lround(page_info.width * phys_scale)));
+                draw_page_content_to(dc, engine, page_index, page_info, query_rect, phys_page_w, blackboard, false, camera_settling, pm->settle_until_ms);
                 cairo_destroy(dc);
 
                 DryPageEntry entry{};
@@ -1480,7 +1787,8 @@ void LinuxRenderer::draw_page(
             cairo_rectangle(cr_, vis_px0, vis_py0, vis_px1 - vis_px0, vis_py1 - vis_py0);
             cairo_clip(cr_);
             const SnRect query_rect{vis_px0, vis_py0, vis_px1, vis_py1};
-            draw_page_content_to(cr_, engine, page_index, page_info, query_rect, blackboard, false);
+            const uint32_t phys_page_w = static_cast<uint32_t>(std::max<long>(1, std::lround(page_info.width * phys_scale)));
+            draw_page_content_to(cr_, engine, page_index, page_info, query_rect, phys_page_w, blackboard, false, camera_settling, pm->settle_until_ms);
             cairo_restore(cr_);
             stroke_rounded_rect(page_rc, 2.0f, blackboard ? ColorF{1, 1, 1, 0.08f} : ColorF{0, 0, 0, 0.08f}, 1.0f);
             return;

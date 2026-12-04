@@ -106,7 +106,8 @@ public:
     void  invalidate_page_thumbnails() override { fallback_.invalidate_page_thumbnails(); }
     void  reset_wet_ink() override { fallback_.reset_wet_ink(); }
     std::string take_last_pdf_error() override { return fallback_.take_last_pdf_error(); }
-    void  pump_async_pdf_uploads() override { fallback_.pump_async_pdf_uploads(); }
+    void     pump_async_pdf_uploads() override { fallback_.pump_async_pdf_uploads(); }
+    uint32_t pending_pdf_settle_ms() const noexcept override { return fallback_.pending_pdf_settle_ms(); }
     bool  prepare_page_thumbnail(SnEngine* e, size_t i, const SnPageInfo& p, bool bb) override {
         return fallback_.prepare_page_thumbnail(e, i, p, bb);
     }

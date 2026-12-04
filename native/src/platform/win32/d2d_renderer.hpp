@@ -17,6 +17,7 @@
 #include <unordered_map>
 
 #include "swiftnote/renderer.hpp"
+#include "win32_pdf.hpp"
 
 namespace swiftnote {
 
@@ -40,7 +41,8 @@ public:
     void reset_wet_ink() override;
     std::string take_last_pdf_error() override;
 
-    void pump_async_pdf_uploads() override;
+    void     pump_async_pdf_uploads() override;
+    uint32_t pending_pdf_settle_ms() const noexcept override;
     bool prepare_page_thumbnail(
         SnEngine* engine,
         size_t page_index,
@@ -194,13 +196,33 @@ private:
         uint64_t             last_used = 0;
     };
 
-    // Bounded LRU GPU cache for lazy PDF background pages (max 3 full-res pages = ~24 MB VRAM cap!)
+    // Bounded byte-budget LRU GPU cache for lazy PDF background pages (<= 48 MB, max 8 pages)
     struct PdfGpuCacheEntry {
         ComPtr<ID2D1Bitmap1> bitmap;
         uint32_t             rendered_w = 0;
+        size_t               vram_bytes = 0;
         uint64_t             last_used = 0;
         uint8_t              fail_count = 0;
         uint64_t             retry_after_ms = 0;
+    };
+
+    // Bounded byte-budget LRU GPU cache for viewport-clipped HD PDF detail crops (<= 32 MB, max 2 entries)
+    struct PdfDetailGpuEntry {
+        std::string          cache_key;
+        PdfSourceCrop        crop{};
+        uint32_t             effective_page_w = 0;
+        size_t               vram_bytes = 0;
+        ComPtr<ID2D1Bitmap1> bitmap;
+        uint64_t             last_used = 0;
+    };
+
+    struct PaneMotionState {
+        const Camera* camera_ptr = nullptr;
+        double        zoom = 0.0;
+        double        scroll_x = 0.0;
+        double        scroll_y = 0.0;
+        uint64_t      settle_until_ms = 0;
+        bool          initialized = false;
     };
 
     bool create_device_resources();
@@ -232,7 +254,26 @@ private:
         const SnRect& query_rect,
         bool blackboard
     );
-    void draw_page_pdf_bg(SnEngine* engine, size_t page_index, const SnPageInfo& page_info, uint32_t target_w, bool is_thumb, bool blackboard);
+    void draw_page_pdf_bg(
+        SnEngine* engine,
+        size_t page_index,
+        const SnPageInfo& page_info,
+        uint32_t target_w,
+        const PdfSourceCrop& visible_crop,
+        bool is_thumb,
+        bool blackboard,
+        bool camera_settling,
+        uint64_t settle_until_ms
+    );
+    void draw_pdf_bitmap_in_rect(
+        ID2D1Bitmap1* bmp,
+        const PdfSourceCrop& bmp_crop,
+        const PdfSourceCrop& visible_crop,
+        float page_w,
+        float page_h,
+        float phys_page_w,
+        bool blackboard
+    );
     void draw_page_images(SnEngine* engine, size_t page_index, uint64_t page_id);
     void draw_page_shapes(SnEngine* engine, size_t page_index, bool blackboard);
     void draw_single_shape_local(const SnShapeView& sh, bool blackboard);
@@ -278,8 +319,7 @@ private:
     ComPtr<ID2D1StrokeStyle>     ink_dotted_style_;
     ComPtr<ID2D1Bitmap1>         pencil_grain_bitmap_;
     ComPtr<ID2D1BitmapBrush1>    pencil_grain_brush_;
-    ComPtr<ID2D1Effect>          pdf_dark_invert_;
-    ComPtr<ID2D1Effect>          pdf_dark_hue_;
+    ComPtr<ID2D1Effect>          pdf_dark_effect_;
 
     struct CachedSvgIcon {
         ComPtr<ID2D1PathGeometry> regular;
@@ -298,7 +338,13 @@ private:
     std::unordered_map<uint64_t, CachedTextLayout>          text_layout_cache_;
     uint64_t                                                text_lru_clock_ = 0;
     std::unordered_map<std::string, PdfGpuCacheEntry>       pdf_gpu_cache_;
+    size_t                                                  pdf_base_vram_bytes_ = 0;
+    std::vector<PdfDetailGpuEntry>                          pdf_detail_cache_;
+    size_t                                                  pdf_detail_vram_bytes_ = 0;
     uint64_t                                                pdf_lru_clock_ = 0;
+    PaneMotionState                                         pane_motion_[2]{};
+    bool                                                    has_deferred_pdf_detail_ = false;
+    uint64_t                                                nearest_pdf_settle_until_ms_ = UINT64_MAX;
     std::string                                             last_pdf_error_;
     std::unordered_map<uint64_t, ComPtr<IDWriteTextFormat>> text_formats_;
 

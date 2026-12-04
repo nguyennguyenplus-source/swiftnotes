@@ -296,6 +296,9 @@ void SwiftNoteApp::tick_background_tasks() {
     sn_tool_get_state(engine_, &ts);
 
     const uint64_t now = host_.now_ms ? host_.now_ms() : 0;
+    if (renderer_ && renderer_->pending_pdf_settle_ms() == 0u) {
+        if (host_.request_redraw) host_.request_redraw();
+    }
     if (!toast_text_.empty() && now >= toast_until_ms_) {
         toast_text_.clear();
         toast_until_ms_ = 0;
@@ -1410,6 +1413,12 @@ uint32_t SwiftNoteApp::next_idle_wait_ms() const noexcept {
         wait_ms = std::min<uint32_t>(wait_ms, 80u);
     } else if (audio_recording_) {
         wait_ms = std::min<uint32_t>(wait_ms, 250u);
+    }
+    if (renderer_) {
+        const uint32_t pdf_settle = renderer_->pending_pdf_settle_ms();
+        if (pdf_settle != kInfiniteWait) {
+            wait_ms = std::min<uint32_t>(wait_ms, std::max<uint32_t>(1u, pdf_settle));
+        }
     }
     return wait_ms;
 }

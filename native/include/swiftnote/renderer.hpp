@@ -27,7 +27,9 @@ public:
     virtual std::string take_last_pdf_error() { return {}; }
 
     // Phase 1 (MUST be called BEFORE begin_frame): uploads ready async PDF bitmaps & updates thumbnails.
-    virtual void pump_async_pdf_uploads() {}
+    virtual void     pump_async_pdf_uploads() {}
+    // Remaining ms until a deferred post-zoom/pan HD PDF crop should fire (0xFFFFFFFFu = idle, 0% CPU).
+    virtual uint32_t pending_pdf_settle_ms() const noexcept { return 0xFFFFFFFFu; }
     virtual bool prepare_page_thumbnail(
         SnEngine* engine,
         size_t page_index,

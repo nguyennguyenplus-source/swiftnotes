@@ -86,15 +86,23 @@ std::string wide_to_utf8_test(const std::wstring& w) {
     return s;
 }
 
-std::string build_minimal_valid_pdf() {
-    // Valid PDF 1.4 with 1 A4 page (595 x 842 pt) and proper xref table.
+std::string build_minimal_valid_pdf_sized(int w_pt, int h_pt) {
+    // Valid PDF 1.4 with 1 custom-sized page and proper xref table.
     std::string pdf = "%PDF-1.4\n";
     size_t off1 = pdf.size();
     pdf += "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n";
     size_t off2 = pdf.size();
     pdf += "2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n";
     size_t off3 = pdf.size();
-    pdf += "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] >>\nendobj\n";
+    char page_obj[128]{};
+    std::snprintf(
+        page_obj,
+        sizeof(page_obj),
+        "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 %d %d] >>\nendobj\n",
+        w_pt,
+        h_pt
+    );
+    pdf += page_obj;
     size_t xref = pdf.size();
     char tail[256]{};
     std::snprintf(
@@ -113,6 +121,10 @@ std::string build_minimal_valid_pdf() {
     );
     pdf += tail;
     return pdf;
+}
+
+std::string build_minimal_valid_pdf() {
+    return build_minimal_valid_pdf_sized(595, 842);
 }
 
 bool write_file_utf8(const std::string& path_utf8, const void* data, size_t len) {
@@ -737,6 +749,139 @@ void test_multitab_print_and_accessibility() {
           "Subsequent drag when deselected creates a 2nd shape");
 }
 
+void test_win32_pdf_hd_crop_and_proportional_clamping() {
+    using namespace swiftnote;
+
+    // 1. Proportional clamping on ultra-tall page (300 x 1200 pt, 1:4 aspect) at target_w = 1600
+    const std::string tall_pdf = build_minimal_valid_pdf_sized(300, 1200);
+    uint32_t tw = 0, th = 0;
+    std::vector<uint8_t> bgra;
+    std::string err;
+    const bool tall_ok = render_win32_pdf_page_bgra(
+        "tall-clamp-sha",
+        reinterpret_cast<const uint8_t*>(tall_pdf.data()),
+        tall_pdf.size(),
+        0,
+        1600,
+        tw,
+        th,
+        bgra,
+        &err
+    );
+    CHECK(tall_ok && tw > 0 && th > 0, "Ultra-tall PDF full-page render must succeed");
+    if (tall_ok && tw > 0) {
+        CHECK(th <= 2560u, "Ultra-tall PDF height must stay within lean 2560px base cap");
+        CHECK(static_cast<uint64_t>(tw) * static_cast<uint64_t>(th) <= 3'650'000ULL,
+              "Full-page base render must stay within 3.6M px (~14.4 MB) RAM cap");
+        const double aspect = static_cast<double>(th) / static_cast<double>(tw);
+        CHECK(aspect > 3.92 && aspect < 4.08, "Proportional clamp must preserve 1:4 aspect ratio without distortion");
+    }
+
+    // 2. High-zoom SourceRect detail crop:
+    //    2a) Realistic 16:9 viewport crop (25% x 15% of A4 at 8400px -> exact ~2100 x ~1782 px, 1:1 native!)
+    const std::string a4_pdf = build_minimal_valid_pdf();
+    uint32_t cw = 0, ch = 0;
+    bgra.clear();
+    err.clear();
+    const PdfSourceCrop viewport_crop{0.25, 0.25, 0.50, 0.40};
+    const bool crop_ok = render_win32_pdf_page_crop_bgra(
+        "hd-crop-sha",
+        reinterpret_cast<const uint8_t*>(a4_pdf.data()),
+        a4_pdf.size(),
+        0,
+        8400,
+        viewport_crop,
+        cw,
+        ch,
+        bgra,
+        &err
+    );
+    CHECK(crop_ok, "High-zoom 8400px SourceRect viewport crop must succeed");
+    CHECK(cw >= 2080u && cw <= 2120u, "Viewport crop at 8400px effective width must yield exact ~2100px width");
+    CHECK(ch >= 1760u && ch <= 1805u, "Viewport crop at 8400px effective width must preserve exact height (~1782px)");
+    CHECK(bgra.size() == static_cast<size_t>(cw) * static_cast<size_t>(ch) * 4u,
+          "HD crop BGRA size must match w*h*4");
+
+    //    2b) Oversized detail crop (25% x 25% at 8400px) must honor strict 5.2M px (~20.8 MB) ceiling!
+    uint32_t ow = 0, oh = 0;
+    bgra.clear();
+    const bool cap_ok = render_win32_pdf_page_crop_bgra(
+        "hd-crop-sha",
+        reinterpret_cast<const uint8_t*>(a4_pdf.data()),
+        a4_pdf.size(),
+        0,
+        8400,
+        PdfSourceCrop{0.25, 0.25, 0.50, 0.50},
+        ow,
+        oh,
+        bgra,
+        &err
+    );
+    CHECK(cap_ok && ow > 0 && oh > 0, "Oversized HD detail crop must clamp cleanly");
+    CHECK(static_cast<uint64_t>(ow) * static_cast<uint64_t>(oh) <= 5'250'000ULL,
+          "HD detail crop must stay strictly within 5.2M px (~20.8 MB) RAM ceiling");
+    if (ow > 0) {
+        const double crop_aspect = static_cast<double>(oh) / static_cast<double>(ow);
+        CHECK(crop_aspect > 1.39 && crop_aspect < 1.44, "Detail pixel cap must preserve exact A4 aspect ratio");
+    }
+
+    // 3. Edge & inverted crop safety sanitization
+    const PdfSourceCrop edge_crop = PdfSourceCrop{0.995, 0.995, 1.0, 1.0}.sanitized();
+    CHECK(edge_crop.u0 >= 0.0 && edge_crop.u1 <= 1.0 && (edge_crop.u1 - edge_crop.u0) >= 0.009,
+          "Edge crop must sanitize to valid non-empty span");
+    const PdfSourceCrop inverted = PdfSourceCrop{0.6, 0.7, 0.3, 0.2}.sanitized();
+    CHECK(inverted.u0 < inverted.u1 && inverted.v0 < inverted.v1,
+          "Inverted crop must sanitize to ordered bounds");
+    uint32_t ew = 0, eh = 0;
+    bgra.clear();
+    const bool edge_ok = render_win32_pdf_page_crop_bgra(
+        "hd-crop-sha",
+        reinterpret_cast<const uint8_t*>(a4_pdf.data()),
+        a4_pdf.size(),
+        0,
+        4800,
+        PdfSourceCrop{0.995, 0.995, 1.0, 1.0},
+        ew,
+        eh,
+        bgra,
+        &err
+    );
+    CHECK(edge_ok && ew >= 40u && eh >= 40u, "Near-edge crop must clamp cleanly and render without error");
+
+    // 4. Async HD Detail Crop with Latest-Wins coalescing
+    std::vector<PdfAsyncPageResult> drained;
+    drain_win32_pdf_async_results(drained);
+    drained.clear();
+
+    const uint8_t* ptr = reinterpret_cast<const uint8_t*>(a4_pdf.data());
+    request_win32_pdf_page_crop_async("coalesce-sha", ptr, a4_pdf.size(), 0, 3600, {0.0, 0.0, 0.5, 0.5}, nullptr, 0);
+    request_win32_pdf_page_crop_async("coalesce-sha", ptr, a4_pdf.size(), 0, 4800, {0.1, 0.1, 0.6, 0.6}, nullptr, 0);
+    request_win32_pdf_page_crop_async("coalesce-sha", ptr, a4_pdf.size(), 0, 6400, {0.2, 0.2, 0.5, 0.5}, nullptr, 0);
+
+    std::vector<PdfAsyncPageResult> all_results;
+    for (int attempt = 0; attempt < 250; ++attempt) {
+        Sleep(15);
+        std::vector<PdfAsyncPageResult> batch;
+        drain_win32_pdf_async_results(batch);
+        for (auto& r : batch) {
+            all_results.push_back(std::move(r));
+        }
+        bool saw_latest = false;
+        for (const auto& r : all_results) {
+            if (r.is_detail && r.effective_page_w == 6400u) saw_latest = true;
+        }
+        if (saw_latest) break;
+    }
+    CHECK(!all_results.empty(), "Async HD detail worker must deliver results");
+    CHECK(all_results.size() <= 2u, "Latest-Wins coalescing must drop intermediate superseded detail jobs");
+    if (!all_results.empty()) {
+        const auto& last = all_results.back();
+        CHECK(last.ok && last.is_detail, "Latest coalesced HD detail job must succeed and be flagged is_detail");
+        CHECK(last.effective_page_w == 6400u, "Latest coalesced job must match newest requested effective_page_w");
+        CHECK(last.w >= 1880u && last.w <= 1960u, "Latest coalesced crop width must match 0.3 * 6400 (~1920px)");
+    }
+}
+
 } // namespace
 
 int main() {
@@ -745,25 +890,27 @@ int main() {
     std::printf("[INFO] Running SwiftNoteS_Tests...\n");
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     test_ffi_abi_layout_contract();
-    std::printf("[INFO] 1/10 ABI layout OK\n");
+    std::printf("[INFO] 1/11 ABI layout OK\n");
     test_bmp_unpacker_guards();
-    std::printf("[INFO] 2/10 BMP unpacker OK\n");
+    std::printf("[INFO] 2/11 BMP unpacker OK\n");
     test_win32_pdf_vietnamese_path_and_errors();
-    std::printf("[INFO] 3/10 Win32 PDF Vietnamese OK\n");
+    std::printf("[INFO] 3/11 Win32 PDF Vietnamese OK\n");
     test_app_open_corrupt_pdf_preserves_current_document();
-    std::printf("[INFO] 4/10 Corrupt PDF preserve OK\n");
+    std::printf("[INFO] 4/11 Corrupt PDF preserve OK\n");
     test_async_pdf_worker_non_blocking();
-    std::printf("[INFO] 5/10 Async PDF worker OK\n");
+    std::printf("[INFO] 5/11 Async PDF worker OK\n");
     test_app_controller_inking_undo_and_text_idle_cadence();
-    std::printf("[INFO] 6/10 App controller OK\n");
+    std::printf("[INFO] 6/11 App controller OK\n");
     test_win32_diagnostics_rotation_and_logging();
-    std::printf("[INFO] 7/10 Diagnostics rotation OK\n");
+    std::printf("[INFO] 7/11 Diagnostics rotation OK\n");
     test_unsaved_changes_guard_modal();
-    std::printf("[INFO] 8/10 Unsaved Changes Modal guard OK\n");
+    std::printf("[INFO] 8/11 Unsaved Changes Modal guard OK\n");
     test_close_guard_and_drag_drop();
-    std::printf("[INFO] 9/10 Close Guard & Drag-and-Drop OK\n");
+    std::printf("[INFO] 9/11 Close Guard & Drag-and-Drop OK\n");
     test_multitab_print_and_accessibility();
-    std::printf("[INFO] 10/10 Multi-Tab, Print & Accessibility OK\n");
+    std::printf("[INFO] 10/11 Multi-Tab, Print & Accessibility OK\n");
+    test_win32_pdf_hd_crop_and_proportional_clamping();
+    std::printf("[INFO] 11/11 Win32 PDF HD Crop & Proportional Clamping OK\n");
     swiftnote::clear_win32_pdf_cache();
     swiftnote::shutdown_win32_pdf_worker();
     CoUninitialize();
