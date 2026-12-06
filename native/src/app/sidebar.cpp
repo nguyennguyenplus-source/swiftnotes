@@ -70,7 +70,6 @@ void SwiftNoteApp::scroll_to_page_smooth(size_t page_index) {
         smooth_scroll_target_y_ = pi.offset_y - (is_floating_pill() ? 60.0 / camera_.zoom : 12.0 / camera_.zoom);
         smooth_scroll_active_ = true;
         wheel_smooth_active_ = false;
-        wheel_vel_y_ = 0.0;
         scroll_vel_x_ = 0.0;
         scroll_vel_y_ = 0.0;
         if (host_.request_redraw) host_.request_redraw();
@@ -80,9 +79,12 @@ void SwiftNoteApp::scroll_to_page_smooth(size_t page_index) {
 void SwiftNoteApp::prepare_sidebar_thumbnails() {
     if (!renderer_ || !engine_) return;
     if (sidebar_show_outline_ && !doc_outline_.empty()) return;
-    // Skip synchronous thumbnail baking during active scrolling/scrubbing so 1,300+ page PDFs stay locked at 120-240 FPS!
-    if (smooth_scroll_active_ || wheel_smooth_active_ || panning_ || dragging_scrollbar_ ||
-        sidebar_dragging_scrollbar_ || sidebar_bg_panning_ || std::abs(sidebar_vel_y_) > 5.0f) {
+    // Skip synchronous thumbnail baking during active scrolling/panning/inertia so 1,300+ page PDFs stay locked at 120-240 FPS!
+    const double stop_vel = 6.0 / std::max(0.25, camera_.zoom);
+    if (smooth_scroll_active_ || wheel_smooth_active_ || split_wheel_active_ || panning_ || split_panning_ ||
+        dragging_scrollbar_ || sidebar_dragging_scrollbar_ || sidebar_bg_panning_ ||
+        std::abs(scroll_vel_x_) > stop_vel || std::abs(scroll_vel_y_) > stop_vel ||
+        std::abs(sidebar_vel_y_) > 5.0f) {
         return;
     }
 
@@ -471,9 +473,9 @@ bool SwiftNoteApp::handle_sidebar_move(float /*sx*/, float sy) {
         clamp_sidebar_scroll();
         const uint64_t now = host_.now_ms ? host_.now_ms() : 0;
         const float dt = (now > sidebar_pan_last_ms_)
-            ? clamp_f(static_cast<float>(now - sidebar_pan_last_ms_) / 1000.0f, 0.004f, 0.08f)
+            ? clamp_f(static_cast<float>(now - sidebar_pan_last_ms_) / 1000.0f, 0.012f, 0.08f)
             : 0.016f;
-        sidebar_vel_y_ = sidebar_vel_y_ * 0.45f + (-dy / dt) * 0.55f;
+        sidebar_vel_y_ = clamp_f(sidebar_vel_y_ * 0.55f + (-dy / dt) * 0.45f, -2200.0f, 2200.0f);
         sidebar_pan_last_y_ = sy;
         sidebar_pan_last_ms_ = now;
         return true;

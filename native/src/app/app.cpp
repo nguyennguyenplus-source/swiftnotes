@@ -366,8 +366,8 @@ void SwiftNoteApp::tick_background_tasks() {
         if (host_.request_redraw) host_.request_redraw();
     }
 
-    // 2. Debounced Zero-Jank Background Auto-Save (never triggers while stylus is touching screen!)
-    if (!ts.auto_save_enabled || !ts.dirty || is_active_inking()) return;
+    // 2. Debounced Zero-Jank Background Auto-Save (never triggers while stylus is touching screen or panning!)
+    if (!ts.auto_save_enabled || !ts.dirty || is_active_inking() || panning_) return;
     const bool needs_new_save =
         (autosave_queued_rev_ != ts.doc_rev) && (now >= autosave_change_ms_ + 1800);
     const bool needs_retry =
@@ -1097,15 +1097,90 @@ bool SwiftNoteApp::maybe_auto_append_page(double desired_scroll_y, double veloci
     return false;
 }
 
+void SwiftNoteApp::reset_pan_history(uint64_t now_ms) noexcept {
+    pan_history_count_ = 0;
+    pan_history_head_ = 0;
+    record_pan_sample(now_ms);
+}
+
+void SwiftNoteApp::record_pan_sample(uint64_t now_ms) noexcept {
+    if (pan_history_count_ > 0) {
+        const size_t newest_idx = (pan_history_head_ + kPanHistoryCap - 1) % kPanHistoryCap;
+        if (pan_history_[newest_idx].time_ms >= now_ms) {
+            // Multiple burst packets arrived within the same ms (e.g. after a frame stall):
+            // update position in-place so the time span never collapses to 0ms!
+            pan_history_[newest_idx].scroll_x = camera_.scroll_x;
+            pan_history_[newest_idx].scroll_y = camera_.scroll_y;
+            return;
+        }
+    }
+    pan_history_[pan_history_head_] = {now_ms, camera_.scroll_x, camera_.scroll_y};
+    pan_history_head_ = (pan_history_head_ + 1) % kPanHistoryCap;
+    if (pan_history_count_ < kPanHistoryCap) {
+        ++pan_history_count_;
+    }
+}
+
+void SwiftNoteApp::compute_pan_release_velocity(uint64_t now_ms, double& out_vx, double& out_vy) const noexcept {
+    out_vx = 0.0;
+    out_vy = 0.0;
+    if (pan_history_count_ < 2) return;
+
+    const size_t newest_idx = (pan_history_head_ + kPanHistoryCap - 1) % kPanHistoryCap;
+    const PanSample& newest = pan_history_[newest_idx];
+
+    // If the user held the pointer still for >55ms before lifting, stop cleanly without inertia drift.
+    if (now_ms > newest.time_ms + 55ULL) return;
+
+    // Measure net displacement across a ~75ms sliding window (immune to per-packet dt/stutter spikes!).
+    constexpr uint64_t kWindowMs = 75ULL;
+    size_t oldest_idx = newest_idx;
+    for (size_t k = 1; k < pan_history_count_; ++k) {
+        const size_t idx = (pan_history_head_ + kPanHistoryCap - 1 - k) % kPanHistoryCap;
+        const PanSample& s = pan_history_[idx];
+        oldest_idx = idx;
+        if (newest.time_ms >= s.time_ms + kWindowMs) {
+            break;
+        }
+    }
+
+    const PanSample& oldest = pan_history_[oldest_idx];
+    if (newest.time_ms <= oldest.time_ms) return;
+    const uint64_t span_ms = newest.time_ms - oldest.time_ms;
+    if (span_ms < 12ULL) return;
+
+    const double span_s = static_cast<double>(span_ms) / 1000.0;
+    double vx = (newest.scroll_x - oldest.scroll_x) / span_s;
+    double vy = (newest.scroll_y - oldest.scroll_y) / span_s;
+
+    const double zoom = std::max(0.25, camera_.zoom);
+    const double screen_speed = std::hypot(vx, vy) * zoom;
+
+    // Deadzone for deliberate slow positioning so releasing doesn't drift.
+    constexpr double kMinScreenVel = 55.0;
+    if (screen_speed < kMinScreenVel) return;
+
+    // Cap peak inertia speed in screen DIP/s so a flick never launches uncontrollably.
+    constexpr double kMaxScreenVel = 2400.0;
+    if (screen_speed > kMaxScreenVel) {
+        const double scale = kMaxScreenVel / screen_speed;
+        vx *= scale;
+        vy *= scale;
+    }
+
+    out_vx = vx;
+    out_vy = vy;
+}
+
 void SwiftNoteApp::tick_animations(uint64_t now_ms) {
-    // When waking from 0%-CPU idle sleep (gap > 45 ms), NEVER inject a huge 50ms dt jump on
-    // frame 1 — start smoothly with a nominal 8ms (120Hz) step so short mouse scrolls never jerk!
-    double dt = 0.008;
+    // When waking from 0%-CPU idle sleep (gap > 100 ms), start with a nominal 16ms (60Hz) frame step
+    // so short mouse scrolls respond immediately on frame 1 and decelerate monotonically at 60-240Hz.
+    double dt = 0.016;
     if (last_tick_ms_ > 0 && now_ms > last_tick_ms_) {
         const uint64_t delta_ms = now_ms - last_tick_ms_;
-        dt = (delta_ms > 45ULL)
-            ? 0.008
-            : clamp_d(static_cast<double>(delta_ms) / 1000.0, 0.001, 0.025);
+        dt = (delta_ms > 100ULL)
+            ? 0.016
+            : clamp_d(static_cast<double>(delta_ms) / 1000.0, 0.002, 0.033);
     }
     last_tick_ms_ = now_ms;
     const float dtf = static_cast<float>(dt);
@@ -1247,22 +1322,18 @@ void SwiftNoteApp::tick_animations(uint64_t now_ms) {
         moved = true;
     }
 
-    // 5. Silky Critically-Damped 2nd-Order Spring Mouse Wheel Interpolation (0% overshoot, zero initial jerk!)
+    // 5. Silky 1st-Order Exponential Ease-Out Mouse Wheel Glide
+    //    (immediate frame-1 motion — zero initial hesitation, zero acceleration lurch, 0% overshoot!)
     if (wheel_smooth_active_) {
-        constexpr double kWheelOmega = 24.0;
-        const double x = camera_.scroll_y - wheel_target_y_;
-        if (reduced || (std::abs(x) < 0.25 && std::abs(wheel_vel_y_) < 4.0)) {
+        constexpr double kWheelLambda = 16.0;
+        const double diff = wheel_target_y_ - camera_.scroll_y;
+        if (reduced || std::abs(diff) < 0.25) {
             camera_.scroll_y = wheel_target_y_;
-            wheel_vel_y_ = 0.0;
             wheel_smooth_active_ = false;
         } else {
-            const double exp_term = std::exp(-kWheelOmega * dt);
-            const double c1 = x;
-            const double c2 = wheel_vel_y_ + kWheelOmega * x;
-            const double next_y = wheel_target_y_ + (c1 + c2 * dt) * exp_term;
-            const double step = next_y - camera_.scroll_y;
-            camera_.scroll_y = next_y;
-            wheel_vel_y_ = (c2 - kWheelOmega * (c1 + c2 * dt)) * exp_term;
+            const double alpha = 1.0 - std::exp(-kWheelLambda * dt);
+            const double step = diff * alpha;
+            camera_.scroll_y += step;
             if (step > 0.0) {
                 maybe_auto_append_page(wheel_target_y_, step / dt, now_ms);
             }
@@ -1270,36 +1341,33 @@ void SwiftNoteApp::tick_animations(uint64_t now_ms) {
         moved = true;
     }
 
-    // 5b. Identical Critically-Damped Wheel Spring for Right Split-View Reference Pane
+    // 5b. Identical Smooth Exponential Wheel Glide for Right Split-View Reference Pane
     if (split_wheel_active_) {
-        constexpr double kWheelOmega = 24.0;
-        const double x = split_camera_.scroll_y - split_wheel_target_y_;
-        if (reduced || (std::abs(x) < 0.25 && std::abs(split_wheel_vel_y_) < 4.0)) {
+        constexpr double kWheelLambda = 16.0;
+        const double diff = split_wheel_target_y_ - split_camera_.scroll_y;
+        if (reduced || std::abs(diff) < 0.25) {
             split_camera_.scroll_y = split_wheel_target_y_;
-            split_wheel_vel_y_ = 0.0;
             split_wheel_active_ = false;
         } else {
-            const double exp_term = std::exp(-kWheelOmega * dt);
-            const double c1 = x;
-            const double c2 = split_wheel_vel_y_ + kWheelOmega * x;
-            split_camera_.scroll_y = split_wheel_target_y_ + (c1 + c2 * dt) * exp_term;
-            split_wheel_vel_y_ = (c2 - kWheelOmega * (c1 + c2 * dt)) * exp_term;
+            const double alpha = 1.0 - std::exp(-kWheelLambda * dt);
+            split_camera_.scroll_y += diff * alpha;
         }
         clamp_split_camera();
     }
 
-    // 6. Kinetic momentum inertia after background pen/mouse drag-scroll!
-    if (!panning_ && (std::abs(scroll_vel_x_) > 8.0 || std::abs(scroll_vel_y_) > 8.0)) {
+    // 6. Smooth Kinetic Momentum Inertia after Mouse/Pen Drag-Scroll
+    const double stop_vel = 6.0 / std::max(0.25, camera_.zoom);
+    if (!panning_ && (std::abs(scroll_vel_x_) > stop_vel || std::abs(scroll_vel_y_) > stop_vel)) {
         camera_.scroll_x += scroll_vel_x_ * dt;
         camera_.scroll_y += scroll_vel_y_ * dt;
         if (scroll_vel_y_ > 20.0) {
             maybe_auto_append_page(camera_.scroll_y, scroll_vel_y_, now_ms);
         }
-        const double decay = std::exp(-7.5 * dt);
+        const double decay = std::exp(-7.0 * dt);
         scroll_vel_x_ *= decay;
         scroll_vel_y_ *= decay;
-        if (std::abs(scroll_vel_x_) <= 8.0) scroll_vel_x_ = 0.0;
-        if (std::abs(scroll_vel_y_) <= 8.0) scroll_vel_y_ = 0.0;
+        if (std::abs(scroll_vel_x_) <= stop_vel) scroll_vel_x_ = 0.0;
+        if (std::abs(scroll_vel_y_) <= stop_vel) scroll_vel_y_ = 0.0;
         moved = true;
     }
 
@@ -1381,7 +1449,8 @@ bool SwiftNoteApp::needs_continuous_animation() const noexcept {
     if (std::abs(sidebar_visual_w_ - sidebar_target_w_) > 0.4f) return true;
     if (std::abs(sidebar_vel_y_) > 4.0f) return true;
     if (smooth_scroll_active_ || wheel_smooth_active_ || split_wheel_active_) return true;
-    if (!panning_ && (std::abs(scroll_vel_x_) > 8.0 || std::abs(scroll_vel_y_) > 8.0)) return true;
+    const double stop_vel = 6.0 / std::max(0.25, camera_.zoom);
+    if (!panning_ && (std::abs(scroll_vel_x_) > stop_vel || std::abs(scroll_vel_y_) > stop_vel)) return true;
     const double top_pad = is_floating_pill() ? 64.0 : 28.0;
     const double min_y = -top_pad / camera_.zoom;
     if (!panning_ && camera_.scroll_y < min_y - 0.3) return true;
@@ -1427,7 +1496,7 @@ bool SwiftNoteApp::is_active_inking() const noexcept {
     return active_drawing_ || active_erasing_ || active_lasso_ || active_selection_drag_ ||
            active_spacer_ ||
            active_img_handle_ != ImageHandle::None || active_obj_handle_ != ImageHandle::None ||
-           marquee_active_ || shape_creating_ || text_creating_ || panning_;
+           marquee_active_ || shape_creating_ || text_creating_;
 }
 
 bool SwiftNoteApp::hit_test_ruler(double cx, double cy, bool& on_rotate_handle) const {
@@ -1592,9 +1661,7 @@ void SwiftNoteApp::on_pointer_down(const PointerPacket& pkt) {
     scroll_vel_y_ = 0.0;
     smooth_scroll_active_ = false;
     wheel_smooth_active_ = false;
-    wheel_vel_y_ = 0.0;
     split_wheel_active_ = false;
-    split_wheel_vel_y_ = 0.0;
     auto_appended_this_gesture_ = false;
 
     const float top = canvas_top_y();
@@ -1812,7 +1879,8 @@ void SwiftNoteApp::on_pointer_down(const PointerPacket& pkt) {
         active_pointer_id_ = pkt.pointer_id;
         pan_last_sx_ = pkt.screen_x;
         pan_last_sy_ = pkt.screen_y;
-        pan_last_time_ms_ = pkt.timestamp_ms;
+        const uint64_t sample_ms = host_.now_ms ? host_.now_ms() : pkt.timestamp_ms;
+        reset_pan_history(sample_ms);
         return;
     }
 
@@ -2081,20 +2149,18 @@ void SwiftNoteApp::on_pointer_move_batch(const PointerPacket* pkts, size_t count
         const double dcy = -static_cast<double>(last.screen_y - pan_last_sy_) / camera_.zoom;
         camera_.scroll_x += dcx;
         camera_.scroll_y += dcy;
-
-        const double dt = (last.timestamp_ms > pan_last_time_ms_)
-            ? clamp_d(static_cast<double>(last.timestamp_ms - pan_last_time_ms_) / 1000.0, 0.004, 0.08)
-            : 0.016;
-        scroll_vel_x_ = scroll_vel_x_ * 0.45 + (dcx / dt) * 0.55;
-        scroll_vel_y_ = scroll_vel_y_ * 0.45 + (dcy / dt) * 0.55;
         pan_last_sx_ = last.screen_x;
         pan_last_sy_ = last.screen_y;
-        pan_last_time_ms_ = last.timestamp_ms;
+
+        const uint64_t sample_ms = host_.now_ms ? host_.now_ms() : last.timestamp_ms;
+        clamp_camera(true);
+        record_pan_sample(sample_ms);
 
         if (dcy > 0.0) {
-            maybe_auto_append_page(camera_.scroll_y, scroll_vel_y_, host_.now_ms ? host_.now_ms() : last.timestamp_ms);
+            double win_vx = 0.0, win_vy = 0.0;
+            compute_pan_release_velocity(sample_ms, win_vx, win_vy);
+            maybe_auto_append_page(camera_.scroll_y, std::max(0.0, win_vy), sample_ms);
         }
-        clamp_camera(true);
         sync_window_title();
         if (host_.request_redraw) host_.request_redraw();
         return;
@@ -2307,10 +2373,10 @@ void SwiftNoteApp::on_pointer_up(const PointerPacket& pkt) {
 
     if (panning_) {
         panning_ = false;
-        if (pkt.timestamp_ms > pan_last_time_ms_ + 70) {
-            scroll_vel_x_ = 0.0;
-            scroll_vel_y_ = 0.0;
-        }
+        const uint64_t release_ms = host_.now_ms ? host_.now_ms() : pkt.timestamp_ms;
+        compute_pan_release_velocity(release_ms, scroll_vel_x_, scroll_vel_y_);
+        pan_history_count_ = 0;
+        pan_history_head_ = 0;
         if (host_.request_redraw) host_.request_redraw();
         return;
     }
@@ -2416,6 +2482,8 @@ void SwiftNoteApp::on_pointer_cancel(uint32_t pointer_id) {
     active_spacer_ = false;
     spacer_page_idx_ = -1;
     panning_ = false;
+    pan_history_count_ = 0;
+    pan_history_head_ = 0;
     scroll_vel_x_ = 0.0;
     scroll_vel_y_ = 0.0;
     ruler_.dragging = false;
@@ -2477,7 +2545,6 @@ void SwiftNoteApp::on_mouse_wheel(float screen_x, float screen_y, float delta_y,
     if (split_view_active_ && screen_x >= split_right_left() && screen_y >= top) {
         if (ctrl) {
             split_wheel_active_ = false;
-            split_wheel_vel_y_ = 0.0;
             const double factor = std::pow(1.12, static_cast<double>(delta_y));
             split_camera_.zoom_at(factor, screen_x, screen_y, split_right_left(), split_right_width(), top);
             clamp_split_camera();
@@ -2493,9 +2560,6 @@ void SwiftNoteApp::on_mouse_wheel(float screen_x, float screen_y, float delta_y,
             const double min_y = -top_pad / std::max(0.1, split_camera_.zoom);
             const double max_y = std::max(min_y, total_h - view_h * 0.55);
             split_wheel_target_y_ = clamp_d(base_y + dy, min_y, max_y);
-            if (!split_wheel_active_) {
-                split_wheel_vel_y_ = 0.0;
-            }
             split_wheel_active_ = true;
         }
         if (host_.request_redraw) host_.request_redraw();
@@ -2504,7 +2568,6 @@ void SwiftNoteApp::on_mouse_wheel(float screen_x, float screen_y, float delta_y,
 
     if (ctrl) {
         wheel_smooth_active_ = false;
-        wheel_vel_y_ = 0.0;
         const double factor = std::pow(1.12, static_cast<double>(delta_y));
         camera_.zoom_at(factor, screen_x, screen_y, canvas_left(), canvas_width(), top);
         update_sidebar_target();
@@ -2534,9 +2597,6 @@ void SwiftNoteApp::on_mouse_wheel(float screen_x, float screen_y, float delta_y,
 
         const double elastic_min = min_y - 38.0 / camera_.zoom;
         wheel_target_y_ = clamp_d(desired, elastic_min, max_y);
-        if (!wheel_smooth_active_) {
-            wheel_vel_y_ = 0.0;
-        }
         wheel_smooth_active_ = true;
     }
     sync_window_title();

@@ -882,6 +882,126 @@ void test_win32_pdf_hd_crop_and_proportional_clamping() {
     }
 }
 
+void test_smooth_wheel_and_stutter_resilient_pan_physics() {
+    using namespace swiftnote;
+    uint64_t mock_clock = 50000;
+    PlatformHost host{};
+    host.now_ms = [&mock_clock]() -> uint64_t { return mock_clock; };
+    host.file_exists = [](const std::string&) { return false; };
+    host.remove_file = [](const std::string&) { return true; };
+
+    SwiftNoteApp app(std::move(host));
+    app.on_resize(1280.0f, 800.0f);
+    // Add pages so there is plenty of vertical scroll room
+    sn_doc_add_page(app.engine());
+    sn_doc_add_page(app.engine());
+    sn_doc_add_page(app.engine());
+
+    // 1. Mouse wheel scroll: immediate frame-1 motion (zero pause) & monotonic deceleration (zero lurch)
+    const double y0 = app.camera().scroll_y;
+    const double expected_delta = 102.0 / app.camera().zoom;
+    app.on_mouse_wheel(640.0f, 400.0f, -1.0f, false, false);
+    CHECK(app.needs_continuous_animation(), "Wheel scroll must activate smooth glide animation");
+
+    // Wake from idle on frame 1
+    mock_clock += 16;
+    app.tick_animations(mock_clock);
+    const double y1 = app.camera().scroll_y;
+    const double step1 = y1 - y0;
+    CHECK(step1 > expected_delta * 0.12,
+          "Wheel frame 1 must respond immediately (>= 12% of step) with zero initial hesitation");
+
+    // Step at steady 60Hz (16ms) and verify monotonic ease-out (no post-pause acceleration spike)
+    double prev_step = step1;
+    double prev_y = y1;
+    bool monotonic_ease_out = true;
+    for (int f = 0; f < 35; ++f) {
+        mock_clock += 16;
+        app.tick_animations(mock_clock);
+        const double cur_y = app.camera().scroll_y;
+        const double cur_step = cur_y - prev_y;
+        // Allow <= 0.25 DIP tolerance for the final sub-pixel settle snap
+        if (cur_step > prev_step + 0.25) {
+            monotonic_ease_out = false;
+        }
+        CHECK(cur_y <= y0 + expected_delta + 0.5, "Wheel glide must never overshoot target");
+        prev_step = cur_step;
+        prev_y = cur_y;
+    }
+    CHECK(monotonic_ease_out, "Wheel glide must decelerate monotonically without acceleration spikes");
+    CHECK(!app.needs_continuous_animation(), "Wheel glide must settle cleanly back to idle");
+
+    // 2. Mouse/Pen panning with stutter + burst packets: VSync-locked & bounded release velocity
+    mock_clock += 500;
+    const double pan_start_y = app.camera().scroll_y;
+    PointerPacket p_down{};
+    p_down.pointer_id = 11;
+    p_down.device = PointerDevice::Pen;
+    p_down.screen_x = 12.0f; // side margin -> background pan
+    p_down.screen_y = 600.0f;
+    p_down.timestamp_ms = mock_clock;
+    app.on_pointer_down(p_down);
+    CHECK(!app.is_active_inking(), "Panning must NOT disable VSync via is_active_inking()");
+
+    // Steady drag upward (scrolling down) at ~400 DIP/s over 48ms (3 steps of 16ms, 6.4px each)
+    float cur_sy = 600.0f;
+    for (int i = 0; i < 3; ++i) {
+        mock_clock += 16;
+        cur_sy -= 6.4f;
+        PointerPacket mv = p_down;
+        mv.screen_y = cur_sy;
+        mv.timestamp_ms = mock_clock;
+        app.on_pointer_move_batch(&mv, 1);
+    }
+    // Simulate a 32ms stutter followed by a 1ms burst of accumulated displacement (12.8px)
+    mock_clock += 32;
+    cur_sy -= 12.8f;
+    PointerPacket mv_burst = p_down;
+    mv_burst.screen_y = cur_sy;
+    mv_burst.timestamp_ms = mock_clock;
+    app.on_pointer_move_batch(&mv_burst, 1);
+
+    // Release 2ms later
+    mock_clock += 2;
+    PointerPacket p_up = mv_burst;
+    p_up.timestamp_ms = mock_clock;
+    app.on_pointer_up(p_up);
+
+    const double y_at_release = app.camera().scroll_y;
+    CHECK(y_at_release > pan_start_y + 10.0, "Panning drag must move camera smoothly");
+
+    // Measure first inertia frame speed (16ms): true hand speed was ~400 DIP/s, so canvas step in 16ms
+    // should be around ~6.4 / zoom, NOT spiked 4x-8x by the 1ms/4ms burst!
+    mock_clock += 16;
+    app.tick_animations(mock_clock);
+    const double inertia_step1_screen = (app.camera().scroll_y - y_at_release) * app.camera().zoom;
+    CHECK(inertia_step1_screen > 2.0 && inertia_step1_screen < 12.0,
+          "Post-stutter pan inertia must reflect true ~400 DIP/s hand speed without velocity spike");
+
+    // Let inertia coast to a clean stop
+    for (int f = 0; f < 90; ++f) {
+        mock_clock += 16;
+        app.tick_animations(mock_clock);
+    }
+    CHECK(!app.needs_continuous_animation(), "Pan kinetic inertia must decay cleanly back to idle");
+
+    // 3. Deliberate pan followed by a brief pause (>60ms) before release -> zero drift
+    mock_clock += 200;
+    PointerPacket p2 = p_down;
+    p2.screen_y = 500.0f;
+    p2.timestamp_ms = mock_clock;
+    app.on_pointer_down(p2);
+    mock_clock += 16;
+    p2.screen_y = 450.0f;
+    p2.timestamp_ms = mock_clock;
+    app.on_pointer_move_batch(&p2, 1);
+    // Hold still for 80ms before lifting
+    mock_clock += 80;
+    p2.timestamp_ms = mock_clock;
+    app.on_pointer_up(p2);
+    CHECK(!app.needs_continuous_animation(), "Pausing >55ms before lifting pan must stop dead with zero drift");
+}
+
 } // namespace
 
 int main() {
@@ -890,27 +1010,29 @@ int main() {
     std::printf("[INFO] Running SwiftNoteS_Tests...\n");
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     test_ffi_abi_layout_contract();
-    std::printf("[INFO] 1/11 ABI layout OK\n");
+    std::printf("[INFO] 1/12 ABI layout OK\n");
     test_bmp_unpacker_guards();
-    std::printf("[INFO] 2/11 BMP unpacker OK\n");
+    std::printf("[INFO] 2/12 BMP unpacker OK\n");
     test_win32_pdf_vietnamese_path_and_errors();
-    std::printf("[INFO] 3/11 Win32 PDF Vietnamese OK\n");
+    std::printf("[INFO] 3/12 Win32 PDF Vietnamese OK\n");
     test_app_open_corrupt_pdf_preserves_current_document();
-    std::printf("[INFO] 4/11 Corrupt PDF preserve OK\n");
+    std::printf("[INFO] 4/12 Corrupt PDF preserve OK\n");
     test_async_pdf_worker_non_blocking();
-    std::printf("[INFO] 5/11 Async PDF worker OK\n");
+    std::printf("[INFO] 5/12 Async PDF worker OK\n");
     test_app_controller_inking_undo_and_text_idle_cadence();
-    std::printf("[INFO] 6/11 App controller OK\n");
+    std::printf("[INFO] 6/12 App controller OK\n");
     test_win32_diagnostics_rotation_and_logging();
-    std::printf("[INFO] 7/11 Diagnostics rotation OK\n");
+    std::printf("[INFO] 7/12 Diagnostics rotation OK\n");
     test_unsaved_changes_guard_modal();
-    std::printf("[INFO] 8/11 Unsaved Changes Modal guard OK\n");
+    std::printf("[INFO] 8/12 Unsaved Changes Modal guard OK\n");
     test_close_guard_and_drag_drop();
-    std::printf("[INFO] 9/11 Close Guard & Drag-and-Drop OK\n");
+    std::printf("[INFO] 9/12 Close Guard & Drag-and-Drop OK\n");
     test_multitab_print_and_accessibility();
-    std::printf("[INFO] 10/11 Multi-Tab, Print & Accessibility OK\n");
+    std::printf("[INFO] 10/12 Multi-Tab, Print & Accessibility OK\n");
     test_win32_pdf_hd_crop_and_proportional_clamping();
-    std::printf("[INFO] 11/11 Win32 PDF HD Crop & Proportional Clamping OK\n");
+    std::printf("[INFO] 11/12 Win32 PDF HD Crop & Proportional Clamping OK\n");
+    test_smooth_wheel_and_stutter_resilient_pan_physics();
+    std::printf("[INFO] 12/12 Smooth Wheel & Stutter-Resilient Pan Physics OK\n");
     swiftnote::clear_win32_pdf_cache();
     swiftnote::shutdown_win32_pdf_worker();
     CoUninitialize();

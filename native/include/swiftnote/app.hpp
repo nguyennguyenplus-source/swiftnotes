@@ -180,8 +180,10 @@ public:
 
     // Frame tick & render (strict 2-phase GPU pipeline).
     void render_frame();
+    void tick_animations(uint64_t now_ms);
     void tick_background_tasks();
     void flush_autosave_now(bool wait_for_disk);
+    [[nodiscard]] const Camera& camera() const noexcept { return camera_; }
     [[nodiscard]] bool     needs_autosave_tick() const noexcept;
     [[nodiscard]] bool     needs_continuous_animation() const noexcept;
     [[nodiscard]] uint32_t next_idle_wait_ms() const noexcept;
@@ -215,7 +217,9 @@ private:
     void sync_window_title();
     void clamp_camera(bool allow_top_rubber_band = false);
     void fit_width_initially();
-    void tick_animations(uint64_t now_ms);
+    void reset_pan_history(uint64_t now_ms) noexcept;
+    void record_pan_sample(uint64_t now_ms) noexcept;
+    void compute_pan_release_velocity(uint64_t now_ms, double& out_vx, double& out_vy) const noexcept;
     void update_sidebar_target();
     bool maybe_auto_append_page(double desired_scroll_y, double velocity_y, uint64_t now_ms);
     bool point_in_toolbar_chrome(float sx, float sy) const noexcept;
@@ -433,18 +437,24 @@ private:
     int32_t     pages_flyout_scroll_ = 0;
 
     // Fluid Physics: smooth wheel, kinetic scroll, top spring rubber-band & infinite flow
+    struct PanSample {
+        uint64_t time_ms = 0;
+        double   scroll_x = 0.0;
+        double   scroll_y = 0.0;
+    };
+    static constexpr size_t kPanHistoryCap = 16;
+    std::array<PanSample, kPanHistoryCap> pan_history_{};
+    size_t   pan_history_count_ = 0;
+    size_t   pan_history_head_ = 0;
     uint64_t last_tick_ms_ = 0;
     double   scroll_vel_x_ = 0.0;
     double   scroll_vel_y_ = 0.0;
-    uint64_t pan_last_time_ms_ = 0;
     bool     smooth_scroll_active_ = false;
     double   smooth_scroll_target_y_ = 0.0;
     bool     wheel_smooth_active_ = false;
     double   wheel_target_y_ = 0.0;
-    double   wheel_vel_y_ = 0.0;
     bool     split_wheel_active_ = false;
     double   split_wheel_target_y_ = 0.0;
-    double   split_wheel_vel_y_ = 0.0;
     bool     auto_appended_this_gesture_ = false;
     uint64_t last_auto_append_ms_ = 0;
     uint64_t last_wheel_ms_ = 0;
