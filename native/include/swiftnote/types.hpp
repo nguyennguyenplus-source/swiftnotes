@@ -239,6 +239,7 @@ struct UpdateStatus {
 struct PlatformHost {
     std::function<std::string(const std::string& default_name, SaveFileKind kind)> show_save_file_dialog;
     std::function<std::string()>                                                   show_open_file_dialog;
+    std::function<std::string()>                                                   show_open_image_dialog;
     std::function<std::string()>                                                   show_pick_folder_dialog;
     std::function<PdfProbeResult(const std::string& pdf_path)>                     probe_pdf_file;
     std::function<PdfRenderBatchResult(const std::string& pdf_path)>               render_pdf_file;

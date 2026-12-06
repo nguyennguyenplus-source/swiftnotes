@@ -336,6 +336,8 @@ private:
     void action_open_file_path_now(const std::string& path);
     void clear_recovery_draft();
     void sync_autosave_revisions();
+    bool insert_image_at_current_view(const ClipboardImageData& img, const char* toast_en, const char* toast_vi);
+    void action_import_image_file();
     void action_paste_clipboard_image();
     void action_undo();
     void action_redo();

@@ -337,6 +337,44 @@ std::string run_open_dialog(GtkWindow* parent) {
     return ctx.result;
 }
 
+std::string run_open_image_dialog(GtkWindow* parent) {
+    GtkFileDialog* dlg = gtk_file_dialog_new();
+    gtk_file_dialog_set_title(dlg, "Import Image");
+    GtkFileFilter* img_filter = gtk_file_filter_new();
+    gtk_file_filter_set_name(img_filter, "Image Files (*.png, *.jpg, *.jpeg, *.bmp, *.gif, *.webp)");
+    gtk_file_filter_add_mime_type(img_filter, "image/png");
+    gtk_file_filter_add_mime_type(img_filter, "image/jpeg");
+    gtk_file_filter_add_mime_type(img_filter, "image/bmp");
+    gtk_file_filter_add_mime_type(img_filter, "image/gif");
+    gtk_file_filter_add_mime_type(img_filter, "image/webp");
+    gtk_file_dialog_set_default_filter(dlg, img_filter);
+    g_object_unref(img_filter);
+
+    FileDialogCtx ctx{g_main_loop_new(nullptr, FALSE), {}};
+    gtk_file_dialog_open(
+        dlg,
+        parent,
+        nullptr,
+        [](GObject* src, GAsyncResult* res, gpointer ud) {
+            auto* c = static_cast<FileDialogCtx*>(ud);
+            GFile* f = gtk_file_dialog_open_finish(GTK_FILE_DIALOG(src), res, nullptr);
+            if (f) {
+                if (char* p = g_file_get_path(f)) {
+                    c->result = p;
+                    g_free(p);
+                }
+                g_object_unref(f);
+            }
+            g_main_loop_quit(c->loop);
+        },
+        &ctx
+    );
+    g_main_loop_run(ctx.loop);
+    g_main_loop_unref(ctx.loop);
+    g_object_unref(dlg);
+    return ctx.result;
+}
+
 std::string run_save_dialog(GtkWindow* parent, const std::string& default_name) {
     GtkFileDialog* dlg = gtk_file_dialog_new();
     gtk_file_dialog_set_title(dlg, "Save Swift note");
@@ -924,6 +962,9 @@ void on_activate_common(GtkApplication* gapp, LinuxWindowState* st) {
     };
     host.show_open_file_dialog = [st]() {
         return run_open_dialog(GTK_WINDOW(st->window));
+    };
+    host.show_open_image_dialog = [st]() {
+        return run_open_image_dialog(GTK_WINDOW(st->window));
     };
     host.show_pick_folder_dialog = [st]() {
         return run_pick_folder_dialog(GTK_WINDOW(st->window));

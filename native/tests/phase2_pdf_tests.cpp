@@ -1002,6 +1002,158 @@ void test_smooth_wheel_and_stutter_resilient_pan_physics() {
     CHECK(!app.needs_continuous_animation(), "Pausing >55ms before lifting pan must stop dead with zero drift");
 }
 
+void test_image_import_paste_viewport_center_and_pen_bg_pan_keeps_selection() {
+    using namespace swiftnote;
+    uint64_t mock_clock = 90000;
+    bool open_img_called = false;
+
+    auto make_rgba_image = [](uint32_t w, uint32_t h) {
+        ClipboardImageData img{};
+        img.is_png = false;
+        img.width = w;
+        img.height = h;
+        img.bytes.assign(static_cast<size_t>(w) * h * 4u, 255u);
+        return img;
+    };
+
+    PlatformHost host{};
+    host.now_ms = [&mock_clock]() -> uint64_t { return mock_clock; };
+    host.file_exists = [](const std::string&) { return false; };
+    host.remove_file = [](const std::string&) { return true; };
+    host.show_open_image_dialog = [&open_img_called]() -> std::string {
+        open_img_called = true;
+        return "mock_diagram.png";
+    };
+    host.load_image_file = [&](const std::string&) { return make_rgba_image(120, 80); };
+    host.read_clipboard_image = [&]() { return make_rgba_image(100, 60); };
+
+    SwiftNoteApp app(std::move(host));
+    app.on_resize(1280.0f, 800.0f);
+    sn_doc_add_page(app.engine());
+    sn_doc_add_page(app.engine());
+
+    // Scroll onto Page 1 (2nd page) around its vertical middle so double-subtraction bugs would fail loudly
+    SnPageInfo p1{};
+    CHECK(sn_doc_get_page_info(app.engine(), 1, &p1), "Page 1 info available");
+    // Use wheel notches to scroll down well into Page 1
+    for (int i = 0; i < 16; ++i) {
+        app.on_mouse_wheel(640.0f, 400.0f, -1.0f, false, false);
+        mock_clock += 16;
+        app.tick_animations(mock_clock);
+    }
+    for (int f = 0; f < 40; ++f) {
+        mock_clock += 16;
+        app.tick_animations(mock_clock);
+    }
+
+    // Compute expected viewport center in canvas space
+    const double view_cx_before = app.camera().scroll_x;
+    const double view_cy_before = app.camera().scroll_y + (800.0 - 52.0) * 0.5 / app.camera().zoom;
+    const int32_t expected_pidx = sn_doc_page_index_at_y(app.engine(), view_cy_before);
+    CHECK(expected_pidx >= 1, "Viewport must be scrolled onto Page 1 or later");
+
+    // 1. Import image from file via Ctrl+Shift+I
+    app.on_key_down('I', true, true, false);
+    CHECK(open_img_called, "Ctrl+Shift+I must invoke show_open_image_dialog");
+
+    SnToolState ts{};
+    sn_tool_get_state(app.engine(), &ts);
+    CHECK(ts.active_tool == SN_TOOL_SELECT, "Importing image must activate Select mode");
+
+    SnSelectionInfo si{};
+    CHECK(sn_selection_get_info(app.engine(), &si) && si.active && si.image_count == 1u && si.single_kind == SN_SEL_IMAGE,
+          "Imported image must be selected immediately");
+    int32_t sel_pidx = -1;
+    SnImageView iv{};
+    CHECK(sn_image_get_selected(app.engine(), &sel_pidx, &iv) && sel_pidx == expected_pidx,
+          "Imported image must be placed on the currently visible page");
+
+    SnPageInfo sel_page{};
+    CHECK(sn_doc_get_page_info(app.engine(), static_cast<size_t>(sel_pidx), &sel_page), "Selected page info");
+    const double img_cx_canvas = -sel_page.width * 0.5 + iv.x + iv.width * 0.5;
+    const double img_cy_canvas = sel_page.offset_y + iv.y + iv.height * 0.5;
+    CHECK(std::abs(img_cx_canvas - view_cx_before) < 25.0,
+          "Imported image X center must match current visible viewport center");
+    CHECK(std::abs(img_cy_canvas - view_cy_before) < 60.0,
+          "Imported image Y center must match current visible viewport center (not clamped to page top)");
+
+    // 2. Pen background pan while 1 object is selected -> must scroll WITHOUT clearing selection!
+    const double scroll_y_before_pan = app.camera().scroll_y;
+    PointerPacket pen_down{};
+    pen_down.pointer_id = 21;
+    pen_down.device = PointerDevice::Pen;
+    pen_down.screen_x = 12.0f; // outside page margin (background)
+    pen_down.screen_y = 500.0f;
+    pen_down.timestamp_ms = mock_clock;
+    app.on_pointer_down(pen_down);
+    mock_clock += 16;
+    PointerPacket pen_move = pen_down;
+    pen_move.screen_y = 420.0f;
+    pen_move.timestamp_ms = mock_clock;
+    app.on_pointer_move_batch(&pen_move, 1);
+    mock_clock += 80;
+    pen_move.timestamp_ms = mock_clock;
+    app.on_pointer_up(pen_move);
+
+    CHECK(app.camera().scroll_y > scroll_y_before_pan + 20.0, "Pen background drag must scroll camera");
+    SnSelectionInfo si_after_pan{};
+    CHECK(sn_selection_get_info(app.engine(), &si_after_pan) && si_after_pan.active && si_after_pan.image_count == 1u &&
+              si_after_pan.single_kind == SN_SEL_IMAGE,
+          "Pen background pan must NOT deselect a selected object");
+    int32_t sel_pidx_after = -1;
+    SnImageView iv_after{};
+    CHECK(sn_image_get_selected(app.engine(), &sel_pidx_after, &iv_after),
+          "Pen background pan must preserve selected_image state");
+
+    // 3. Paste image via Ctrl+V at new scrolled position -> must appear selected at new viewport center
+    const double view_cy_paste = app.camera().scroll_y + (800.0 - 52.0) * 0.5 / app.camera().zoom;
+    app.on_key_down('V', true, false, false);
+    int32_t paste_pidx = -1;
+    SnImageView pv{};
+    CHECK(sn_image_get_selected(app.engine(), &paste_pidx, &pv) && paste_pidx >= 1,
+          "Ctrl+V pasted image must be selected on visible page");
+    SnPageInfo paste_page{};
+    CHECK(sn_doc_get_page_info(app.engine(), static_cast<size_t>(paste_pidx), &paste_page), "Paste page info");
+    const double paste_cy_canvas = paste_page.offset_y + pv.y + pv.height * 0.5;
+    CHECK(std::abs(paste_cy_canvas - view_cy_paste) < 60.0,
+          "Ctrl+V pasted image Y center must match current visible viewport center");
+
+    // 4. Multi-object selection + Pen background pan -> must preserve ALL selected objects!
+    // Select both images on the page via marquee
+    sn_select_rect(
+        app.engine(),
+        SnRect{
+            -paste_page.width * 0.5,
+            paste_page.offset_y,
+            paste_page.width * 0.5,
+            paste_page.offset_y + paste_page.height
+        },
+        false
+    );
+    SnSelectionInfo multi_before{};
+    CHECK(sn_selection_get_info(app.engine(), &multi_before) && multi_before.active && multi_before.image_count >= 2u,
+          "Marquee selection must select multiple objects");
+
+    const double scroll_y_multi = app.camera().scroll_y;
+    mock_clock += 100;
+    pen_down.screen_y = 480.0f;
+    pen_down.timestamp_ms = mock_clock;
+    app.on_pointer_down(pen_down);
+    mock_clock += 16;
+    pen_move.screen_y = 410.0f;
+    pen_move.timestamp_ms = mock_clock;
+    app.on_pointer_move_batch(&pen_move, 1);
+    mock_clock += 80;
+    pen_move.timestamp_ms = mock_clock;
+    app.on_pointer_up(pen_move);
+
+    CHECK(app.camera().scroll_y > scroll_y_multi + 20.0, "Pen background drag must scroll camera in multi-select");
+    SnSelectionInfo multi_after{};
+    CHECK(sn_selection_get_info(app.engine(), &multi_after) && multi_after.active &&
+              multi_after.image_count == multi_before.image_count,
+          "Pen background pan must NOT deselect multi-selected objects");
+}
+
 } // namespace
 
 int main() {
@@ -1010,29 +1162,31 @@ int main() {
     std::printf("[INFO] Running SwiftNoteS_Tests...\n");
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     test_ffi_abi_layout_contract();
-    std::printf("[INFO] 1/12 ABI layout OK\n");
+    std::printf("[INFO] 1/13 ABI layout OK\n");
     test_bmp_unpacker_guards();
-    std::printf("[INFO] 2/12 BMP unpacker OK\n");
+    std::printf("[INFO] 2/13 BMP unpacker OK\n");
     test_win32_pdf_vietnamese_path_and_errors();
-    std::printf("[INFO] 3/12 Win32 PDF Vietnamese OK\n");
+    std::printf("[INFO] 3/13 Win32 PDF Vietnamese OK\n");
     test_app_open_corrupt_pdf_preserves_current_document();
-    std::printf("[INFO] 4/12 Corrupt PDF preserve OK\n");
+    std::printf("[INFO] 4/13 Corrupt PDF preserve OK\n");
     test_async_pdf_worker_non_blocking();
-    std::printf("[INFO] 5/12 Async PDF worker OK\n");
+    std::printf("[INFO] 5/13 Async PDF worker OK\n");
     test_app_controller_inking_undo_and_text_idle_cadence();
-    std::printf("[INFO] 6/12 App controller OK\n");
+    std::printf("[INFO] 6/13 App controller OK\n");
     test_win32_diagnostics_rotation_and_logging();
-    std::printf("[INFO] 7/12 Diagnostics rotation OK\n");
+    std::printf("[INFO] 7/13 Diagnostics rotation OK\n");
     test_unsaved_changes_guard_modal();
-    std::printf("[INFO] 8/12 Unsaved Changes Modal guard OK\n");
+    std::printf("[INFO] 8/13 Unsaved Changes Modal guard OK\n");
     test_close_guard_and_drag_drop();
-    std::printf("[INFO] 9/12 Close Guard & Drag-and-Drop OK\n");
+    std::printf("[INFO] 9/13 Close Guard & Drag-and-Drop OK\n");
     test_multitab_print_and_accessibility();
-    std::printf("[INFO] 10/12 Multi-Tab, Print & Accessibility OK\n");
+    std::printf("[INFO] 10/13 Multi-Tab, Print & Accessibility OK\n");
     test_win32_pdf_hd_crop_and_proportional_clamping();
-    std::printf("[INFO] 11/12 Win32 PDF HD Crop & Proportional Clamping OK\n");
+    std::printf("[INFO] 11/13 Win32 PDF HD Crop & Proportional Clamping OK\n");
     test_smooth_wheel_and_stutter_resilient_pan_physics();
-    std::printf("[INFO] 12/12 Smooth Wheel & Stutter-Resilient Pan Physics OK\n");
+    std::printf("[INFO] 12/13 Smooth Wheel & Stutter-Resilient Pan Physics OK\n");
+    test_image_import_paste_viewport_center_and_pen_bg_pan_keeps_selection();
+    std::printf("[INFO] 13/13 Image Import/Paste Viewport Center & Pen Background Pan Selection OK\n");
     swiftnote::clear_win32_pdf_cache();
     swiftnote::shutdown_win32_pdf_worker();
     CoUninitialize();

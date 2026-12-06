@@ -806,6 +806,14 @@ bool SwiftNoteApp::handle_object_pointer_down(const PointerPacket& pkt, double c
                 return true;
             }
         }
+        // Dragging on the canvas background outside any page -> smoothly scroll/pan
+        // while preserving any single or multi-object selection!
+        // (Checked BEFORE sn_select_point so background pan never clears selection.)
+        if (sn_doc_hit_test_page(engine_, cx, cy) < 0) {
+            ctx_font_picker_open_ = false;
+            ctx_color_picker_open_ = false;
+            return false;
+        }
         if (sn_select_point(engine_, cx, cy, additive)) {
             image_crop_mode_ = false;
             if (!additive && sn_selection_drag_begin(engine_, cx, cy)) {
@@ -814,16 +822,6 @@ bool SwiftNoteApp::handle_object_pointer_down(const PointerPacket& pkt, double c
             active_pointer_id_ = pkt.pointer_id;
             if (host_.request_redraw) host_.request_redraw();
             return true;
-        }
-        // Dragging on the canvas background outside any page -> smoothly scroll/pan (matching Pen mode)!
-        if (sn_doc_hit_test_page(engine_, cx, cy) < 0) {
-            image_crop_mode_ = false;
-            ctx_font_picker_open_ = false;
-            ctx_color_picker_open_ = false;
-            if (!additive && has_sel) {
-                sn_selection_clear(engine_);
-            }
-            return false;
         }
         // Empty space drag inside a page -> Windows Desktop-Style Translucent Blue Marquee Rectangle!
         image_crop_mode_ = false;
@@ -847,7 +845,14 @@ bool SwiftNoteApp::handle_object_pointer_down(const PointerPacket& pkt, double c
                 return true;
             }
         }
-        // Clicking outside the selected shape's hitbox exits selection (just like pressing Esc)
+        // Dragging on canvas background outside any page -> pan smoothly without clearing selection!
+        const int32_t pidx = sn_doc_hit_test_page(engine_, cx, cy);
+        if (pidx < 0) {
+            ctx_font_picker_open_ = false;
+            ctx_color_picker_open_ = false;
+            return false;
+        }
+        // Clicking empty space inside a page exits selection (just like pressing Esc)
         // instead of immediately creating another shape on the same click!
         if (has_sel) {
             sn_selection_clear(engine_);
@@ -858,8 +863,6 @@ bool SwiftNoteApp::handle_object_pointer_down(const PointerPacket& pkt, double c
             if (host_.request_redraw) host_.request_redraw();
             return true;
         }
-        const int32_t pidx = sn_doc_hit_test_page(engine_, cx, cy);
-        if (pidx < 0) return false;
         SnPageInfo pi{};
         if (!sn_doc_get_page_info(engine_, static_cast<size_t>(pidx), &pi)) return false;
 
@@ -896,6 +899,12 @@ bool SwiftNoteApp::handle_object_pointer_down(const PointerPacket& pkt, double c
 
     // 6. Text Tool (T): Click existing TextBox to edit, or drag a rectangle to create a new TextBox!
     if (ts.active_tool == SN_TOOL_TEXT) {
+        const int32_t pidx = sn_doc_hit_test_page(engine_, cx, cy);
+        if (pidx < 0) {
+            ctx_font_picker_open_ = false;
+            ctx_color_picker_open_ = false;
+            return false;
+        }
         if (sn_select_point(engine_, cx, cy, false)) {
             SnSelectionInfo hit_si{};
             if (sn_selection_get_info(engine_, &hit_si) && hit_si.single_kind == SN_SEL_TEXT && hit_si.page_index >= 0) {
@@ -904,8 +913,6 @@ bool SwiftNoteApp::handle_object_pointer_down(const PointerPacket& pkt, double c
                 return true;
             }
         }
-        const int32_t pidx = sn_doc_hit_test_page(engine_, cx, cy);
-        if (pidx < 0) return false;
         SnPageInfo pi{};
         if (!sn_doc_get_page_info(engine_, static_cast<size_t>(pidx), &pi)) return false;
 

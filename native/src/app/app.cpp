@@ -1870,11 +1870,10 @@ void SwiftNoteApp::on_pointer_down(const PointerPacket& pkt) {
     SnToolState ts{};
     sn_tool_get_state(engine_, &ts);
 
-    // 8. Smooth background drag-to-scroll
+    // 8. Smooth background drag-to-scroll (preserves active single/multi selection!)
     const bool hit_page = (sn_doc_hit_test_page(engine_, cx, cy) >= 0);
     if (!hit_page || space_held_ || pkt.middle_button ||
         (pkt.device == PointerDevice::Touch && ts.pen_only_palm_rejection)) {
-        sn_image_clear_selection(engine_);
         panning_ = true;
         active_pointer_id_ = pkt.pointer_id;
         pan_last_sx_ = pkt.screen_x;
@@ -2740,6 +2739,12 @@ void SwiftNoteApp::on_key_down(uint32_t key, bool ctrl, bool shift, bool alt) {
                 return;
             }
             break;
+        case 'I':
+            if (shift) {
+                action_import_image_file();
+                return;
+            }
+            break;
         case 'V': action_paste_clipboard_image(); return;
         case 'D': {
             SnDirtyResult dr = sn_selection_duplicate(engine_, 24.0, 24.0);
@@ -3058,16 +3063,13 @@ void SwiftNoteApp::on_files_dropped(const std::vector<std::string>& paths, float
         camera_.screen_to_canvas(screen_x, screen_y, canvas_left(), canvas_width(), top, drop_cx, drop_cy);
     } else {
         drop_cx = camera_.scroll_x;
-        drop_cy = camera_.scroll_y + static_cast<double>(viewport_h_ - top) * 0.44 / camera_.zoom;
+        drop_cy = camera_.scroll_y + static_cast<double>(viewport_h_ - top) * 0.5 / camera_.zoom;
     }
 
     int32_t pidx = sn_doc_page_index_at_y(engine_, drop_cy);
     if (pidx < 0) pidx = 0;
     SnPageInfo pi{};
     if (!sn_doc_get_page_info(engine_, static_cast<size_t>(pidx), &pi)) return;
-
-    const double base_x = clamp_d(drop_cx + pi.width * 0.5, 80.0, std::max(80.0, pi.width - 80.0));
-    const double base_y = clamp_d(drop_cy - pi.offset_y, 80.0, std::max(80.0, pi.height - 80.0));
 
     for (const auto& p : paths) {
         const bool is_img =
@@ -3081,8 +3083,8 @@ void SwiftNoteApp::on_files_dropped(const std::vector<std::string>& paths, float
         if (img.bytes.empty()) continue;
 
         const double off = static_cast<double>(inserted_count) * 24.0;
-        const double ix = clamp_d(base_x + off, 80.0, std::max(80.0, pi.width - 80.0));
-        const double iy = clamp_d(base_y + off, 80.0, std::max(80.0, pi.height - 80.0));
+        const double ix = drop_cx + off;
+        const double iy = drop_cy + off;
 
         uint64_t id = 0;
         if (img.is_png) {
@@ -3773,6 +3775,73 @@ void SwiftNoteApp::action_open_file_path_now(const std::string& path) {
     if (host_.request_redraw) host_.request_redraw();
 }
 
+bool SwiftNoteApp::insert_image_at_current_view(
+    const ClipboardImageData& img,
+    const char* toast_en,
+    const char* toast_vi
+) {
+    if (!engine_ || img.bytes.empty()) return false;
+    const bool vi = is_vi();
+
+    const float top = canvas_top_y();
+    const float mid_sx = canvas_left() + canvas_width() * 0.5f;
+    const float mid_sy = top + std::max(1.0f, viewport_h_ - top) * 0.5f;
+    double view_cx = 0.0;
+    double view_cy = 0.0;
+    camera_.screen_to_canvas(mid_sx, mid_sy, canvas_left(), canvas_width(), top, view_cx, view_cy);
+
+    int32_t pidx = sn_doc_page_index_at_y(engine_, view_cy);
+    if (pidx < 0) pidx = 0;
+
+    SnPageInfo pi{};
+    if (!sn_doc_get_page_info(engine_, static_cast<size_t>(pidx), &pi)) return false;
+
+    uint64_t pasted_id = 0;
+    if (img.is_png) {
+        pasted_id = sn_image_paste_png(
+            engine_, static_cast<size_t>(pidx), view_cx, view_cy, img.bytes.data(), img.bytes.size()
+        );
+    } else if (img.width > 0 && img.height > 0) {
+        pasted_id = sn_image_paste_rgba(
+            engine_, static_cast<size_t>(pidx), view_cx, view_cy, img.width, img.height, img.bytes.data(), img.bytes.size()
+        );
+    }
+
+    if (pasted_id > 0) {
+        image_crop_mode_ = false;
+        ctx_font_picker_open_ = false;
+        ctx_color_picker_open_ = false;
+        if (renderer_) renderer_->invalidate_page_thumbnails();
+        sync_window_title();
+        show_toast(tr(vi, toast_en, toast_vi), 2200);
+        if (host_.request_redraw) host_.request_redraw();
+        return true;
+    }
+    return false;
+}
+
+void SwiftNoteApp::action_import_image_file() {
+    if (!engine_ || !host_.show_open_image_dialog || !host_.load_image_file) return;
+    const bool vi = is_vi();
+    const std::string path = host_.show_open_image_dialog();
+    if (path.empty()) return;
+
+    ClipboardImageData img = host_.load_image_file(path);
+    if (img.bytes.empty()) {
+        show_toast(tr(vi, "Could not load selected image file", "Không thể mở tệp ảnh đã chọn"), 2400);
+        if (host_.request_redraw) host_.request_redraw();
+        return;
+    }
+
+    if (!insert_image_at_current_view(
+            img,
+            "Image imported in Select mode · Move, resize or Crop",
+            "Đã chèn ảnh (chế độ Chọn) · Di chuyển, co giãn hoặc Cắt ảnh")) {
+        show_toast(tr(vi, "Could not decode image file", "Không thể giải mã tệp ảnh"), 2400);
+        if (host_.request_redraw) host_.request_redraw();
+    }
+}
+
 void SwiftNoteApp::action_paste_clipboard_image() {
     if (!engine_ || !host_.read_clipboard_image) return;
     const bool vi = is_vi();
@@ -3783,37 +3852,13 @@ void SwiftNoteApp::action_paste_clipboard_image() {
         return;
     }
 
-    const float top = canvas_top_y();
-    const double mid_cy = camera_.scroll_y + static_cast<double>(viewport_h_ - top) * 0.44 / camera_.zoom;
-    int32_t pidx = sn_doc_page_index_at_y(engine_, mid_cy);
-    if (pidx < 0) pidx = 0;
-
-    SnPageInfo pi{};
-    if (!sn_doc_get_page_info(engine_, static_cast<size_t>(pidx), &pi)) return;
-
-    const double center_x = clamp_d(camera_.scroll_x + pi.width * 0.5, 80.0, std::max(80.0, pi.width - 80.0));
-    const double center_y = clamp_d(mid_cy - pi.offset_y, 80.0, std::max(80.0, pi.height - 80.0));
-
-    uint64_t pasted_id = 0;
-    if (clip.is_png) {
-        pasted_id = sn_image_paste_png(
-            engine_, static_cast<size_t>(pidx), center_x, center_y, clip.bytes.data(), clip.bytes.size()
-        );
-    } else if (clip.width > 0 && clip.height > 0) {
-        pasted_id = sn_image_paste_rgba(
-            engine_, static_cast<size_t>(pidx), center_x, center_y, clip.width, clip.height, clip.bytes.data(), clip.bytes.size()
-        );
-    }
-
-    if (pasted_id > 0) {
-        image_crop_mode_ = false;
-        if (renderer_) renderer_->invalidate_page_thumbnails();
-        sync_window_title();
-        show_toast(tr(vi, "Image pasted in Select mode · Move, resize or Crop", "Đã dán ảnh (chế độ Chọn) · Di chuyển, co giãn hoặc Cắt ảnh"), 2200);
-    } else {
+    if (!insert_image_at_current_view(
+            clip,
+            "Image pasted in Select mode · Move, resize or Crop",
+            "Đã dán ảnh (chế độ Chọn) · Di chuyển, co giãn hoặc Cắt ảnh")) {
         show_toast(tr(vi, "Could not decode clipboard image", "Không thể giải mã ảnh từ clipboard"), 2200);
+        if (host_.request_redraw) host_.request_redraw();
     }
-    if (host_.request_redraw) host_.request_redraw();
 }
 
 void SwiftNoteApp::action_undo() {

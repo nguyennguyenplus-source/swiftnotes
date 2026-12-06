@@ -667,6 +667,40 @@ std::string show_open_dialog(HWND hwnd) {
     return {};
 }
 
+std::string show_open_image_dialog(HWND hwnd) {
+    using Microsoft::WRL::ComPtr;
+    ComPtr<IFileOpenDialog> dlg;
+    if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dlg)))) {
+        return {};
+    }
+
+    static constexpr COMDLG_FILTERSPEC kFilters[] = {
+        {L"Image Files (*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.webp)", L"*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.webp"},
+        {L"PNG Images (*.png)", L"*.png"},
+        {L"JPEG Images (*.jpg;*.jpeg)", L"*.jpg;*.jpeg"},
+        {L"All Files (*.*)", L"*.*"},
+    };
+    dlg->SetFileTypes(static_cast<UINT>(std::size(kFilters)), kFilters);
+    dlg->SetFileTypeIndex(1);
+
+    DWORD opts = 0;
+    if (SUCCEEDED(dlg->GetOptions(&opts))) {
+        dlg->SetOptions(opts | FOS_FILEMUSTEXIST | FOS_PATHMUSTEXIST | FOS_NOCHANGEDIR);
+    }
+    if (SUCCEEDED(dlg->Show(hwnd))) {
+        ComPtr<IShellItem> item;
+        if (SUCCEEDED(dlg->GetResult(&item))) {
+            PWSTR wpath = nullptr;
+            if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &wpath)) && wpath) {
+                std::string out = wide_to_utf8(wpath);
+                CoTaskMemFree(wpath);
+                return out;
+            }
+        }
+    }
+    return {};
+}
+
 std::string show_pick_folder_dialog(HWND hwnd) {
     using Microsoft::WRL::ComPtr;
     ComPtr<IFileOpenDialog> dlg;
@@ -1167,6 +1201,7 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE, PWSTR, int cmd_show) {
     PlatformHost host{};
     host.show_save_file_dialog = [hwnd](const std::string& def, SaveFileKind k) { return show_save_dialog(hwnd, def, k); };
     host.show_open_file_dialog = [hwnd]() { return show_open_dialog(hwnd); };
+    host.show_open_image_dialog = [hwnd]() { return show_open_image_dialog(hwnd); };
     host.show_pick_folder_dialog = [hwnd]() { return show_pick_folder_dialog(hwnd); };
     host.probe_pdf_file = [](const std::string& path) { return probe_win32_pdf_file(path); };
     host.render_pdf_file = [](const std::string& path) { return render_win32_pdf_file(path, 1640); };

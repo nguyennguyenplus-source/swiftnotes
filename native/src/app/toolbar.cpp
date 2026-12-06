@@ -44,6 +44,7 @@ enum PopHitKind : int {
     kHitFileSaveXopp,
     kHitFileExportPdfClean,
     kHitFileExportPdfBlackboard,
+    kHitFileImportImage,
     kHitFilePaste,
     kHitFileFocus,
     kHitFileClearPage,
@@ -1139,7 +1140,7 @@ void SwiftNoteApp::render_flyout(IGpuRenderer& r) {
             }
         }
     } else if (open_flyout_ == FlyoutKind::MainMenu) {
-        const float card_h = bb ? 598.0f : 536.0f;
+        const float card_h = bb ? 629.0f : 567.0f;
         begin_card({pill_left_rect_.x + 34.0f, pop_top, 316.0f, card_h});
         float y = flyout_rect_.y + 8.0f;
         const float ix = flyout_rect_.x + 8.0f;
@@ -1176,6 +1177,7 @@ void SwiftNoteApp::render_flyout(IGpuRenderer& r) {
         y += 4.0f;
         r.draw_line(ix + 6.0f, y - 2.0f, ix + iw - 6.0f, y - 2.0f, thm.divider, 1.0f, false);
         y += 4.0f;
+        draw_row({ix, y, iw, 30.0f}, tr(vi, "Import Image from File...", "Chèn ảnh từ tệp..."), kHitFileImportImage, 0, false, false, "Ctrl+Shift+I"); y += 31.0f;
         draw_row({ix, y, iw, 30.0f}, tr(vi, "Paste Clipboard Image", "Dán ảnh từ Clipboard"), kHitFilePaste, 0, false, false, "Ctrl+V"); y += 31.0f;
         draw_row({ix, y, iw, 30.0f}, tr(vi, "Side-by-Side Split-View", "Chia đôi màn hình (Split-View)"), kHitFileSplitView, 0, split_view_active_, false, "Ctrl+\\"); y += 31.0f;
         draw_row(
@@ -1762,6 +1764,10 @@ bool SwiftNoteApp::handle_flyout_click(float sx, float sy, bool right_click) {
         case kHitFileExportPdfBlackboard:
             open_flyout_ = FlyoutKind::None;
             action_export_pdf(true);
+            return true;
+        case kHitFileImportImage:
+            open_flyout_ = FlyoutKind::None;
+            action_import_image_file();
             return true;
         case kHitFilePaste:
             open_flyout_ = FlyoutKind::None;
