@@ -10,6 +10,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Planned (v1.0.0)
 - Community beta testing & final release polish for `v1.0.0`.
 
+## [0.9.10] - 2026-12-06
+
+### Added
+- **Import Image from File (`Ctrl+Shift+I` & Main Menu → Import Image from File...):**
+  - Added native OS image picker dialogs on Windows (`IFileOpenDialog` in `win32_main.cpp`) and Linux (`GtkFileDialog` with image MIME filters in `linux_main.cpp`) supporting `.png`, `.jpg`, `.jpeg`, `.bmp`, `.gif`, and `.webp` files via `PlatformHost::show_open_image_dialog` + `action_import_image_file()`.
+
+### Fixed
+- **Viewport-Centered Image Import, Paste (`Ctrl+V`) & Drop in Selected State (`app.cpp`):**
+  - Fixed a coordinate-space double-subtraction bug where pasted/dropped images were shifted toward the right edge or top of page 2+. Both imported and pasted images now appear immediately in Select mode (`SN_TOOL_SELECT`) with active resize/rotate/crop handles centered right at the user's current visible viewport.
+- **Preserve Single & Multi-Object Selection During Pen/Background Panning (`object_editor.cpp`, `app.cpp`):**
+  - Dragging/scrolling on the canvas background outside a page with Pen (or background pan) no longer clears 1 or multiple selected objects across Select, Shape, Text, and Lasso modes.
+  - Added C++ regression tests (`test_image_import_paste_viewport_center_and_pen_bg_pan_keeps_selection`) verifying viewport-centered import/paste and selection preservation across single- and multi-object background panning.
+
 ## [0.9.9] - 2026-12-06
 
 ### Fixed

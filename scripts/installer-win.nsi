@@ -4,7 +4,7 @@
 Unicode true
 
 !ifndef APP_VERSION
-  !define APP_VERSION "0.9.9"
+  !define APP_VERSION "0.9.10"
 !endif
 !ifndef STAGE_DIR
   !define STAGE_DIR "..\dist\SwiftNoteS-v${APP_VERSION}-win64"
