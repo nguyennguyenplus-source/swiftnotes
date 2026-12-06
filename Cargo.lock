@@ -1707,7 +1707,7 @@ checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
 
 [[package]]
 name = "swiftnote-core"
-version = "0.9.8"
+version = "0.9.9"
 dependencies = [
  "aes-gcm",
  "argon2",
@@ -1727,7 +1727,7 @@ dependencies = [
 
 [[package]]
 name = "swiftnote-ffi"
-version = "0.9.8"
+version = "0.9.9"
 dependencies = [
  "swiftnote-core",
  "swiftnote-render",
@@ -1735,7 +1735,7 @@ dependencies = [
 
 [[package]]
 name = "swiftnote-gtk"
-version = "0.9.8"
+version = "0.9.9"
 dependencies = [
  "anyhow",
  "gtk4",
@@ -1748,7 +1748,7 @@ dependencies = [
 
 [[package]]
 name = "swiftnote-render"
-version = "0.9.8"
+version = "0.9.9"
 dependencies = [
  "criterion",
  "flate2",

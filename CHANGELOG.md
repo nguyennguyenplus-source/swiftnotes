@@ -10,6 +10,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Planned (v1.0.0)
 - Community beta testing & final release polish for `v1.0.0`.
 
+## [0.9.9] - 2026-12-06
+
+### Fixed
+- **Silky Mouse Wheel Scrolling Without Initial Pause or Lurch (`app.cpp`):**
+  - Replaced the 2nd-order wheel spring (which hesitated on frame 1 at `v0 = 0` and then accelerated sharply) with a frame-rate-independent 1st-order exponential ease-out glide (`1 - exp(-16 * dt)`) across both the main canvas and Split-View reference pane, delivering immediate frame-1 response and smooth monotonic deceleration with zero overshoot.
+- **Stutter-Resilient Mouse & Pen Panning With VSync-Locked Frame Pacing (`app.hpp`, `app.cpp`, `sidebar.cpp`):**
+  - Replaced single-packet `dcx / dt` EMA pan velocity estimation (which spiked 3×–8× when pointer packets arrived in bursts after a brief stutter or pen `dwTime` jitter) with a zero-allocation 75ms sliding-window ring buffer (`pan_history_`) using a unified monotonic clock, a `55 DIP/s` release deadzone, a `55ms` pause-before-lift stop check, and a `2400 DIP/s` velocity cap.
+  - Decoupled `panning_` from `is_active_inking()` so panning stays VSync-locked (`Present1(1, 0)`) with full per-frame input coalescing instead of toggling tearing mode on drag/release (while continuing to defer background auto-save during panning).
+  - Deferred synchronous sidebar thumbnail baking during kinetic pan coasting and Split-View scrolling/panning to prevent mid-coast frame hitches.
+  - Added C++ regression tests (`test_smooth_wheel_and_stutter_resilient_pan_physics`) verifying frame-1 wheel responsiveness, monotonic deceleration, VSync-locked panning, and post-stutter burst velocity bounds.
+
 ## [0.9.8] - 2026-12-04
 
 ### Added
