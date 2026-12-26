@@ -10,6 +10,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Planned (v1.0.0)
 - Community beta testing & final release polish for `v1.0.0`.
 
+## [0.9.11] - 2026-12-26
+
+### Performance
+- **Phase-1 Dry-Page GPU Vector Cache for Heavy-File Scrolling (`d2d_renderer.cpp`, `d2d_renderer.hpp`, `renderer.hpp`, `app.cpp`, `app.hpp`):**
+  - Added a bounded LRU offscreen `ID2D1Bitmap1` cache (≤ 48 MB VRAM, max 6 pages, baked strictly in Phase 1 before `begin_frame()` at max 1 page/frame) for pages with dense dry vector content (images, shapes, strokes, text), turning hundreds/thousands of per-frame `DrawInk` and `PushLayer` calls into a single `DrawBitmap` during smooth scrolling.
+  - Automatically bypasses cache for pages zoomed above 2048px (> ~200% zoom, keeping 200%–800% vector-sharp), pages with active lasso selection or text editing, and during audio sync playback highlight, with `0.00px` wet-to-dry ink alignment preserved.
+- **Viewport-Culled Paper Templates (`d2d_renderer.cpp`):**
+  - Clipped Ruled, Grid, Dotted, Cornell, Isometric, and Music Staff paper template draw loops to the visible viewport rectangle instead of drawing offscreen dots and lines on every scroll frame.
+- **Throttled Async PDF Bitmap Uploads During Active Scrolling (`d2d_renderer.cpp`, `app.cpp`):**
+  - Queued ready background PDF bitmaps in `pending_pdf_uploads_` and capped uploads to 1 bitmap/frame while actively scrolling/panning so bursts of completed PDF renders never hitch the UI thread mid-glide.
+
 ## [0.9.10] - 2026-12-06
 
 ### Added
