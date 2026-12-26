@@ -443,6 +443,8 @@ void D2D1Renderer::build_svg_icon_cache() {
 void D2D1Renderer::release_device_resources() {
     stroke_cache_.clear();
     thumb_cache_.clear();
+    page_vector_cache_.clear();
+    page_vector_vram_bytes_ = 0;
     image_bitmap_cache_.clear();
     image_vram_bytes_ = 0;
     text_layout_cache_.clear();
@@ -672,6 +674,9 @@ bool D2D1Renderer::resize(uint32_t physical_w, uint32_t physical_h, float dpi) {
 void D2D1Renderer::invalidate_all_caches() {
     stroke_cache_.clear();
     thumb_cache_.clear();
+    page_vector_cache_.clear();
+    page_vector_vram_bytes_ = 0;
+    pending_pdf_uploads_.clear();
     image_bitmap_cache_.clear();
     image_vram_bytes_ = 0;
     text_layout_cache_.clear();
@@ -705,6 +710,13 @@ void D2D1Renderer::invalidate_page_strokes(uint64_t page_id) {
     }
     auto tit = thumb_cache_.find(page_id);
     if (tit != thumb_cache_.end()) tit->second.generation = 0;
+    auto pit = page_vector_cache_.find(page_id);
+    if (pit != page_vector_cache_.end()) {
+        page_vector_vram_bytes_ = (page_vector_vram_bytes_ >= pit->second.vram_bytes)
+            ? (page_vector_vram_bytes_ - pit->second.vram_bytes)
+            : 0u;
+        page_vector_cache_.erase(pit);
+    }
 }
 
 void D2D1Renderer::invalidate_page_thumbnails() {
@@ -1607,11 +1619,14 @@ uint32_t D2D1Renderer::pending_pdf_settle_ms() const noexcept {
     return static_cast<uint32_t>(std::min<uint64_t>(rem, 1000ULL));
 }
 
-void D2D1Renderer::pump_async_pdf_uploads() {
+void D2D1Renderer::pump_async_pdf_uploads(bool scrolling_active) {
     if (in_frame_ || device_lost_ || !d2d_ctx_) return;
     std::vector<PdfAsyncPageResult> ready;
     drain_win32_pdf_async_results(ready);
-    if (ready.empty()) return;
+    for (auto& r : ready) {
+        pending_pdf_uploads_.push_back(std::move(r));
+    }
+    if (pending_pdf_uploads_.empty()) return;
 
     const uint64_t now_tick = GetTickCount64();
     // Strict byte-budget GPU PDF caches (<= 48 MB Base + <= 32 MB HD Detail = <= 80 MB HARD CAP):
@@ -1635,7 +1650,14 @@ void D2D1Renderer::pump_async_pdf_uploads() {
         pdf_detail_cache_.erase(pdf_detail_cache_.begin() + static_cast<ptrdiff_t>(oldest_idx));
     };
 
-    for (auto& item : ready) {
+    // During active scroll/pan, cap GPU bitmap uploads to 1 per frame so a burst of completed
+    // background PDF renders never stalls the UI thread mid-glide!
+    const size_t max_uploads = scrolling_active ? 1u : pending_pdf_uploads_.size();
+    size_t processed = 0;
+    while (!pending_pdf_uploads_.empty() && processed < max_uploads) {
+        PdfAsyncPageResult item = std::move(pending_pdf_uploads_.front());
+        pending_pdf_uploads_.pop_front();
+        ++processed;
         if (item.is_detail) {
             if (!item.ok || item.w == 0 || item.h == 0 || item.bgra.empty()) {
                 continue;
@@ -2032,6 +2054,137 @@ void D2D1Renderer::draw_page_pdf_bg(
     request_win32_pdf_page_crop_async(sha_buf, pdf_ptr, pdf_len, pdf_page_idx, desired_eff_w, req_crop, hwnd_, kWmAppPdfPageReady);
 }
 
+void D2D1Renderer::set_page_cache_policy(bool scrolling_active, uint64_t bypass_page_id, bool bypass_all) {
+    scrolling_active_ = scrolling_active;
+    page_cache_bypass_id_ = bypass_page_id;
+    page_cache_bypass_all_ = bypass_all;
+}
+
+bool D2D1Renderer::prepare_page_cache(
+    SnEngine* engine,
+    size_t page_index,
+    const SnPageInfo& page_info,
+    uint32_t phys_page_w,
+    bool blackboard
+) {
+    if (in_frame_ || device_lost_ || !d2d_ctx_ || !engine) return false;
+    if (page_cache_bypass_all_ || page_info.id == page_cache_bypass_id_) return false;
+
+    // Only bake pages with non-trivial vector weight; light pages render directly in < 0.1ms.
+    const bool heavy = (page_info.stroke_count >= 12) || (page_info.shape_count >= 4) || (page_info.text_count >= 3);
+    if (!heavy) return false;
+
+    // Above 2048px physical width (> ~200% zoom), fall back to direct vector rendering so 200%-800% stays razor-sharp.
+    if (phys_page_w < 128u || phys_page_w > 2048u || page_info.width <= 1.0 || page_info.height <= 1.0) {
+        return false;
+    }
+
+    const uint32_t bw = phys_page_w;
+    const uint32_t bh = std::clamp<uint32_t>(
+        static_cast<uint32_t>(std::round(static_cast<double>(bw) * (page_info.height / page_info.width))),
+        64u,
+        3072u
+    );
+
+    auto it = page_vector_cache_.find(page_info.id);
+    if (it != page_vector_cache_.end() && it->second.bitmap &&
+        it->second.generation == page_info.generation && it->second.blackboard == blackboard) {
+        it->second.last_used = ++page_vector_lru_clock_;
+        if (it->second.w == bw && it->second.h == bh) {
+            return false;
+        }
+        // During active scroll/zoom, reuse a reasonably close resolution cache instead of stalling to re-bake.
+        if (scrolling_active_ && it->second.w * 3u >= bw * 2u && it->second.w * 2u <= bw * 3u) {
+            return false;
+        }
+    }
+
+    constexpr size_t kMaxPageCachePages = 6;
+    constexpr size_t kMaxPageCacheBytes = 48u * 1024u * 1024u;
+    const size_t new_bytes = static_cast<size_t>(bw) * static_cast<size_t>(bh) * 4u;
+    const size_t old_bytes = (it != page_vector_cache_.end()) ? it->second.vram_bytes : 0u;
+
+    while (!page_vector_cache_.empty() &&
+           ((page_vector_cache_.find(page_info.id) == page_vector_cache_.end() &&
+             page_vector_cache_.size() >= kMaxPageCachePages) ||
+            ((page_vector_vram_bytes_ - std::min(page_vector_vram_bytes_, old_bytes)) + new_bytes > kMaxPageCacheBytes))) {
+        auto oldest = page_vector_cache_.end();
+        for (auto cur = page_vector_cache_.begin(); cur != page_vector_cache_.end(); ++cur) {
+            if (cur->first == page_info.id) continue;
+            if (oldest == page_vector_cache_.end() || cur->second.last_used < oldest->second.last_used) {
+                oldest = cur;
+            }
+        }
+        if (oldest == page_vector_cache_.end()) break;
+        page_vector_vram_bytes_ = (page_vector_vram_bytes_ >= oldest->second.vram_bytes)
+            ? (page_vector_vram_bytes_ - oldest->second.vram_bytes)
+            : 0u;
+        page_vector_cache_.erase(oldest);
+    }
+
+    auto& entry = page_vector_cache_[page_info.id];
+    if (!entry.bitmap || entry.w != bw || entry.h != bh) {
+        page_vector_vram_bytes_ = (page_vector_vram_bytes_ >= entry.vram_bytes)
+            ? (page_vector_vram_bytes_ - entry.vram_bytes)
+            : 0u;
+        entry.bitmap.Reset();
+        entry.vram_bytes = 0;
+        D2D1_BITMAP_PROPERTIES1 bp = D2D1::BitmapProperties1(
+            D2D1_BITMAP_OPTIONS_TARGET,
+            D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED),
+            96.0f, 96.0f
+        );
+        if (FAILED(d2d_ctx_->CreateBitmap(D2D1::SizeU(bw, bh), nullptr, 0, &bp, entry.bitmap.GetAddressOf()))) {
+            page_vector_cache_.erase(page_info.id);
+            return false;
+        }
+        entry.w = bw;
+        entry.h = bh;
+        entry.vram_bytes = new_bytes;
+        page_vector_vram_bytes_ += new_bytes;
+    }
+
+    const float sx = static_cast<float>(bw) / static_cast<float>(page_info.width);
+    const float sy = static_cast<float>(bh) / static_cast<float>(page_info.height);
+
+    d2d_ctx_->SetTarget(entry.bitmap.Get());
+    d2d_ctx_->SetDpi(96.0f, 96.0f);
+    d2d_ctx_->SetTransform(D2D1::Matrix3x2F::Identity());
+    d2d_ctx_->BeginDraw();
+    d2d_ctx_->Clear(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f));
+    d2d_ctx_->SetTransform(D2D1::Matrix3x2F::Scale(sx, sy));
+
+    if (page_info.image_count > 0) {
+        draw_page_images(engine, page_index, page_info.id);
+    }
+    if (page_info.shape_count > 0) {
+        draw_page_shapes(engine, page_index, blackboard);
+    }
+    if (page_info.stroke_count > 0) {
+        const SnRect full_q{0.0, 0.0, page_info.width, page_info.height};
+        draw_page_strokes_one_pass(engine, page_index, page_info.id, full_q, blackboard);
+    }
+    if (page_info.text_count > 0) {
+        draw_page_texts(engine, page_index, page_info.id, page_info.generation, blackboard);
+    }
+
+    HRESULT hr = d2d_ctx_->EndDraw();
+    if (hr == D2DERR_RECREATE_TARGET) {
+        log_win32_diag(DiagLevel::Warn, "D2D", "Page cache EndDraw returned D2DERR_RECREATE_TARGET; scheduling device recovery");
+        device_lost_ = true;
+        return false;
+    }
+
+    entry.generation = page_info.generation;
+    entry.blackboard = blackboard;
+    entry.last_used = ++page_vector_lru_clock_;
+
+    d2d_ctx_->SetTarget(backbuffer_bitmap_.Get());
+    d2d_ctx_->SetDpi(dpi_, dpi_);
+    d2d_ctx_->SetTransform(D2D1::Matrix3x2F::Identity());
+    return true;
+}
+
 bool D2D1Renderer::prepare_page_thumbnail(
     SnEngine* engine,
     size_t page_index,
@@ -2192,6 +2345,10 @@ void D2D1Renderer::render_paper_background(
     if (page_info.template_kind != SN_PAPER_BLANK && sp >= (is_thumb ? 3.5f : 5.0f)) {
         d2d_ctx_->PushAxisAlignedClip(to_d2d(pr), D2D1_ANTIALIAS_MODE_ALIASED);
         const float lw = is_thumb ? 0.6f : std::max(0.75f, 1.0f / (dpi_ / 96.0f));
+        const float vis_x0 = is_thumb ? pr.x : std::max(pr.x, 0.0f);
+        const float vis_x1 = is_thumb ? pr.right() : std::min(pr.right(), dip_width());
+        const float vis_y0 = is_thumb ? pr.y : std::max(pr.y, 0.0f);
+        const float vis_y1 = is_thumb ? pr.bottom() : std::min(pr.bottom(), dip_height());
 
         if (page_info.template_kind == SN_PAPER_CORNELL) {
             const float header_y = pr.y + pr.h * 0.12f;
@@ -2199,12 +2356,16 @@ void D2D1Renderer::render_paper_background(
             const float cue_x = pr.x + pr.w * 0.28f;
 
             solid_brush_->SetColor(line_col);
-            for (float y = header_y + sp; y < summary_y - 2.0f; y += sp) {
+            const float c_y0 = std::max(header_y + sp, header_y + sp * std::ceil((vis_y0 - header_y) / sp));
+            const float c_y1 = std::min(summary_y - 2.0f, vis_y1);
+            for (float y = c_y0; y < c_y1; y += sp) {
                 const float sy = std::floor(y) + 0.5f;
                 d2d_ctx_->DrawLine(D2D1::Point2F(cue_x, sy), D2D1::Point2F(pr.right(), sy), solid_brush_.Get(), lw);
             }
             // Subtle summary guide lines
-            for (float y = summary_y + sp; y < pr.bottom() - 4.0f; y += sp) {
+            const float s_y0 = std::max(summary_y + sp, summary_y + sp * std::ceil((vis_y0 - summary_y) / sp));
+            const float s_y1 = std::min(pr.bottom() - 4.0f, vis_y1);
+            for (float y = s_y0; y < s_y1; y += sp) {
                 const float sy = std::floor(y) + 0.5f;
                 d2d_ctx_->DrawLine(D2D1::Point2F(pr.x + 12.0f, sy), D2D1::Point2F(pr.right() - 12.0f, sy), solid_brush_.Get(), lw * 0.85f);
             }
@@ -2221,14 +2382,22 @@ void D2D1Renderer::render_paper_background(
             const float cos30 = 0.8660254f;
             const float tan30 = 0.57735027f;
             const float dx = std::max(4.0f, sp * cos30);
-            for (float x = pr.x + dx; x < pr.right(); x += dx) {
+            const float iso_x0 = std::max(pr.x + dx, pr.x + dx * std::ceil((vis_x0 - pr.x) / dx));
+            for (float x = iso_x0; x < vis_x1; x += dx) {
                 const float sx = std::floor(x) + 0.5f;
-                d2d_ctx_->DrawLine(D2D1::Point2F(sx, pr.y), D2D1::Point2F(sx, pr.bottom()), solid_brush_.Get(), lw);
+                d2d_ctx_->DrawLine(D2D1::Point2F(sx, vis_y0), D2D1::Point2F(sx, vis_y1), solid_brush_.Get(), lw);
             }
             const float dy_span = pr.w * tan30;
-            for (float y0 = pr.y - dy_span; y0 <= pr.bottom() + dy_span; y0 += sp) {
-                d2d_ctx_->DrawLine(D2D1::Point2F(pr.x, y0), D2D1::Point2F(pr.right(), y0 + dy_span), solid_brush_.Get(), lw);
-                d2d_ctx_->DrawLine(D2D1::Point2F(pr.x, y0), D2D1::Point2F(pr.right(), y0 - dy_span), solid_brush_.Get(), lw);
+            const float y_start = pr.y - dy_span;
+            const float k0 = std::max(0.0f, std::floor((vis_y0 - dy_span - y_start) / sp));
+            const float y_end = std::min(pr.bottom() + dy_span, vis_y1 + dy_span);
+            for (float y0 = y_start + k0 * sp; y0 <= y_end; y0 += sp) {
+                if (y0 + dy_span >= vis_y0 && y0 <= vis_y1) {
+                    d2d_ctx_->DrawLine(D2D1::Point2F(pr.x, y0), D2D1::Point2F(pr.right(), y0 + dy_span), solid_brush_.Get(), lw);
+                }
+                if (y0 >= vis_y0 && y0 - dy_span <= vis_y1) {
+                    d2d_ctx_->DrawLine(D2D1::Point2F(pr.x, y0), D2D1::Point2F(pr.right(), y0 - dy_span), solid_brush_.Get(), lw);
+                }
             }
         } else if (page_info.template_kind == SN_PAPER_MUSIC) {
             solid_brush_->SetColor(line_col);
@@ -2242,6 +2411,8 @@ void D2D1Renderer::render_paper_background(
                 for (float top_y = pr.y + std::max(is_thumb ? 8.0f : 28.0f, sp * 1.8f);
                      top_y + staff_h <= pr.bottom() - (is_thumb ? 4.0f : 18.0f);
                      top_y += staff_stride) {
+                    if (top_y + staff_h < vis_y0) continue;
+                    if (top_y > vis_y1) break;
                     for (int k = 0; k < 5; ++k) {
                         const float ly = std::floor(top_y + static_cast<float>(k) * line_gap) + 0.5f;
                         d2d_ctx_->DrawLine(D2D1::Point2F(x0, ly), D2D1::Point2F(x1, ly), solid_brush_.Get(), lw);
@@ -2251,21 +2422,27 @@ void D2D1Renderer::render_paper_background(
         } else {
             solid_brush_->SetColor(line_col);
             if (page_info.template_kind == SN_PAPER_RULED || page_info.template_kind == SN_PAPER_GRID) {
-                for (float y = pr.y + sp; y < pr.bottom(); y += sp) {
+                const float y_first = pr.y + sp * std::max(1.0f, std::ceil((vis_y0 - pr.y) / sp));
+                for (float y = y_first; y < vis_y1; y += sp) {
                     const float sy = std::floor(y) + 0.5f;
-                    d2d_ctx_->DrawLine(D2D1::Point2F(pr.x, sy), D2D1::Point2F(pr.right(), sy), solid_brush_.Get(), lw);
+                    d2d_ctx_->DrawLine(D2D1::Point2F(vis_x0, sy), D2D1::Point2F(vis_x1, sy), solid_brush_.Get(), lw);
                 }
             }
             if (page_info.template_kind == SN_PAPER_GRID) {
-                for (float x = pr.x + sp; x < pr.right(); x += sp) {
+                const float x_first = pr.x + sp * std::max(1.0f, std::ceil((vis_x0 - pr.x) / sp));
+                for (float x = x_first; x < vis_x1; x += sp) {
                     const float sx = std::floor(x) + 0.5f;
-                    d2d_ctx_->DrawLine(D2D1::Point2F(sx, pr.y), D2D1::Point2F(sx, pr.bottom()), solid_brush_.Get(), lw);
+                    d2d_ctx_->DrawLine(D2D1::Point2F(sx, vis_y0), D2D1::Point2F(sx, vis_y1), solid_brush_.Get(), lw);
                 }
             }
             if (page_info.template_kind == SN_PAPER_DOTTED && !is_thumb) {
                 const float r = clamp_f(static_cast<float>(zoom) * 1.15f, 0.8f, 2.5f);
-                for (float y = pr.y + sp; y < pr.bottom(); y += sp) {
-                    for (float x = pr.x + sp; x < pr.right(); x += sp) {
+                const float y_first = pr.y + sp * std::max(1.0f, std::ceil((vis_y0 - r - pr.y) / sp));
+                const float x_first = pr.x + sp * std::max(1.0f, std::ceil((vis_x0 - r - pr.x) / sp));
+                const float y_limit = std::min(pr.bottom(), vis_y1 + r);
+                const float x_limit = std::min(pr.right(), vis_x1 + r);
+                for (float y = y_first; y < y_limit; y += sp) {
+                    for (float x = x_first; x < x_limit; x += sp) {
                         d2d_ctx_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(x, y), r, r), solid_brush_.Get());
                     }
                 }
@@ -2356,31 +2533,52 @@ void D2D1Renderer::draw_page(
         );
     }
 
-    // Layer 1: PictureLayer (lossless pasted screenshots/images strictly behind ink!)
-    if (page_info.image_count > 0) {
-        draw_page_images(engine, page_index, page_info.id);
-    }
-
-    // Layer 1.5: ShapeLayer (14 editable STEM + 3D Shapes with dashed hidden edges!)
-    if (page_info.shape_count > 0) {
-        draw_page_shapes(engine, page_index, blackboard);
-    }
-
-    // Layer 2 & 3: Single R-Tree meta pass -> GPU cache hit skips all Rust point math!
-    if (page_info.stroke_count > 0) {
-        const double vis_min_x = std::max(0.0, (static_cast<double>(canvas_left) - static_cast<double>(tl.x)) / camera.zoom - 16.0);
-        const double vis_min_y = std::max(0.0, (static_cast<double>(toolbar_h) - static_cast<double>(tl.y)) / camera.zoom - 16.0);
-        const double vis_max_x = std::min(page_info.width, (static_cast<double>(dip_width()) - static_cast<double>(tl.x)) / camera.zoom + 16.0);
-        const double vis_max_y = std::min(page_info.height, (static_cast<double>(dip_height()) - static_cast<double>(tl.y)) / camera.zoom + 16.0);
-        if (vis_max_x > vis_min_x && vis_max_y > vis_min_y) {
-            const SnRect vis_q{vis_min_x, vis_min_y, vis_max_x, vis_max_y};
-            draw_page_strokes_one_pass(engine, page_index, page_info.id, vis_q, blackboard);
+    // Fast Path: Phase-1 baked dry-vector page bitmap (1 DrawBitmap instead of 1,000+ DrawInk/PushLayer calls!)
+    const uint32_t page_phys_w = static_cast<uint32_t>(std::round(page_rect.w * (dpi_ / 96.0f)));
+    bool drew_from_page_cache = false;
+    if (!page_cache_bypass_all_ && page_info.id != page_cache_bypass_id_ &&
+        page_phys_w >= 128u && page_phys_w <= 2048u) {
+        auto pit = page_vector_cache_.find(page_info.id);
+        if (pit != page_vector_cache_.end() && pit->second.bitmap &&
+            pit->second.generation == page_info.generation && pit->second.blackboard == blackboard &&
+            (pit->second.w == page_phys_w ||
+             (scrolling_active_ && pit->second.w * 3u >= page_phys_w * 2u && pit->second.w * 2u <= page_phys_w * 3u))) {
+            pit->second.last_used = ++page_vector_lru_clock_;
+            const D2D1_RECT_F dest = D2D1::RectF(
+                0.0f, 0.0f, static_cast<float>(page_info.width), static_cast<float>(page_info.height)
+            );
+            d2d_ctx_->DrawBitmap(pit->second.bitmap.Get(), dest, 1.0f, D2D1_INTERPOLATION_MODE_LINEAR);
+            drew_from_page_cache = true;
         }
     }
 
-    // Layer 4: TextLayer (Cached DirectWrite vector UTF-8 TextBox entities!)
-    if (page_info.text_count > 0) {
-        draw_page_texts(engine, page_index, page_info.id, page_info.generation, blackboard);
+    if (!drew_from_page_cache) {
+        // Layer 1: PictureLayer (lossless pasted screenshots/images strictly behind ink!)
+        if (page_info.image_count > 0) {
+            draw_page_images(engine, page_index, page_info.id);
+        }
+
+        // Layer 1.5: ShapeLayer (14 editable STEM + 3D Shapes with dashed hidden edges!)
+        if (page_info.shape_count > 0) {
+            draw_page_shapes(engine, page_index, blackboard);
+        }
+
+        // Layer 2 & 3: Single R-Tree meta pass -> GPU cache hit skips all Rust point math!
+        if (page_info.stroke_count > 0) {
+            const double vis_min_x = std::max(0.0, (static_cast<double>(canvas_left) - static_cast<double>(tl.x)) / camera.zoom - 16.0);
+            const double vis_min_y = std::max(0.0, (static_cast<double>(toolbar_h) - static_cast<double>(tl.y)) / camera.zoom - 16.0);
+            const double vis_max_x = std::min(page_info.width, (static_cast<double>(dip_width()) - static_cast<double>(tl.x)) / camera.zoom + 16.0);
+            const double vis_max_y = std::min(page_info.height, (static_cast<double>(dip_height()) - static_cast<double>(tl.y)) / camera.zoom + 16.0);
+            if (vis_max_x > vis_min_x && vis_max_y > vis_min_y) {
+                const SnRect vis_q{vis_min_x, vis_min_y, vis_max_x, vis_max_y};
+                draw_page_strokes_one_pass(engine, page_index, page_info.id, vis_q, blackboard);
+            }
+        }
+
+        // Layer 4: TextLayer (Cached DirectWrite vector UTF-8 TextBox entities!)
+        if (page_info.text_count > 0) {
+            draw_page_texts(engine, page_index, page_info.id, page_info.generation, blackboard);
+        }
     }
 
     d2d_ctx_->SetTransform(prev);

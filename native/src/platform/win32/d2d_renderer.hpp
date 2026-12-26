@@ -14,6 +14,7 @@
 #include <dxgi1_5.h>
 #include <wrl/client.h>
 
+#include <deque>
 #include <unordered_map>
 
 #include "swiftnote/renderer.hpp"
@@ -41,8 +42,17 @@ public:
     void reset_wet_ink() override;
     std::string take_last_pdf_error() override;
 
-    void     pump_async_pdf_uploads() override;
+    void     pump_async_pdf_uploads(bool scrolling_active = false) override;
+    bool     has_pending_pdf_uploads() const noexcept override { return !pending_pdf_uploads_.empty(); }
     uint32_t pending_pdf_settle_ms() const noexcept override;
+    void     set_page_cache_policy(bool scrolling_active, uint64_t bypass_page_id, bool bypass_all) override;
+    bool     prepare_page_cache(
+        SnEngine* engine,
+        size_t page_index,
+        const SnPageInfo& page_info,
+        uint32_t phys_page_w,
+        bool blackboard
+    ) override;
     bool prepare_page_thumbnail(
         SnEngine* engine,
         size_t page_index,
@@ -196,6 +206,18 @@ private:
         uint64_t             last_used = 0;
     };
 
+    // Bounded LRU GPU cache for baked dry-vector page layers (Images + Shapes + Dry Ink + Text, <= 48 MB).
+    // Turns 1,000+ per-frame DrawInk/PushLayer calls into a single DrawBitmap during smooth scrolling!
+    struct PageVectorCacheEntry {
+        ComPtr<ID2D1Bitmap1> bitmap;
+        uint64_t             generation = 0;
+        bool                 blackboard = false;
+        uint32_t             w = 0;
+        uint32_t             h = 0;
+        size_t               vram_bytes = 0;
+        uint64_t             last_used = 0;
+    };
+
     // Bounded byte-budget LRU GPU cache for lazy PDF background pages (<= 48 MB, max 8 pages)
     struct PdfGpuCacheEntry {
         ComPtr<ID2D1Bitmap1> bitmap;
@@ -332,6 +354,13 @@ private:
     uint64_t                                                stroke_lru_clock_ = 0;
     std::unordered_map<uint64_t, PageThumbCache>            thumb_cache_;
     uint64_t                                                thumb_lru_clock_ = 0;
+    std::unordered_map<uint64_t, PageVectorCacheEntry>      page_vector_cache_;
+    size_t                                                  page_vector_vram_bytes_ = 0;
+    uint64_t                                                page_vector_lru_clock_ = 0;
+    bool                                                    scrolling_active_ = false;
+    uint64_t                                                page_cache_bypass_id_ = 0;
+    bool                                                    page_cache_bypass_all_ = false;
+    std::deque<PdfAsyncPageResult>                          pending_pdf_uploads_;
     std::unordered_map<uint64_t, CachedImageBitmap>         image_bitmap_cache_;
     size_t                                                  image_vram_bytes_ = 0;
     uint64_t                                                image_lru_clock_ = 0;

@@ -188,6 +188,7 @@ public:
     [[nodiscard]] bool     needs_continuous_animation() const noexcept;
     [[nodiscard]] uint32_t next_idle_wait_ms() const noexcept;
     [[nodiscard]] bool     is_active_inking() const noexcept;
+    [[nodiscard]] bool     is_scrolling_active() const noexcept;
 
 private:
     [[nodiscard]] bool    is_floating_pill() const noexcept;

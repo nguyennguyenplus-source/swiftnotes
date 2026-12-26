@@ -26,10 +26,30 @@ public:
     virtual void        reset_wet_ink() = 0;
     virtual std::string take_last_pdf_error() { return {}; }
 
-    // Phase 1 (MUST be called BEFORE begin_frame): uploads ready async PDF bitmaps & updates thumbnails.
-    virtual void     pump_async_pdf_uploads() {}
+    // Phase 1 (MUST be called BEFORE begin_frame): uploads ready async PDF bitmaps, bakes heavy page caches & updates thumbnails.
+    virtual void     pump_async_pdf_uploads(bool scrolling_active = false) { (void)scrolling_active; }
+    virtual bool     has_pending_pdf_uploads() const noexcept { return false; }
     // Remaining ms until a deferred post-zoom/pan HD PDF crop should fire (0xFFFFFFFFu = idle, 0% CPU).
     virtual uint32_t pending_pdf_settle_ms() const noexcept { return 0xFFFFFFFFu; }
+    virtual void     set_page_cache_policy(bool scrolling_active, uint64_t bypass_page_id, bool bypass_all) {
+        (void)scrolling_active;
+        (void)bypass_page_id;
+        (void)bypass_all;
+    }
+    virtual bool     prepare_page_cache(
+        SnEngine* engine,
+        size_t page_index,
+        const SnPageInfo& page_info,
+        uint32_t phys_page_w,
+        bool blackboard
+    ) {
+        (void)engine;
+        (void)page_index;
+        (void)page_info;
+        (void)phys_page_w;
+        (void)blackboard;
+        return false;
+    }
     virtual bool prepare_page_thumbnail(
         SnEngine* engine,
         size_t page_index,

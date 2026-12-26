@@ -1457,6 +1457,7 @@ bool SwiftNoteApp::needs_continuous_animation() const noexcept {
     if (active_drawing_ && dwell_armed_ && !hold_shape_locked_) return true;
     if (shape_pulse_until_ms_ > now) return true;
     if (!laser_trail_.empty()) return true;
+    if (renderer_ && renderer_->has_pending_pdf_uploads()) return true;
     return false;
 }
 
@@ -1497,6 +1498,13 @@ bool SwiftNoteApp::is_active_inking() const noexcept {
            active_spacer_ ||
            active_img_handle_ != ImageHandle::None || active_obj_handle_ != ImageHandle::None ||
            marquee_active_ || shape_creating_ || text_creating_;
+}
+
+bool SwiftNoteApp::is_scrolling_active() const noexcept {
+    const double stop_vel = 6.0 / std::max(0.25, camera_.zoom);
+    return smooth_scroll_active_ || wheel_smooth_active_ || split_wheel_active_ ||
+           panning_ || split_panning_ || dragging_scrollbar_ ||
+           std::abs(scroll_vel_x_) > stop_vel || std::abs(scroll_vel_y_) > stop_vel;
 }
 
 bool SwiftNoteApp::hit_test_ruler(double cx, double cy, bool& on_rotate_handle) const {
@@ -4315,8 +4323,51 @@ void SwiftNoteApp::render_frame() {
     const bool bb = is_blackboard();
     const UiTheme thm = current_ui_theme();
 
-    // ---- PHASE 1: Offscreen GPU Uploads & Thumbnail Sync (STRICTLY BEFORE begin_frame!) ----
-    renderer_->pump_async_pdf_uploads();
+    // ---- PHASE 1: Offscreen GPU Uploads, Dry-Page Cache & Thumbnail Sync (STRICTLY BEFORE begin_frame!) ----
+    const bool scrolling_active = is_scrolling_active();
+    renderer_->pump_async_pdf_uploads(scrolling_active);
+
+    uint64_t cache_bypass_page_id = 0;
+    int32_t sel_pidx = -1;
+    if (sn_selection_get_bounds(engine_, &sel_pidx, nullptr, nullptr) && sel_pidx >= 0) {
+        SnPageInfo sel_pi{};
+        if (sn_doc_get_page_info(engine_, static_cast<size_t>(sel_pidx), &sel_pi)) {
+            cache_bypass_page_id = sel_pi.id;
+        }
+    } else if (text_edit_active_ && text_edit_page_ >= 0) {
+        SnPageInfo te_pi{};
+        if (sn_doc_get_page_info(engine_, static_cast<size_t>(text_edit_page_), &te_pi)) {
+            cache_bypass_page_id = te_pi.id;
+        }
+    }
+    const bool cache_bypass_all = audio_playing_;
+    renderer_->set_page_cache_policy(scrolling_active, cache_bypass_page_id, cache_bypass_all);
+
+    const float top_p1 = canvas_top_y();
+    const size_t p1_page_count = sn_doc_page_count(engine_);
+    if (!is_active_inking() && !cache_bypass_all && p1_page_count > 0) {
+        const double vis_top_y = camera_.scroll_y - 80.0 / std::max(0.1, camera_.zoom);
+        const double vis_bot_y = camera_.scroll_y + static_cast<double>(std::max(1.0f, viewport_h_ - top_p1) + 80.0f) / std::max(0.1, camera_.zoom);
+        const int32_t first_guess = sn_doc_page_index_at_y(engine_, vis_top_y);
+        const size_t start_i = static_cast<size_t>(std::max<int32_t>(0, first_guess - 1));
+        const float dpi_scale = renderer_->dpi() / 96.0f;
+        int baked_pages = 0;
+        for (size_t i = start_i; i < p1_page_count; ++i) {
+            SnPageInfo pi{};
+            if (!sn_doc_get_page_info(engine_, i, &pi)) continue;
+            if (pi.offset_y > vis_bot_y) break;
+            if (pi.id == cache_bypass_page_id) continue;
+            const uint32_t phys_pw = static_cast<uint32_t>(std::round(pi.width * camera_.zoom * static_cast<double>(dpi_scale)));
+            if (renderer_->prepare_page_cache(engine_, i, pi, phys_pw, bb)) {
+                ++baked_pages;
+                if (baked_pages >= 1) {
+                    if (host_.request_redraw) host_.request_redraw();
+                    break;
+                }
+            }
+        }
+    }
+
     if (!focus_mode_ && sidebar_visual_w_ > 1.0f && !active_drawing_) {
         prepare_sidebar_thumbnails();
     }
