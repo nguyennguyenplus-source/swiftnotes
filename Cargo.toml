@@ -47,7 +47,7 @@ gtk4 = { version = "0.9", features = ["v4_14"] }
 libadwaita = { version = "0.7", features = ["v1_5"] }
 
 proptest = "1"
-rstest = "0.24"
+rstest = "0.29"
 criterion = { version = "0.5", features = ["html_reports"] }
 
 [workspace.lints.rust]
