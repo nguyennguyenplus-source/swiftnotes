@@ -1,0 +1,20 @@
+{
+  "name": "swiftnotes-landing",
+  "private": true,
+  "version": "0.9.11",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "@fontsource/be-vietnam-pro": "^5.1.0",
+    "@fontsource/jetbrains-mono": "^5.1.1",
+    "gsap": "^3.12.7"
+  },
+  "devDependencies": {
+    "typescript": "^5.7.2",
+    "vite": "^6.1.0"
+  }
+}

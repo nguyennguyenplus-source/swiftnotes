@@ -21,7 +21,7 @@ A native, ultra-low-latency handwriting and PDF study app built from scratch in 
 
 **English** | [Tiếng Việt](README.vi.md)
 
-[Download](#download--quick-start) · [Features](#features) · [Formats](#supported-formats) · [Shortcuts](#keyboard-shortcuts) · [Roadmap](#roadmap--known-limitations) · [FAQ](#faq) · [Feedback](#feedback--bug-reports)
+[Official Website](https://nguyennguyenplus-source.github.io/swiftnotes/en.html) · [Download](#download--quick-start) · [Features](#features) · [Formats](#supported-formats) · [Shortcuts](#keyboard-shortcuts) · [Roadmap](#roadmap--known-limitations) · [FAQ](#faq) · [Feedback](#feedback--bug-reports)
 
 <br>
 

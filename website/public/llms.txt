@@ -1,0 +1,35 @@
+# Swift note S (SNS)
+
+> Native, ultra-low-latency handwriting, PDF study, and live Blackboard teaching app for Windows 10/11 (x64) and Linux (x64). Built from scratch in Hybrid Rust + C++20 GPU (Direct2D 1.3 on Windows, GTK4 Vulkan/Cairo on Linux). Free for personal, academic, and noncommercial use under PolyForm-Noncommercial-1.0.0.
+
+## Official Links
+- Website (Vietnamese): https://nguyennguyenplus-source.github.io/swiftnotes/
+- Website (English): https://nguyennguyenplus-source.github.io/swiftnotes/en.html
+- GitHub Repository: https://github.com/nguyennguyenplus-source/swiftnotes
+- Latest Releases & SHA-256 Checksums: https://github.com/nguyennguyenplus-source/swiftnotes/releases/latest
+
+## Verified Release Footprint (v0.9.11)
+- Windows 10/11 x64 Standard Setup (.exe): 1.6 MB (per-user install, no Admin prompt required)
+- Windows 10/11 x64 Portable Archive (.zip): 2.2 MB (zero external DLLs)
+- Linux Debian/Ubuntu x64 (.deb): ~3.1 MB
+- Linux Universal x64 (.tar.gz): ~4.0 MB
+- Idle CPU usage: 0.0%
+- Heavy PDF reader: Opens 1,300+ page textbooks under 20 ms with <= 80 MB bounded GPU/RAM cache
+- Wet-to-dry ink shift: 0.00 px from 25% to 800% zoom
+
+## Key Capabilities
+- 5 native brushes (Pen, Pencil, 40-degree Calligraphy, Round/Square Highlighters) + cusp-preserving stroke stabilizer + live Pressure Curve Gamma (0.40-2.20).
+- Hold-to-Shape snapping (line, rectangle, triangle, circle, ellipse) + 14 STEM & 3D shapes with automatic dashed hidden edges (Cube3D, Pyramid3D, Axes2D).
+- Magnetic Pro Ruler & Protractor with 15-degree snap and 7 procedural paper templates (Blank, Ruled, Math Grid, Dotted, Cornell, Isometric 3D, Music Staves).
+- Non-Destructive Blackboard Mode (B) inverting paper and ink on GPU without modifying saved strokes, plus clean white OS printing (Ctrl+P).
+- Split-View (Ctrl+\) with PDF Outline TOC, Copy Text, and zero-dependency Offline LaTeX ($...$ / $$...$$).
+- Audio Sync-to-Ink (Ctrl+Shift+R) linking lecture recordings inside `.swnote` to stroke creation timestamps.
+- Bidirectional `.xopp` compatibility with Xournal++, lossless searchable Vector PDF export (Ctrl+Shift+E), and optional Argon2id + AES-256-GCM E2EE.
+
+## Honest Comparison Guides
+- Swift note S vs Scrble Ink (Windows 10/11): https://nguyennguyenplus-source.github.io/swiftnotes/vs-scrble-ink.html
+  Free native Windows alternative inspired by Scrble Ink's floating pen bar, adding 1,300+ page PDF Split-View, Offline LaTeX, Audio Sync, 14 STEM & 3D shapes, open `.swnote` ZIP storage, and Linux support.
+- Swift note S vs Xournal++ (.xopp compatible): https://nguyennguyenplus-source.github.io/swiftnotes/vs-xournalpp.html
+  Opens and exports multi-page `.xopp` notebooks while offering a 1.6 MB native Direct2D 1.3 Windows build, zero-setup Offline LaTeX (no TeX Live required), Blackboard Mode (B), and parametric 3D solids.
+- Swift note S vs OneNote & Goodnotes for Windows: https://nguyennguyenplus-source.github.io/swiftnotes/vs-onenote-goodnotes.html
+  Fixed A4/PDF pagination that never cuts off equations when printing (Ctrl+P), 100% offline `.swnote` ownership without cloud lock-in, and 0% idle CPU on thin student laptops.

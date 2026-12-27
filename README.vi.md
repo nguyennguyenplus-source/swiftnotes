@@ -21,7 +21,7 @@
 
 [English](README.md) | **Tiếng Việt**
 
-[Tải về](#tải-về--bắt-đầu-nhanh) · [Tính năng](#tính-năng-nổi-bật) · [Định dạng hỗ trợ](#định-dạng-hỗ-trợ) · [Phím tắt](#phím-tắt) · [Lộ trình](#lộ-trình--giới-hạn-hiện-tại) · [Hỏi đáp](#hỏi-đáp-thường-gặp) · [Góp ý & Báo lỗi](#góp-ý--báo-lỗi)
+[Trang chủ Website](https://nguyennguyenplus-source.github.io/swiftnotes/) · [Tải về](#tải-về--bắt-đầu-nhanh) · [Tính năng](#tính-năng-nổi-bật) · [Định dạng hỗ trợ](#định-dạng-hỗ-trợ) · [Phím tắt](#phím-tắt) · [Lộ trình](#lộ-trình--giới-hạn-hiện-tại) · [Hỏi đáp](#hỏi-đáp-thường-gặp) · [Góp ý & Báo lỗi](#góp-ý--báo-lỗi)
 
 <br>
 

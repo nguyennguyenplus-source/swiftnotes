@@ -1,0 +1,959 @@
+<!doctype html>
+<html lang="en" data-page-locale="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Swift note S — Native Handwriting &amp; PDF Study App for Windows &amp; Linux</title>
+    <meta
+      name="description"
+      content="Swift note S is a native Windows 10/11 &amp; Linux handwriting and PDF study app. Free alternative to Scrble Ink with .xopp compatibility for Xournal++, 1.6 MB installer, 1,300+ page PDFs, Blackboard Mode, and Offline LaTeX."
+    />
+    <link rel="canonical" href="https://nguyennguyenplus-source.github.io/swiftnotes/en.html" />
+    <link rel="alternate" hreflang="vi" href="https://nguyennguyenplus-source.github.io/swiftnotes/" />
+    <link rel="alternate" hreflang="en" href="https://nguyennguyenplus-source.github.io/swiftnotes/en.html" />
+    <link rel="alternate" hreflang="x-default" href="https://nguyennguyenplus-source.github.io/swiftnotes/en.html" />
+    <meta name="theme-color" content="#f4f6fa" />
+    <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
+    <meta property="og:site_name" content="Swift note S" />
+    <meta property="og:locale" content="en_US" />
+    <meta property="og:locale:alternate" content="vi_VN" />
+    <meta property="og:title" content="Swift note S — Native 240Hz Handwriting, 1,300+ Page PDF &amp; Blackboard Teaching App" />
+    <meta
+      property="og:description"
+      content="Native Rust + C++20 handwriting workspace for Windows &amp; Linux (1.6 MB). Free Scrble Ink alternative, opens Xournal++ .xopp files, Offline LaTeX, and Audio Sync-to-Ink."
+    />
+    <meta property="og:type" content="website" />
+    <meta property="og:url" content="https://nguyennguyenplus-source.github.io/swiftnotes/en.html" />
+    <meta property="og:image" content="https://nguyennguyenplus-source.github.io/swiftnotes/assets/screenshots/hero-waveguides-light.png" />
+    <meta property="og:image:width" content="1664" />
+    <meta property="og:image:height" content="961" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="Swift note S — Native Handwriting &amp; PDF Study App (1.6 MB)" />
+    <meta
+      name="twitter:description"
+      content="Handwriting notes, 1,300+ page PDFs, Blackboard teaching, and .xopp compatibility on Windows &amp; Linux."
+    />
+    <meta name="twitter:image" content="https://nguyennguyenplus-source.github.io/swiftnotes/assets/screenshots/hero-waveguides-light.png" />
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@graph": [
+          {
+            "@type": "WebSite",
+            "name": "Swift note S",
+            "url": "https://nguyennguyenplus-source.github.io/swiftnotes/",
+            "inLanguage": ["vi", "en"]
+          },
+          {
+            "@type": "SoftwareApplication",
+            "name": "Swift note S",
+            "alternateName": ["SNS", "SwiftNoteS"],
+            "applicationCategory": "ProductivityApplication",
+            "applicationSubCategory": "Handwriting & PDF Annotation Software",
+            "operatingSystem": "Windows 10, Windows 11, Linux x64",
+            "softwareVersion": "0.9.11",
+            "fileSize": "1.6MB",
+            "isAccessibleForFree": true,
+            "license": "https://polyformproject.org/licenses/noncommercial/1.0.0/",
+            "downloadUrl": "https://github.com/nguyennguyenplus-source/swiftnotes/releases/latest",
+            "url": "https://nguyennguyenplus-source.github.io/swiftnotes/",
+            "screenshot": "https://nguyennguyenplus-source.github.io/swiftnotes/assets/screenshots/hero-waveguides-light.png",
+            "featureList": [
+              "240Hz+ stylus ink with Direct2D 1.3 GPU rendering",
+              "1,300+ page PDF reader with Split-View and Outline TOC",
+              "Non-Destructive Blackboard Mode (B) and Laser Pointer for online teaching",
+              "Bidirectional Xournal++ (.xopp) import and export",
+              "Zero-dependency Offline LaTeX ($...$) and Audio Sync-to-Ink",
+              "14 STEM & 3D shapes with automatic dashed hidden edges"
+            ],
+            "offers": {
+              "@type": "Offer",
+              "price": "0",
+              "priceCurrency": "USD"
+            }
+          },
+          {
+            "@type": "FAQPage",
+            "mainEntity": [
+              {
+                "@type": "Question",
+                "name": "How does Swift note S compare to Scrble Ink and Xournal++?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "Swift note S miễn phí cho học tập và giảng dạy (PolyForm NC 1.0.0), chạy thuần gốc bằng Rust + C++20 Direct2D 1.3 trên Windows (bộ cài 1.6 MB) và bổ sung đọc PDF 1.300+ trang, Split-View, Offline LaTeX, thu âm đồng bộ nét viết, hình khối 3D có cạnh khuất nét đứt và mở trực tiếp tệp .xopp của Xournal++."
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "Can I open existing Xournal++ .xopp notebooks and large PDF textbooks?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "Có. Bạn có thể kéo thả trực tiếp tệp .xopp vào Swift note S để mở, chỉnh sửa hoặc lưu ngược lại định dạng .xopp. Giáo trình PDF trên 1.300 trang được nạp tức thì với bộ nhớ đệm giới hạn dưới 80 MB."
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "Does it work with Surface Pen, Wacom, Huion, and XP-Pen tablets?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "Có. Trên Windows 10/11, ứng dụng nhận tín hiệu bút thô ở tần số 240Hz+ với lực nhấn và độ nghiêng đầy đủ cho Surface Pen, Wacom, Huion, XP-Pen và màn hình cảm ứng."
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "How is it suited for online teaching on Zoom, Google Meet, or Microsoft Teams?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "Nhấn phím B để chuyển sang Bảng Đen phấn trắng dịu mắt, dùng Đèn Laser (phím P) chỉ bài, chèn hình khối 3D nét đứt tự động và nhấn Ctrl+P để in handout nền trắng sạch mực."
+                }
+              }
+            ]
+          }
+        ]
+      }
+    </script>
+    <link rel="stylesheet" href="./src/styles/tokens.css" />
+    <link rel="stylesheet" href="./src/styles/base.css" />
+    <link rel="stylesheet" href="./src/styles/sections.css" />
+  </head>
+  <body>
+    <a class="skip-link" href="#main-content" data-i18n="skipToContent">Bỏ qua đến nội dung chính</a>
+
+    <header class="site-header">
+      <div class="container header-inner">
+        <a class="brand" href="#top">
+          <svg class="brand-mark" viewBox="0 0 1008 1008" aria-hidden="true">
+            <rect x="24" y="24" width="960" height="960" rx="224" fill="#18191F" stroke="#363B47" stroke-width="18" />
+            <g transform="translate(100.8, 100.8) scale(0.80)">
+              <path
+                fill="#FFFFFF"
+                d="M488.060669,815.090149 C443.428314,844.972900 396.805328,870.240540 346.248566,887.694458 C316.690643,897.898865 286.438843,905.134766 254.911560,905.054138 C243.388351,905.024719 232.033752,903.310974 221.151108,899.112671 C194.632263,888.882141 186.533066,861.675354 189.229034,841.586975 C192.231720,819.212891 203.202728,800.488892 217.107880,783.283813 C241.113708,753.580811 270.605408,729.945312 301.428497,707.886536 C346.078552,675.932312 393.259644,648.057861 441.628601,622.179382 C462.924896,610.785461 484.507568,599.926880 505.961578,588.828003 C507.138550,588.219116 508.408905,587.742493 509.185303,586.350830 C508.226257,583.912903 505.902863,582.782227 503.896271,581.451416 C481.821289,566.810669 459.608215,552.376038 437.633606,537.586792 C420.479614,526.041870 403.692596,513.958069 390.069641,498.138214 C368.947449,473.609680 365.018951,446.379211 377.645721,416.703766 C387.463043,393.631104 403.115540,374.560181 420.016449,356.524719 C458.017487,315.972656 501.231689,281.532104 546.568726,249.619354 C594.290100,216.028259 642.936279,183.921051 695.009338,157.358383 C716.987244,146.147385 739.392517,135.831894 763.612000,130.287598 C777.551758,127.096542 791.556702,126.001656 805.479370,130.693054 C821.275146,136.015594 829.960999,148.309311 830.403564,164.896637 C830.726501,176.997589 827.213013,187.914841 821.656921,198.317215 C809.903992,220.321625 794.597473,239.886810 779.247070,259.406311 C757.420532,287.160797 733.473328,313.232605 713.360901,342.345886 C706.239197,352.654724 699.968750,363.384155 696.462219,375.584442 C694.404419,382.744293 689.014709,385.589813 681.730408,383.738953 C672.188416,381.314453 665.848267,375.024048 661.605347,366.387573 C654.294495,351.505859 657.232910,336.775513 662.686584,322.285645 C669.743164,303.537079 680.957153,287.159210 693.001892,271.354095 C706.029236,254.259491 719.287659,237.341080 732.415955,220.323212 C733.396545,219.052078 734.884277,218.018753 734.842346,215.798279 C732.433472,214.763840 730.450073,216.264771 728.442810,217.101547 C705.155029,226.809937 683.266235,239.195587 661.756897,252.265335 C627.711487,272.952332 594.563782,294.998688 562.625854,318.821899 C533.765015,340.349945 505.368042,362.444183 480.764771,388.952332 C471.308563,399.140717 462.882202,410.027435 457.299652,422.911377 C450.472351,438.667908 452.479950,453.090515 463.586243,466.197388 C474.517700,479.097992 488.585114,488.119598 502.462799,497.331848 C527.717346,514.096252 553.705505,529.847107 576.010925,550.655640 C578.858154,553.311768 580.924011,551.376160 583.147766,550.255981 C609.484253,536.989014 635.940063,523.971313 662.984497,512.194885 C703.191833,494.686737 744.090149,479.104156 786.657043,468.229462 C789.883301,467.405304 793.143555,466.697784 796.411743,466.057495 C801.286621,465.102417 805.723328,466.257324 809.527283,469.395172 C815.370728,474.215149 815.160400,481.111115 808.883911,485.267548 C800.226685,491.000458 790.560791,494.801514 781.067444,498.825562 C749.476501,512.216248 717.740967,525.265625 686.386780,539.212524 C660.055725,550.924988 633.854919,562.917419 607.974182,575.598267 C601.158875,578.937561 600.709412,580.112488 604.431946,586.612976 C612.692932,601.038757 619.035828,616.119385 621.361450,632.728821 C624.332947,653.950439 619.798523,673.773010 610.387756,692.689758 C597.423340,718.749634 578.319336,740.057251 557.545166,759.950134 C536.200500,780.389282 512.927368,798.473145 488.060669,815.090149 M507.439270,627.013428 C498.118866,632.188965 488.776672,637.325684 479.481964,642.547058 C447.954834,660.257629 416.830902,678.645081 386.605164,698.510071 C353.823975,720.054626 322.525391,743.549866 294.299713,770.873291 C278.828918,785.849609 264.451691,801.839478 254.388031,821.169983 C251.919464,825.911743 249.662018,830.778320 249.330048,836.210022 C249.004379,841.538635 251.490936,844.426147 256.761566,844.862793 C261.415100,845.248352 266.076843,845.121826 270.702728,844.264465 C290.617737,840.573364 309.679443,834.052979 328.358887,826.445129 C385.465302,803.186462 437.721191,771.892578 484.011627,731.026611 C503.688416,713.655579 521.848938,694.842651 534.033142,671.136108 C542.942383,653.801697 544.983337,636.070923 537.279541,617.679810 C535.573120,613.606079 533.440796,612.904358 529.645020,615.049316 C522.540222,619.064148 515.279419,622.802979 507.439270,627.013428 z"
+              />
+            </g>
+          </svg>
+          <span>Swift note S</span>
+          <span class="brand-version" id="header-version">v0.9.11</span>
+        </a>
+
+        <nav class="nav-links" aria-label="Primary">
+          <a href="#ink-bench" data-i18n="nav.bench">Viết thử</a>
+          <a href="#for-whom" data-i18n="nav.personas">Dành cho ai</a>
+          <a href="#story-stage" data-i18n="nav.story">Hành trình</a>
+          <a href="#tools" data-i18n="nav.tools">Bộ công cụ</a>
+          <a href="#architecture" data-i18n="nav.speed">Tốc độ &amp; Pin</a>
+        </nav>
+
+        <div class="header-actions">
+          <div class="lang-switch" role="group" aria-label="Language">
+            <button type="button" class="lang-btn is-active" data-lang-btn="en" aria-pressed="true">EN</button>
+            <button type="button" class="lang-btn" data-lang-btn="vi" aria-pressed="false">VI</button>
+          </div>
+          <a
+            class="btn btn-ghost btn-sm btn-header-gh"
+            href="https://github.com/nguyennguyenplus-source/swiftnotes"
+            target="_blank"
+            rel="noopener noreferrer"
+            data-i18n="nav.github"
+          >GitHub</a>
+          <a class="btn btn-primary btn-sm" href="#download" data-i18n="nav.download">Tải về</a>
+          <button
+            type="button"
+            class="nav-toggle"
+            id="nav-toggle"
+            aria-expanded="false"
+            aria-controls="mobile-drawer"
+            data-i18n-aria="nav.menuOpen"
+          >
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+              <line x1="4" y1="7" x2="20" y2="7" />
+              <line x1="4" y1="12" x2="20" y2="12" />
+              <line x1="4" y1="17" x2="20" y2="17" />
+            </svg>
+          </button>
+        </div>
+      </div>
+      <div class="scroll-progress-track" aria-hidden="true">
+        <div class="scroll-progress-bar" id="scroll-progress"></div>
+      </div>
+    </header>
+
+    <nav class="mobile-drawer" id="mobile-drawer" aria-label="Mobile navigation">
+      <a href="#ink-bench" data-i18n="nav.bench">Viết thử</a>
+      <a href="#for-whom" data-i18n="nav.personas">Dành cho ai</a>
+      <a href="#story-stage" data-i18n="nav.story">Hành trình</a>
+      <a href="#tools" data-i18n="nav.tools">Bộ công cụ</a>
+      <a href="#architecture" data-i18n="nav.speed">Tốc độ &amp; Pin</a>
+      <a href="#download" data-i18n="nav.download">Tải về</a>
+      <a href="https://github.com/nguyennguyenplus-source/swiftnotes" target="_blank" rel="noopener noreferrer" data-i18n="nav.github">GitHub</a>
+    </nav>
+
+    <main id="main-content">
+      <!-- Section 1: Opening Desk + 3D Scrubbing Dual-Theme Curtain -->
+      <section class="hero" id="top">
+        <div class="container">
+          <div class="hero-top">
+            <div class="hero-heading-col">
+              <h1 class="hero-title">
+                <span class="hero-title-main" data-i18n="hero.titleLine1">Write naturally on screen.</span>
+                <span class="hero-line-accent" data-i18n="hero.titleLine2">Open 1,300-page textbooks instantly.</span>
+              </h1>
+              <svg class="hero-ink-underline" viewBox="0 0 282 22" fill="none" aria-hidden="true">
+                <path
+                  data-ink-draw
+                  d="M4,16 C56,6 134,4 206,11 C236,14 258,15 278,8"
+                  stroke="#fce86b"
+                  stroke-width="11"
+                  stroke-linecap="round"
+                  opacity="0.72"
+                />
+                <path
+                  data-ink-draw
+                  d="M6,15 C64,8 140,7 212,13 C238,15 258,14 276,9"
+                  stroke="#0058c9"
+                  stroke-width="2.4"
+                  stroke-linecap="round"
+                />
+              </svg>
+              <div class="hero-audience-row" id="hero-audiences" aria-label="Đối tượng sử dụng"></div>
+            </div>
+
+            <div class="hero-side">
+              <p class="hero-lead" data-i18n="hero.lead">
+                A native handwriting, PDF annotation, and live teaching workspace engineered for Windows &amp; Linux. Enjoy immediate pen response, audio synced to every stroke, and one-key Blackboard Mode for evening lectures.
+              </p>
+              <div class="hero-cta-row">
+                <a
+                  id="hero-download-btn"
+                  class="btn btn-accent"
+                  href="https://github.com/nguyennguyenplus-source/swiftnotes/releases/latest"
+                  rel="noopener noreferrer"
+                >
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                    <polyline points="7 10 12 15 17 10" />
+                    <line x1="12" y1="15" x2="12" y2="3" />
+                  </svg>
+                  <span data-i18n="hero.primaryCta">Download for Windows (1.6 MB)</span>
+                </a>
+                <a class="btn btn-secondary" href="#ink-bench" data-i18n="hero.secondaryTryCta">Preview tools in browser</a>
+              </div>
+              <div class="hero-meta-line" data-i18n="hero.primaryMeta">x64 Setup · 1.6 MB · No Admin required</div>
+              <div class="hero-sublinks">
+                <a
+                  id="hero-portable-link"
+                  href="https://github.com/nguyennguyenplus-source/swiftnotes/releases/latest"
+                  rel="noopener noreferrer"
+                  data-i18n="hero.secondaryPortable"
+                >Portable Archive (.zip)</a>
+                <a id="hero-linux-link" href="#download" data-i18n="hero.secondaryLinux">Linux (.deb / .tar.gz)</a>
+              </div>
+            </div>
+          </div>
+
+          <div class="curtain-shell">
+            <div class="curtain-toolbar">
+              <div class="curtain-labels" aria-hidden="true">
+                <span class="curtain-chip">
+                  <span class="curtain-swatch curtain-swatch--light"></span>
+                  <span data-i18n="hero.labelLight">Vở sáng ban ngày</span>
+                </span>
+                <span class="curtain-chip">
+                  <span class="curtain-swatch curtain-swatch--dark"></span>
+                  <span data-i18n="hero.labelDark">Bảng Đen dạy học (B)</span>
+                </span>
+              </div>
+              <button
+                type="button"
+                id="hero-toggle-bb"
+                class="btn btn-secondary btn-sm"
+                aria-pressed="false"
+                data-i18n="hero.toggleBlackboard"
+              >Phím B · Bật Bảng Đen</button>
+            </div>
+
+            <div class="curtain-stage-3d">
+              <div class="curtain-frame" id="hero-curtain-frame">
+                <img
+                  class="curtain-img curtain-img--light"
+                  src="./assets/screenshots/hero-waveguides-light.png"
+                  alt="Ảnh chụp thật SwiftNoteS.exe chế độ giấy sáng ban ngày với ghi chú vật lý và hình vẽ 3D"
+                  width="1664"
+                  height="961"
+                  fetchpriority="high"
+                />
+                <img
+                  class="curtain-img curtain-img--dark"
+                  src="./assets/screenshots/hero-waveguides-dark.png"
+                  alt="Ảnh chụp thật SwiftNoteS.exe chế độ Bảng Đen dạy học trực tuyến cùng nội dung ghi chép"
+                  width="1664"
+                  height="961"
+                />
+                <input
+                  type="range"
+                  id="hero-curtain-range"
+                  class="curtain-range"
+                  min="0"
+                  max="100"
+                  value="58"
+                  data-i18n-aria="hero.curtainAria"
+                  aria-label="Kéo để so sánh trang vở sáng và chế độ Bảng Đen giảng bài"
+                />
+                <div class="curtain-divider" aria-hidden="true"></div>
+                <div class="curtain-handle" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <polyline points="9 18 3 12 9 6" />
+                    <polyline points="15 6 21 12 15 18" />
+                  </svg>
+                </div>
+              </div>
+            </div>
+
+            <div class="curtain-footer">
+              <div class="hero-specs" id="hero-specs"></div>
+              <p class="section-caption" data-i18n="hero.caption">
+                Ảnh chụp thật từ SwiftNoteS.exe: cùng một trang ghi chép, chuyển ngay sang Bảng Đen mà không đổi màu nét mực gốc.
+              </p>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Section 2: Mini Swift note S Live Studio -->
+      <section class="band band--paper" id="ink-bench">
+        <div class="container">
+          <div class="band-header">
+            <div class="heading-with-ink">
+              <h2 class="band-title" data-i18n="bench.title">Làm quen bộ công cụ ngay trên trình duyệt.</h2>
+              <svg class="inline-ink-mark" viewBox="0 0 92 44" fill="none" aria-hidden="true">
+                <path data-ink-draw d="M6,10 C28,28 56,34 84,22 M70,15 L85,22 L74,35" stroke="#0058c9" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" />
+              </svg>
+            </div>
+            <p class="band-lead" data-i18n="bench.lead">
+              Khám phá cách bố trí 5 đầu bút, tẩy cắt đoạn, tự động nắn hình học, thu âm đồng bộ nét viết và 5 mẫu giấy học tập trước khi tải ứng dụng.
+            </p>
+          </div>
+
+          <div class="bench-disclaimer" role="note">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="10" />
+              <line x1="12" y1="16" x2="12" y2="12" />
+              <line x1="12" y1="8" x2="12.01" y2="8" />
+            </svg>
+            <p>
+              <strong data-i18n="bench.disclaimerTitle">Lưu ý về bản mô phỏng trình duyệt:</strong>
+              <span data-i18n="bench.disclaimerBody">Khu vực này chỉ mô phỏng trực quan cách hoạt động của các công cụ để bạn dùng thử nhanh. Do giới hạn của trình duyệt về tần số nhận tín hiệu bút và độ trễ khung hình, trải nghiệm viết thực tế trên ứng dụng gốc Swift note S mượt mà, chính xác và nhạy hơn rõ rệt.</span>
+            </p>
+          </div>
+
+          <div class="studio-prompts" role="group" aria-label="Gợi ý thử nhanh">
+            <button type="button" class="prompt-chip" data-bench-prompt="shape">1. Vẽ hình tròn rồi giữ yên 0.4s</button>
+            <button type="button" class="prompt-chip" data-bench-prompt="highlight">2. Tô dạ quang đè lên công thức</button>
+            <button type="button" class="prompt-chip" data-bench-prompt="laser">3. Dùng Đèn Laser chỉ bài</button>
+            <button type="button" class="prompt-chip" data-bench-prompt="blackboard">4. Nhấn phím B bật Bảng Đen</button>
+          </div>
+
+          <div class="sns-window">
+            <div class="sns-titlebar">
+              <div class="sns-titlebar-left">
+                <span class="sns-dot" aria-hidden="true"></span>
+                <span class="sns-doc-name" data-i18n="bench.windowTitle">Bai_4_Song_Dien_Tu.swnote</span>
+                <span class="sns-web-badge" data-i18n="bench.webBadge">Mô phỏng trên Web</span>
+              </div>
+              <div class="sns-titlebar-right">
+                <button type="button" class="tool-btn tool-btn--audio" id="bench-audio-demo-btn" data-i18n="bench.audioDemoBtn">
+                  Nghe đồng bộ nét viết
+                </button>
+                <div class="paper-tabs" role="group" aria-label="Mẫu giấy">
+                  <button type="button" class="paper-tab is-active" data-paper-kind="cornell" aria-pressed="true" data-i18n="bench.paperLabels.cornell">Sổ Cornell</button>
+                  <button type="button" class="paper-tab" data-paper-kind="math" aria-pressed="false" data-i18n="bench.paperLabels.math">Ô ly Toán</button>
+                  <button type="button" class="paper-tab" data-paper-kind="ruled" aria-pressed="false" data-i18n="bench.paperLabels.ruled">Kẻ ngang</button>
+                  <button type="button" class="paper-tab" data-paper-kind="isometric" aria-pressed="false" data-i18n="bench.paperLabels.isometric">Lưới 3D</button>
+                  <button type="button" class="paper-tab" data-paper-kind="dots" aria-pressed="false" data-i18n="bench.paperLabels.dots">Chấm bi</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="bench-toolbar">
+              <div class="pill-group" role="toolbar" aria-label="Đầu bút">
+                <button type="button" class="tool-btn is-active" data-bench-tool="pen" aria-pressed="true">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 3a2.8 2.8 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z" /></svg>
+                  <span data-i18n="bench.toolPen">Bút mực</span>
+                </button>
+                <button type="button" class="tool-btn" data-bench-tool="pencil" aria-pressed="false">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9" /><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z" /></svg>
+                  <span data-i18n="bench.toolPencil">Bút chì</span>
+                </button>
+                <button type="button" class="tool-btn" data-bench-tool="calligraphy" aria-pressed="false">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12 19 7-7 3 3-7 7-3-3z" /><path d="m18 13-1.5-7.5L2 2l3.5 14.5L13 18l5-5z" /><path d="m2 2 7.586 7.586" /></svg>
+                  <span data-i18n="bench.toolCalligraphy">Thư pháp 40°</span>
+                </button>
+                <button type="button" class="tool-btn" data-bench-tool="highlighter" aria-pressed="false">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 11-6 6v3h9l3-3" /><path d="m22 12-4.6 4.6a2 2 0 0 1-2.8 0l-5.2-5.2a2 2 0 0 1 0-2.8L14 4" /></svg>
+                  <span data-i18n="bench.toolHighlighter">Dạ quang</span>
+                </button>
+                <button type="button" class="tool-btn" data-bench-tool="laser" aria-pressed="false">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3" /><path d="M12 2v3M12 19v3M2 12h3M19 12h3" /></svg>
+                  <span data-i18n="bench.toolLaser">Đèn Laser</span>
+                </button>
+                <button type="button" class="tool-btn" data-bench-tool="eraser" aria-pressed="false">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m7 21-4.3-4.3c-1-1-1-2.5 0-3.4l9.6-9.6c1-1 2.5-1 3.4 0l5.6 5.6c1 1 1 2.5 0 3.4L13 21" /><path d="M22 21H7" /></svg>
+                  <span data-i18n="bench.toolEraser">Tẩy cắt nét</span>
+                </button>
+
+                <span class="pill-sep" aria-hidden="true"></span>
+
+                <div class="swatch-row" id="bench-pen-swatches">
+                  <button type="button" class="color-dot is-active" data-bench-color="#141518" aria-label="Carbon Black" aria-pressed="true"><span style="background:#141518"></span></button>
+                  <button type="button" class="color-dot" data-bench-color="#0058C9" aria-label="Cobalt Blue" aria-pressed="false"><span style="background:#0058C9"></span></button>
+                  <button type="button" class="color-dot" data-bench-color="#C92A2A" aria-label="Crimson Red" aria-pressed="false"><span style="background:#C92A2A"></span></button>
+                  <button type="button" class="color-dot" data-bench-color="#1D7A44" aria-label="Forest Green" aria-pressed="false"><span style="background:#1D7A44"></span></button>
+                </div>
+
+                <div class="swatch-row" id="bench-hl-swatches" hidden>
+                  <button type="button" class="color-dot is-active" data-hl-color="#FCE86B" aria-label="Yellow Highlighter" aria-pressed="true"><span style="background:#FCE86B"></span></button>
+                  <button type="button" class="color-dot" data-hl-color="#67E8F9" aria-label="Cyan Highlighter" aria-pressed="false"><span style="background:#67E8F9"></span></button>
+                  <button type="button" class="color-dot" data-hl-color="#F9A8D4" aria-label="Pink Highlighter" aria-pressed="false"><span style="background:#F9A8D4"></span></button>
+                </div>
+
+                <span class="pill-sep" aria-hidden="true"></span>
+
+                <div class="width-row" role="group" aria-label="Độ dày nét">
+                  <button type="button" class="width-dot" data-bench-width="2.0" data-i18n-aria="bench.widthLabels.fine" aria-pressed="false"><span style="width:5px;height:5px"></span></button>
+                  <button type="button" class="width-dot is-active" data-bench-width="3.0" data-i18n-aria="bench.widthLabels.medium" aria-pressed="true"><span style="width:8px;height:8px"></span></button>
+                  <button type="button" class="width-dot" data-bench-width="4.6" data-i18n-aria="bench.widthLabels.bold" aria-pressed="false"><span style="width:12px;height:12px"></span></button>
+                </div>
+              </div>
+
+              <div class="pill-group">
+                <button type="button" class="tool-btn is-active" id="bench-shape-toggle" aria-pressed="true" data-i18n="bench.holdToShape">Giữ bút nắn hình</button>
+                <button type="button" class="tool-btn" id="bench-pencil-only" aria-pressed="false" data-i18n="bench.pencilOnly">Chỉ tẩy chì</button>
+                <span class="pill-sep" aria-hidden="true"></span>
+                <button type="button" class="tool-btn" id="bench-undo-btn" data-i18n="bench.undo">Hoàn tác</button>
+                <button type="button" class="tool-btn" id="bench-redo-btn" data-i18n="bench.redo">Làm lại</button>
+                <button type="button" class="tool-btn" id="bench-replay-btn" data-i18n="bench.replay">Viết lại mẫu</button>
+                <button type="button" class="tool-btn" id="bench-clear-btn" data-i18n="bench.clear">Xóa trang</button>
+                <button type="button" class="tool-btn" id="bench-bb-btn" aria-pressed="false" data-i18n="bench.blackboardBtn">Bảng Đen (B)</button>
+              </div>
+            </div>
+
+            <div class="bench-canvas-wrap" id="ink-bench-wrap">
+              <canvas
+                id="ink-bench-canvas"
+                data-i18n-aria="bench.canvasAria"
+                aria-label="Bàn viết thử Swift note S"
+              ></canvas>
+              <div class="bench-toast" id="bench-toast" role="status" aria-live="polite"></div>
+              <div class="bench-hint-bar" id="bench-hint"></div>
+            </div>
+
+            <div class="bench-telemetry">
+              <div class="telemetry-items">
+                <span><span data-i18n="bench.statStrokes">Nét mực</span>: <strong id="stat-strokes">0</strong></span>
+                <span><span data-i18n="bench.statPaper">Mẫu giấy</span>: <strong id="stat-paper">Sổ Cornell</strong></span>
+                <span><span data-i18n="bench.statMode">Nền</span>: <strong id="stat-mode">Giấy sáng</strong></span>
+              </div>
+              <span class="bench-footnote" data-i18n="bench.footerNote">
+                Chữ mẫu phía trên được trích trực tiếp từ nét viết tay thật của tác giả (taper theo lực nhấn).
+              </span>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Section 3: Built for Every Study Desk & Classroom -->
+      <section class="band band--sand" id="for-whom">
+        <div class="container">
+          <div class="band-header">
+            <h2 class="band-title" data-i18n="personas.title">Thiết kế vừa vặn cho mọi bàn học và buổi giảng.</h2>
+            <p class="band-lead" data-i18n="personas.lead">
+              Dù bạn đang ghi nhanh trên lớp, nghiền ngẫm luận văn dài hay chia sẻ màn hình dạy học mỗi tối, mọi công cụ cần dùng đều nằm ngay trong tầm tay.
+            </p>
+          </div>
+          <div class="persona-grid" id="persona-grid"></div>
+        </div>
+      </section>
+
+      <!-- Section 4: Pinned 3-Act Scroll Storytelling (Midnight Studio) -->
+      <section class="story-section" id="story-stage">
+        <div class="story-pin-wrap" id="story-pin-wrap">
+          <div class="container story-container">
+            <div class="story-header">
+              <h2 class="band-title" data-i18n="story.title">Một ngày học tập và giảng dạy trọn vẹn cùng Swift note S.</h2>
+              <p class="band-lead" data-i18n="story.lead">
+                Cuộn xuống để đi qua ba khoảnh khắc quen thuộc: ghi bài sáng trên giảng đường, nghiên cứu buổi chiều và đứng lớp trực tuyến buổi tối.
+              </p>
+            </div>
+
+            <div class="story-grid">
+              <div class="story-rail-wrap">
+                <div class="story-progress-track" aria-hidden="true">
+                  <div class="story-progress-fill" id="story-progress-fill"></div>
+                </div>
+                <div class="story-chapters" role="group" aria-label="Ba khoảnh khắc sử dụng">
+                  <button type="button" class="story-step is-active" data-story-step="0" aria-pressed="true">
+                    <span class="story-step-time">07:30 · Giảng đường</span>
+                    <h3>Chép bài thật nhanh, ghi âm gắn liền từng nét mực.</h3>
+                    <p></p>
+                  </button>
+                  <button type="button" class="story-step" data-story-step="1" aria-pressed="false">
+                    <span class="story-step-time">14:00 · Thư viện</span>
+                    <h3>Giáo trình 1.300 trang bên trái, vở Cornell và LaTeX bên phải.</h3>
+                    <p></p>
+                  </button>
+                  <button type="button" class="story-step" data-story-step="2" aria-pressed="false">
+                    <span class="story-step-time">20:00 · Dạy Online</span>
+                    <h3>Một phím B sang Bảng Đen, soi Laser và vẽ hình 3D sắc nét.</h3>
+                    <p></p>
+                  </button>
+                </div>
+              </div>
+
+              <div class="story-visual" id="story-visual" data-active-act="0">
+                <div class="story-frame">
+                  <div class="story-layer story-layer--0">
+                    <img
+                      src="./assets/screenshots/hero-waveguides-light.png"
+                      alt="Ghi bài trên giấy sáng kèm thu âm đồng bộ nét viết"
+                      width="1664"
+                      height="961"
+                    />
+                    <div class="story-float-pill story-float-pill--audio">
+                      <span class="audio-dot" aria-hidden="true"></span>
+                      <span data-i18n="story.audioPillLabel">Bài giảng Vật lý · 14:22</span>
+                    </div>
+                  </div>
+
+                  <div class="story-layer story-layer--1">
+                    <img
+                      id="story-split-img"
+                      src="./assets/screenshots/splitview-quantum-vi.png"
+                      alt="Chia đôi màn hình với giáo trình PDF và vở Cornell kèm LaTeX"
+                      width="1664"
+                      height="961"
+                    />
+                    <div class="story-float-pill story-float-pill--split" data-i18n="story.splitPillLabel">
+                      Giáo trình 2/4 · LaTeX ngoại tuyến
+                    </div>
+                  </div>
+
+                  <div class="story-layer story-layer--2">
+                    <img
+                      src="./assets/screenshots/hero-waveguides-dark.png"
+                      alt="Chế độ Bảng Đen phấn trắng giảng bài trực tuyến"
+                      width="1664"
+                      height="961"
+                    />
+                    <span class="story-laser-dot" id="story-laser-dot" aria-hidden="true"></span>
+                    <div class="story-float-pill story-float-pill--laser" data-i18n="story.laserPillLabel">
+                      Đang soi bài trên Bảng Đen
+                    </div>
+                  </div>
+                </div>
+
+                <figure class="story-inset-card" id="story-inset-card">
+                  <img
+                    src="./assets/screenshots/studio-isometric-ruler.png"
+                    alt="Thước kẻ xoay -30.0 độ trên lưới Isometric 3D"
+                    width="1684"
+                    height="977"
+                    loading="lazy"
+                  />
+                  <figcaption data-i18n="story.insetCaption">Thước kẻ xoay -30.0° trên lưới Isometric 3D</figcaption>
+                </figure>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Section 5: Deep Slate Native Popover Specimen Gallery -->
+      <section class="section-slate" id="tools">
+        <div class="container">
+          <div class="band-header">
+            <h2 class="band-title" data-i18n="tools.title">Từng bảng điều khiển thật, gọn gàng và dễ dùng ngay lần đầu.</h2>
+            <p class="band-lead" data-i18n="tools.lead">
+              Không giấu tính năng sau hàng lớp menu rối rắm. Chọn từng mục để xem ảnh chụp cắt riêng 1:1 trực tiếp từ cửa sổ SwiftNoteS.exe.
+            </p>
+          </div>
+
+          <div class="workbench-grid">
+            <div class="workbench-tabs" id="wb-tabs" role="tablist" aria-label="Các bảng công cụ thật"></div>
+
+            <div class="workbench-panel" role="tabpanel">
+              <div class="wb-stage" id="wb-stage">
+                <img
+                  id="wb-shot"
+                  class="wb-shot"
+                  src="./assets/popovers/popover-pen-rgba.png"
+                  alt="Ảnh chụp thật bảng chọn đầu bút và bảng màu Custom RGBA trong SwiftNoteS.exe"
+                  loading="lazy"
+                />
+              </div>
+              <div class="wb-copy">
+                <span class="wb-tag" id="wb-tag">5 đầu bút &amp; lưu màu riêng</span>
+                <h3 id="wb-title">Phối màu tự do và đổi màu cả đoạn chữ đã viết</h3>
+                <p id="wb-desc"></p>
+                <ul class="wb-bullets" id="wb-bullets"></ul>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Section 5.5: Interactive 800% Vector Ink Magnifier Loupe -->
+      <section class="band band--sand" id="vector-loupe">
+        <div class="container">
+          <div class="band-header">
+            <h2 class="band-title" data-i18n="loupe.title">Sắc nét tuyệt đối ở mức phóng to 800%.</h2>
+            <p class="band-lead" data-i18n="loupe.lead">
+              Di chuyển kính lúp qua phương trình và mạch vẽ bên dưới để thấy sự khác biệt giữa nét mực vector thuần túy trên Swift note S và ảnh chụp điểm ảnh thông thường.
+            </p>
+          </div>
+
+          <div class="loupe-stage" id="loupe-stage">
+            <div class="loupe-split-labels" aria-hidden="true">
+              <span class="loupe-tag loupe-tag--vector" data-i18n="loupe.vectorLabel">Vector trên SNS · Sắc nét mọi tỷ lệ</span>
+              <span class="loupe-tag loupe-tag--raster" data-i18n="loupe.rasterLabel">Ảnh điểm ảnh thường · Bị vỡ hạt khi phóng to</span>
+            </div>
+
+            <!-- Base crisp STEM worksheet -->
+            <svg class="loupe-base-svg" viewBox="0 0 920 340" fill="none" aria-hidden="true">
+              <rect x="0" y="0" width="920" height="340" fill="#ffffff" />
+              <g stroke="#e6ebf2" stroke-width="1">
+                <path d="M0,40 H920 M0,80 H920 M0,120 H920 M0,160 H920 M0,200 H920 M0,240 H920 M0,280 H920 M0,320 H920" />
+                <path d="M40,0 V340 M80,0 V340 M120,0 V340 M160,0 V340 M200,0 V340 M240,0 V340 M280,0 V340 M320,0 V340 M360,0 V340 M400,0 V340 M440,0 V340 M480,0 V340 M520,0 V340 M560,0 V340 M600,0 V340 M640,0 V340 M680,0 V340 M720,0 V340 M760,0 V340 M800,0 V340 M840,0 V340 M880,0 V340" />
+              </g>
+              <line x1="460" y1="0" x2="460" y2="340" stroke="#b4bfcf" stroke-width="1.5" stroke-dasharray="5 5" />
+              <!-- Physics harmonic wave + RLC circuit + handwritten formula -->
+              <path d="M56,220 C96,120 136,120 176,220 C216,320 256,320 296,220 C336,120 376,120 416,220" stroke="#0055c2" stroke-width="3.2" stroke-linecap="round" />
+              <path d="M504,220 C544,120 584,120 624,220 C664,320 704,320 744,220 C784,120 824,120 864,220" stroke="#0055c2" stroke-width="3.2" stroke-linecap="round" />
+              <text x="72" y="102" fill="#12151c" font-family="Be Vietnam Pro, sans-serif" font-size="30" font-weight="700">iℏ · ∂Ψ/∂t = ĤΨ</text>
+              <text x="516" y="102" fill="#12151c" font-family="Be Vietnam Pro, sans-serif" font-size="30" font-weight="700">iℏ · ∂Ψ/∂t = ĤΨ</text>
+              <text x="72" y="142" fill="#c22525" font-family="JetBrains Mono, monospace" font-size="16" font-weight="600">ΔE · Δt ≥ ℏ / 2</text>
+              <text x="516" y="142" fill="#c22525" font-family="JetBrains Mono, monospace" font-size="16" font-weight="600">ΔE · Δt ≥ ℏ / 2</text>
+            </svg>
+
+            <!-- Interactive 800% Magnifier Lens -->
+            <div class="loupe-lens" id="loupe-lens" aria-hidden="true">
+              <div class="loupe-half loupe-half--vector">
+                <div class="loupe-zoom-inner" id="loupe-zoom-vector">
+                  <svg viewBox="0 0 920 340" fill="none">
+                    <rect x="0" y="0" width="920" height="340" fill="#ffffff" />
+                    <g stroke="#e6ebf2" stroke-width="1">
+                      <path d="M0,40 H920 M0,80 H920 M0,120 H920 M0,160 H920 M0,200 H920 M0,240 H920 M0,280 H920 M0,320 H920" />
+                      <path d="M40,0 V340 M80,0 V340 M120,0 V340 M160,0 V340 M200,0 V340 M240,0 V340 M280,0 V340 M320,0 V340 M360,0 V340 M400,0 V340 M440,0 V340 M480,0 V340 M520,0 V340 M560,0 V340 M600,0 V340 M640,0 V340 M680,0 V340 M720,0 V340 M760,0 V340 M800,0 V340 M840,0 V340 M880,0 V340" />
+                    </g>
+                    <path d="M56,220 C96,120 136,120 176,220 C216,320 256,320 296,220 C336,120 376,120 416,220" stroke="#0055c2" stroke-width="3.2" stroke-linecap="round" />
+                    <path d="M504,220 C544,120 584,120 624,220 C664,320 704,320 744,220 C784,120 824,120 864,220" stroke="#0055c2" stroke-width="3.2" stroke-linecap="round" />
+                    <text x="72" y="102" fill="#12151c" font-family="Be Vietnam Pro, sans-serif" font-size="30" font-weight="700">iℏ · ∂Ψ/∂t = ĤΨ</text>
+                    <text x="516" y="102" fill="#12151c" font-family="Be Vietnam Pro, sans-serif" font-size="30" font-weight="700">iℏ · ∂Ψ/∂t = ĤΨ</text>
+                    <text x="72" y="142" fill="#c22525" font-family="JetBrains Mono, monospace" font-size="16" font-weight="600">ΔE · Δt ≥ ℏ / 2</text>
+                    <text x="516" y="142" fill="#c22525" font-family="JetBrains Mono, monospace" font-size="16" font-weight="600">ΔE · Δt ≥ ℏ / 2</text>
+                  </svg>
+                </div>
+              </div>
+              <div class="loupe-half loupe-half--raster">
+                <div class="loupe-zoom-inner loupe-zoom-raster" id="loupe-zoom-raster">
+                  <svg viewBox="0 0 920 340" fill="none">
+                    <rect x="0" y="0" width="920" height="340" fill="#ffffff" />
+                    <g stroke="#e6ebf2" stroke-width="1">
+                      <path d="M0,40 H920 M0,80 H920 M0,120 H920 M0,160 H920 M0,200 H920 M0,240 H920 M0,280 H920 M0,320 H920" />
+                      <path d="M40,0 V340 M80,0 V340 M120,0 V340 M160,0 V340 M200,0 V340 M240,0 V340 M280,0 V340 M320,0 V340 M360,0 V340 M400,0 V340 M440,0 V340 M480,0 V340 M520,0 V340 M560,0 V340 M600,0 V340 M640,0 V340 M680,0 V340 M720,0 V340 M760,0 V340 M800,0 V340 M840,0 V340 M880,0 V340" />
+                    </g>
+                    <path d="M56,220 C96,120 136,120 176,220 C216,320 256,320 296,220 C336,120 376,120 416,220" stroke="#0055c2" stroke-width="3.2" stroke-linecap="round" />
+                    <path d="M504,220 C544,120 584,120 624,220 C664,320 704,320 744,220 C784,120 824,120 864,220" stroke="#0055c2" stroke-width="3.2" stroke-linecap="round" />
+                    <text x="72" y="102" fill="#12151c" font-family="Be Vietnam Pro, sans-serif" font-size="30" font-weight="700">iℏ · ∂Ψ/∂t = ĤΨ</text>
+                    <text x="516" y="102" fill="#12151c" font-family="Be Vietnam Pro, sans-serif" font-size="30" font-weight="700">iℏ · ∂Ψ/∂t = ĤΨ</text>
+                    <text x="72" y="142" fill="#c22525" font-family="JetBrains Mono, monospace" font-size="16" font-weight="600">ΔE · Δt ≥ ℏ / 2</text>
+                    <text x="516" y="142" fill="#c22525" font-family="JetBrains Mono, monospace" font-size="16" font-weight="600">ΔE · Δt ≥ ℏ / 2</text>
+                  </svg>
+                </div>
+              </div>
+              <div class="loupe-lens-divider"></div>
+            </div>
+
+            <p class="loupe-hint" data-i18n="loupe.hint">Di chuyển chuột hoặc chạm kéo trên vùng kính lúp để kiểm tra độ sắc nét ở 800%.</p>
+          </div>
+        </div>
+      </section>
+
+      <!-- Section 6: Isometric 3D & Filterable Keyboard Shortcuts -->
+      <section class="band band--paper" id="precision">
+        <div class="container">
+          <div class="band-header">
+            <h2 class="band-title" data-i18n="precision.title">Thước xoay 3D &amp; phím tắt tiện tay cho người dùng bảng vẽ.</h2>
+            <p class="band-lead" data-i18n="precision.lead">
+              Một tay cầm bút trên Wacom, Huion hay Surface, một tay nhấn phím đổi công cụ ngay tức khắc mà không phải rời mắt khỏi bài giảng.
+            </p>
+          </div>
+
+          <div class="precision-grid">
+            <figure class="precision-figure">
+              <div class="precision-frame">
+                <img
+                  src="./assets/screenshots/studio-isometric-ruler.png"
+                  data-i18n-alt="precision.imageAlt"
+                  alt="Ảnh chụp thật lưới Isometric 3D, 4 loại đầu bút, hình khối 3D và thước xoay -30.0 độ trên SwiftNoteS.exe"
+                  width="1684"
+                  height="977"
+                  loading="lazy"
+                />
+              </div>
+              <figcaption class="section-caption" data-i18n="precision.imageCaption">
+                Ảnh chụp thật: vẽ hình không gian với thước Pro Ruler xoay đúng -30.0° trên nền lưới Isometric 3D.
+              </figcaption>
+            </figure>
+
+            <div class="shortcut-panel">
+              <div class="shortcut-filters" role="group" aria-label="Lọc phím tắt">
+                <button type="button" class="filter-pill is-active" data-sc-filter="all" aria-pressed="true" data-i18n="precision.filterAll">Tất cả</button>
+                <button type="button" class="filter-pill" data-sc-filter="ink" aria-pressed="false" data-i18n="precision.filterInk">Viết &amp; Vẽ</button>
+                <button type="button" class="filter-pill" data-sc-filter="study" aria-pressed="false" data-i18n="precision.filterStudy">Giảng bài &amp; PDF</button>
+                <button type="button" class="filter-pill" data-sc-filter="file" aria-pressed="false" data-i18n="precision.filterFile">In &amp; Lưu file</button>
+              </div>
+              <p class="shortcut-hint" data-i18n="precision.shortcutHint">
+                Bấm lọc theo nhóm hoặc nhấn trực tiếp phím trên bàn phím để xem công dụng.
+              </p>
+              <div class="key-grid" id="shortcut-key-grid" role="group" aria-label="Danh sách phím tắt"></div>
+              <div class="shortcut-readout" aria-live="polite">
+                <span class="shortcut-readout-key" id="shortcut-active-key">B</span>
+                <h3 id="shortcut-active-title">Bảng Đen dịu mắt</h3>
+                <p id="shortcut-active-desc"></p>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Section 7: Everyday Speed, Battery & Quiet Laptop Proof (Obsidian) -->
+      <section class="section-dark" id="architecture">
+        <div class="container">
+          <div class="band-header">
+            <h2 class="band-title" data-i18n="architecture.title">Vì sao laptop sinh viên mỏng nhẹ vẫn chạy êm ru và bền pin?</h2>
+            <p class="band-lead" data-i18n="architecture.lead">
+              Nhiều ứng dụng ghi chú hiện nay phải “cõng” cả một trình duyệt web ẩn bên trong khiến máy nhanh nóng và hao pin. Swift note S được xây dựng thuần gốc cho Windows và Linux để nhẹ hơn hàng chục lần.
+            </p>
+          </div>
+
+          <div class="engine-credit" data-i18n="architecture.engineBadge">
+            Kiến trúc thuần gốc · Rust + C++20 GPU (Direct2D / Vulkan)
+          </div>
+
+          <div class="footprint-banner">
+            <div class="footprint-blocks" id="footprint-blocks" aria-hidden="true"></div>
+            <p class="footprint-caption" data-i18n="architecture.blockCaption">
+              Tỷ lệ dung lượng cài đặt thực tế: 1 khối Swift note S (1.6 MB) so với ~120 khối ứng dụng nền web (~200+ MB).
+            </p>
+          </div>
+
+          <div class="arch-grid">
+            <div class="arch-stack" id="arch-layers"></div>
+
+            <div class="arch-side">
+              <div class="compare-ledger">
+                <div>
+                  <h3 data-i18n="architecture.compareTitle">So sánh dễ thấy khi dùng hàng ngày</h3>
+                  <p class="compare-note" data-i18n="architecture.compareNote">
+                    Mức đối chiếu tham khảo với các ứng dụng ghi chú xây dựng trên nền web phổ biến (Electron).
+                  </p>
+                </div>
+                <div id="compare-metrics"></div>
+              </div>
+
+              <div class="invariant-note">
+                <h4 data-i18n="architecture.calmTitle">Nét chữ khi đang viết và sau khi nhấc bút giống hệt nhau 100%</h4>
+                <p data-i18n="architecture.calmBody">
+                  Bạn sẽ không bao giờ gặp cảm giác chữ vừa viết xong tự nhảy vị trí hay bị răng cưa khi phóng to 800% để vẽ đồ thị.
+                </p>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Section 8: Open .swnote Ownership -->
+      <section class="band band--paper" id="swnote-format">
+        <div class="container">
+          <div class="band-header">
+            <h2 class="band-title" data-i18n="format.title">Tài liệu hoàn toàn thuộc về bạn, mở được mãi mãi.</h2>
+            <p class="band-lead" data-i18n="format.lead">
+              Mỗi quyển sổ .swnote thực chất là một tệp nén mở giống .zip. Bạn có thể tự sao lưu, đồng bộ qua ổ đĩa cá nhân, mở lại ngoại tuyến nhiều năm sau mà không phụ thuộc tài khoản đám mây.
+            </p>
+          </div>
+
+          <div class="format-grid">
+            <div class="archive-list" id="archive-list"></div>
+
+            <div class="matrix-wrap">
+              <h3 data-i18n="format.matrixTitle">Đọc và xuất tệp linh hoạt</h3>
+              <table class="format-table">
+                <thead>
+                  <tr>
+                    <th data-i18n="format.colFormat">Loại tệp</th>
+                    <th data-i18n="format.colOpen">Mở</th>
+                    <th data-i18n="format.colSave">Lưu / Xuất</th>
+                    <th data-i18n="format.colDrop">Kéo thả</th>
+                    <th data-i18n="format.colNotes">Hỗ trợ gì?</th>
+                  </tr>
+                </thead>
+                <tbody id="format-matrix-body"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Section 8.5: Honest Comparison Guides & SEO FAQ -->
+      <section class="band band--paper" id="compare-faq">
+        <div class="container">
+          <div class="band-header">
+            <h2 class="band-title" data-i18n="compareFaq.title">How Swift note S compares &amp; Frequently Asked Questions</h2>
+            <p class="band-lead" data-i18n="compareFaq.lead">
+              Evaluating alternatives to Scrble Ink, Xournal++, OneNote, or Goodnotes on Windows? Read our honest side-by-side guides below.
+            </p>
+          </div>
+
+          <div class="compare-cards-grid" id="compare-cards">
+            <a class="compare-card" href="./vs-scrble-ink.html">
+              <span class="compare-badge">Scrble Ink Alternative</span>
+              <h3>Swift note S vs Scrble Ink</h3>
+              <p>Giữ sự gọn nhẹ của thanh bút nổi trên Windows 10/11, đồng thời miễn phí hoàn toàn và bổ sung Split-View PDF 1.300+ trang, Offline LaTeX, thu âm đồng bộ và 14 hình 3D.</p>
+              <span class="compare-cta">Read comparison guide →</span>
+            </a>
+            <a class="compare-card" href="./vs-xournalpp.html">
+              <span class="compare-badge">.xopp Compatible</span>
+              <h3>Swift note S vs Xournal++</h3>
+              <p>Tương thích hai chiều tệp .xopp của Xournal++ trên cả Windows &amp; Linux, với bộ cài Windows thuần Direct2D 1.3 chỉ 1.6 MB, LaTeX không cần TeX Live và chế độ Bảng Đen.</p>
+              <span class="compare-cta">Read comparison guide →</span>
+            </a>
+            <a class="compare-card" href="./vs-onenote-goodnotes.html">
+              <span class="compare-badge">Fixed Pages &amp; 100% Offline</span>
+              <h3>Swift note S vs OneNote &amp; Goodnotes</h3>
+              <p>In tài liệu Ctrl+P không bao giờ bị cắt ngang công thức như OneNote, không phụ thuộc trình duyệt web hay gói thuê bao đám mây và tiêu thụ 0% CPU khi nghỉ.</p>
+              <span class="compare-cta">Read comparison guide →</span>
+            </a>
+          </div>
+
+          <h3 class="faq-subhead" data-i18n="compareFaq.faqTitle">Frequently Asked Questions</h3>
+          <div class="faq-list" id="faq-list">
+            <details class="faq-item" open>
+              <summary>How does Swift note S compare to Scrble Ink and Xournal++?</summary>
+              <p>Swift note S miễn phí cho học tập và giảng dạy (PolyForm NC 1.0.0), chạy thuần gốc bằng Rust + C++20 Direct2D 1.3 trên Windows (bộ cài 1.6 MB) và hỗ trợ đọc giáo trình PDF hơn 1.300 trang, Split-View, Offline LaTeX ($...$), thu âm đồng bộ nét viết, hình khối 3D có cạnh khuất nét đứt và mở trực tiếp tệp .xopp của Xournal++.</p>
+            </details>
+            <details class="faq-item">
+              <summary>Can I open existing Xournal++ .xopp notebooks and large PDF textbooks?</summary>
+              <p>Có. Bạn chỉ cần kéo thả trực tiếp tệp .xopp vào Swift note S để mở, chỉnh sửa hoặc lưu ngược lại định dạng .xopp. Giáo trình PDF trên 1.300 trang được nạp tức thì với bộ nhớ đệm giới hạn dưới 80 MB và hỗ trợ xuất PDF vector giữ nguyên chữ gốc.</p>
+            </details>
+            <details class="faq-item">
+              <summary>Does it work with Surface Pen, Wacom, Huion, and XP-Pen tablets?</summary>
+              <p>Có. Trên Windows 10/11, ứng dụng nhận trực tiếp tín hiệu bút thô ở tần số 240Hz+ với lực nhấn và độ nghiêng đầy đủ, hỗ trợ tùy chỉnh đường cong Gamma và bộ làm mượt giữ góc nhọn cho Surface Pen, Wacom, Huion, XP-Pen và màn hình cảm ứng.</p>
+            </details>
+            <details class="faq-item">
+              <summary>How is it suited for online teaching on Zoom, Google Meet, or Microsoft Teams?</summary>
+              <p>Bạn chỉ cần nhấn phím B để chuyển tức thì sang Bảng Đen phấn trắng dịu mắt, dùng Đèn Laser (phím P) dẫn dắt sự chú ý, chèn hình không gian 3D có nét đứt tự động và nhấn Ctrl+P để in handout nền trắng sạch mực gửi học viên.</p>
+            </details>
+          </div>
+        </div>
+      </section>
+
+      <!-- Section 9: Official Download Hub & Recent Updates -->
+      <section class="download-band" id="download">
+        <div class="container">
+          <div class="band-header">
+            <h2 class="band-title" data-i18n="download.title">Tải về Swift note S</h2>
+            <p class="band-lead" data-i18n="download.lead">
+              Hoàn toàn miễn phí cho học sinh, sinh viên, nghiên cứu sinh và giảng viên (PolyForm NC 1.0.0). Không cần đăng nhập, không gói thuê bao, không thu thập dữ liệu.
+            </p>
+          </div>
+
+          <div class="release-status">
+            <span data-i18n="download.latestTagLabel">Bản mới nhất:</span>
+            <strong id="release-tag-val">v0.9.11</strong>
+          </div>
+
+          <div class="pkg-grid" id="pkg-grid"></div>
+
+          <div class="verify-box">
+            <h3 data-i18n="download.smartscreenTitle">Nếu Windows hiện thông báo bảo vệ (SmartScreen)</h3>
+            <p data-i18n="download.smartscreenBody">
+              Vì Swift note S là dự án miễn phí độc lập chưa mua chứng chỉ ký số trả phí của Microsoft, Windows có thể hiện bảng “Windows protected your PC” ở lần mở đầu tiên. Bạn chỉ cần nhấn More info → Run anyway. Mọi file tải đều được đóng gói công khai trên GitHub kèm mã kiểm tra SHA-256.
+            </p>
+            <div class="verify-cmd-row">
+              <code class="verify-cmd" id="verify-cmd">Get-FileHash .\SwiftNoteS-v0.9.11-win64-setup.exe -Algorithm SHA256</code>
+              <button type="button" class="btn btn-secondary btn-sm" id="verify-copy-btn" data-i18n="download.copyBtn">
+                Chép lệnh kiểm tra
+              </button>
+            </div>
+            <div class="verify-links">
+              <a
+                href="https://github.com/nguyennguyenplus-source/swiftnotes/releases"
+                target="_blank"
+                rel="noopener noreferrer"
+                data-i18n="download.allReleasesLink"
+              >Xem mọi phiên bản trên GitHub</a>
+              <a
+                href="https://github.com/nguyennguyenplus-source/swiftnotes/actions"
+                target="_blank"
+                rel="noopener noreferrer"
+                data-i18n="download.shaLink"
+              >Xem mã kiểm tra &amp; nhật ký build</a>
+            </div>
+          </div>
+
+          <div class="changelog-head">
+            <h3 data-i18n="download.changelogTitle">Có gì mới gần đây?</h3>
+            <a
+              href="https://github.com/nguyennguyenplus-source/swiftnotes/blob/main/CHANGELOG.md"
+              target="_blank"
+              rel="noopener noreferrer"
+              data-i18n="download.fullChangelogLink"
+            >Đọc toàn bộ nhật ký</a>
+          </div>
+          <div class="changelog-list" id="changelog-list"></div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="site-footer">
+      <div class="container">
+        <div class="footer-grid">
+          <div class="footer-brand">
+            <div class="brand">
+              <svg class="brand-mark" viewBox="0 0 1008 1008" aria-hidden="true">
+                <rect x="24" y="24" width="960" height="960" rx="224" fill="#18191F" stroke="#363B47" stroke-width="18" />
+                <g transform="translate(100.8, 100.8) scale(0.80)">
+                  <path
+                    fill="#FFFFFF"
+                    d="M488.060669,815.090149 C443.428314,844.972900 396.805328,870.240540 346.248566,887.694458 C316.690643,897.898865 286.438843,905.134766 254.911560,905.054138 C243.388351,905.024719 232.033752,903.310974 221.151108,899.112671 C194.632263,888.882141 186.533066,861.675354 189.229034,841.586975 C192.231720,819.212891 203.202728,800.488892 217.107880,783.283813 C241.113708,753.580811 270.605408,729.945312 301.428497,707.886536 C346.078552,675.932312 393.259644,648.057861 441.628601,622.179382 C462.924896,610.785461 484.507568,599.926880 505.961578,588.828003 C507.138550,588.219116 508.408905,587.742493 509.185303,586.350830 C508.226257,583.912903 505.902863,582.782227 503.896271,581.451416 C481.821289,566.810669 459.608215,552.376038 437.633606,537.586792 C420.479614,526.041870 403.692596,513.958069 390.069641,498.138214 C368.947449,473.609680 365.018951,446.379211 377.645721,416.703766 C387.463043,393.631104 403.115540,374.560181 420.016449,356.524719 C458.017487,315.972656 501.231689,281.532104 546.568726,249.619354 C594.290100,216.028259 642.936279,183.921051 695.009338,157.358383 C716.987244,146.147385 739.392517,135.831894 763.612000,130.287598 C777.551758,127.096542 791.556702,126.001656 805.479370,130.693054 C821.275146,136.015594 829.960999,148.309311 830.403564,164.896637 C830.726501,176.997589 827.213013,187.914841 821.656921,198.317215 C809.903992,220.321625 794.597473,239.886810 779.247070,259.406311 C757.420532,287.160797 733.473328,313.232605 713.360901,342.345886 C706.239197,352.654724 699.968750,363.384155 696.462219,375.584442 C694.404419,382.744293 689.014709,385.589813 681.730408,383.738953 C672.188416,381.314453 665.848267,375.024048 661.605347,366.387573 C654.294495,351.505859 657.232910,336.775513 662.686584,322.285645 C669.743164,303.537079 680.957153,287.159210 693.001892,271.354095 C706.029236,254.259491 719.287659,237.341080 732.415955,220.323212 C733.396545,219.052078 734.884277,218.018753 734.842346,215.798279 C732.433472,214.763840 730.450073,216.264771 728.442810,217.101547 C705.155029,226.809937 683.266235,239.195587 661.756897,252.265335 C627.711487,272.952332 594.563782,294.998688 562.625854,318.821899 C533.765015,340.349945 505.368042,362.444183 480.764771,388.952332 C471.308563,399.140717 462.882202,410.027435 457.299652,422.911377 C450.472351,438.667908 452.479950,453.090515 463.586243,466.197388 C474.517700,479.097992 488.585114,488.119598 502.462799,497.331848 C527.717346,514.096252 553.705505,529.847107 576.010925,550.655640 C578.858154,553.311768 580.924011,551.376160 583.147766,550.255981 C609.484253,536.989014 635.940063,523.971313 662.984497,512.194885 C703.191833,494.686737 744.090149,479.104156 786.657043,468.229462 C789.883301,467.405304 793.143555,466.697784 796.411743,466.057495 C801.286621,465.102417 805.723328,466.257324 809.527283,469.395172 C815.370728,474.215149 815.160400,481.111115 808.883911,485.267548 C800.226685,491.000458 790.560791,494.801514 781.067444,498.825562 C749.476501,512.216248 717.740967,525.265625 686.386780,539.212524 C660.055725,550.924988 633.854919,562.917419 607.974182,575.598267 C601.158875,578.937561 600.709412,580.112488 604.431946,586.612976 C612.692932,601.038757 619.035828,616.119385 621.361450,632.728821 C624.332947,653.950439 619.798523,673.773010 610.387756,692.689758 C597.423340,718.749634 578.319336,740.057251 557.545166,759.950134 C536.200500,780.389282 512.927368,798.473145 488.060669,815.090149 M507.439270,627.013428 C498.118866,632.188965 488.776672,637.325684 479.481964,642.547058 C447.954834,660.257629 416.830902,678.645081 386.605164,698.510071 C353.823975,720.054626 322.525391,743.549866 294.299713,770.873291 C278.828918,785.849609 264.451691,801.839478 254.388031,821.169983 C251.919464,825.911743 249.662018,830.778320 249.330048,836.210022 C249.004379,841.538635 251.490936,844.426147 256.761566,844.862793 C261.415100,845.248352 266.076843,845.121826 270.702728,844.264465 C290.617737,840.573364 309.679443,834.052979 328.358887,826.445129 C385.465302,803.186462 437.721191,771.892578 484.011627,731.026611 C503.688416,713.655579 521.848938,694.842651 534.033142,671.136108 C542.942383,653.801697 544.983337,636.070923 537.279541,617.679810 C535.573120,613.606079 533.440796,612.904358 529.645020,615.049316 C522.540222,619.064148 515.279419,622.802979 507.439270,627.013428 z"
+                  />
+                </g>
+              </svg>
+              <span>Swift note S</span>
+            </div>
+            <p data-i18n="footer.tagline">Ứng dụng ghi chú viết tay, đọc PDF và dạy học online miễn phí cho Windows &amp; Linux.</p>
+          </div>
+
+          <div class="footer-links">
+            <a href="./vs-scrble-ink.html">vs Scrble Ink</a>
+            <a href="./vs-xournalpp.html">vs Xournal++</a>
+            <a href="./vs-onenote-goodnotes.html">vs OneNote &amp; Goodnotes</a>
+            <a href="https://github.com/nguyennguyenplus-source/swiftnotes" target="_blank" rel="noopener noreferrer" data-i18n="footer.sourceCode">Mã nguồn</a>
+            <a href="https://github.com/nguyennguyenplus-source/swiftnotes/issues" target="_blank" rel="noopener noreferrer" data-i18n="footer.issues">Báo lỗi &amp; Góp ý</a>
+            <a href="https://github.com/nguyennguyenplus-source/swiftnotes/blob/main/CHANGELOG.md" target="_blank" rel="noopener noreferrer" data-i18n="footer.changelog">Nhật ký thay đổi</a>
+            <div class="lang-switch" role="group" aria-label="Footer language">
+              <button type="button" class="lang-btn is-active" data-lang-btn="en" aria-pressed="true">EN</button>
+              <button type="button" class="lang-btn" data-lang-btn="vi" aria-pressed="false">VI</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="footer-bottom">
+          <span data-i18n="footer.license">Giấy phép PolyForm Noncommercial 1.0.0. Miễn phí cho học tập, nghiên cứu và giảng dạy phi thương mại.</span>
+          <span data-i18n="footer.scopeNote">Hỗ trợ Windows 10/11 (x64) và Linux (x64). Chưa hỗ trợ macOS, iPadOS và Android.</span>
+        </div>
+      </div>
+    </footer>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
